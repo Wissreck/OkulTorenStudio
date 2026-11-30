@@ -79,7 +79,7 @@ jobs:
           cmake -B build `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET="x64-windows" `
-            -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
+            -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
 
       - name: Build Release
         shell: pwsh
@@ -92,7 +92,7 @@ jobs:
           Copy-Item build\Release\OkulTorenStudio.exe dist\OkulTorenStudio-Windows-x64\
           Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" dist\OkulTorenStudio-Windows-x64\ -ErrorAction SilentlyContinue
-          windeployqt --release --no-translations dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe
           Compress-Archive -Path dist\OkulTorenStudio-Windows-x64\* -DestinationPath OkulTorenStudio-Windows-x64-Portable.zip -Force
 
       - name: Run Unit Tests on Windows
@@ -100,7 +100,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          $env:PATH = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:Qt6_DIR\bin;$env:PATH"
+          $env:PATH = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:QT_ROOT_DIR\bin;$env:PATH"
           ctest --test-dir build -C Release --output-on-failure -V
 
       - name: Upload Windows Portable ZIP Artifact
