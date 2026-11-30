@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OkulTorenStudio VERSION 2.0.0 LANGUAGES CXX)
+project(OkulTorenStudio VERSION 2.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,6 +50,12 @@ set(CORE_SOURCES
     src/audio/AudioEngine.cpp
     src/audio/BellScheduleEngine.hpp
     src/audio/BellScheduleEngine.cpp
+    src/timetable/TimetableModels.hpp
+    src/timetable/TimetableModels.cpp
+    src/timetable/TimetableSolver.hpp
+    src/timetable/TimetableSolver.cpp
+    src/petition/PetitionModels.hpp
+    src/petition/PetitionModels.cpp
     src/canvas/CanvasItems.hpp
     src/canvas/CanvasItems.cpp
     src/canvas/CanvasCommands.hpp
@@ -78,6 +84,10 @@ set(CORE_SOURCES
     src/ui/PhotoEditorPanel.cpp
     src/ui/BellSchedulePanel.hpp
     src/ui/BellSchedulePanel.cpp
+    src/ui/TimetablePanel.hpp
+    src/ui/TimetablePanel.cpp
+    src/ui/PetitionPanel.hpp
+    src/ui/PetitionPanel.cpp
     src/ui/PresentationWindow.hpp
     src/ui/PresentationWindow.cpp
     src/ui/PresenterWindow.hpp

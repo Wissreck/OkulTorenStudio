@@ -17,8 +17,8 @@ namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio — Tasarım, Sunum, Fotoğraf ve Zil Planlayıcısı"));
-    resize(1480, 900);
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.1.0 — Tasarım, Sunum, Fotoğraf, Zil Planı, Sınıf Programı ve Dilekçe Stüdyosu"));
+    resize(1500, 910);
 
     m_audioEngine = new AudioEngine(this);
     m_bellEngine = new BellScheduleEngine(this);
@@ -27,7 +27,6 @@ MainWindow::MainWindow(QWidget* parent)
     m_presentationWindow = new PresentationWindow(m_audioEngine);
     m_presenterWindow = new PresenterWindow(m_audioEngine, m_presentationWindow);
 
-    // Connect BellScheduleEngine -> AudioEngine
     connect(m_bellEngine, &BellScheduleEngine::bellTriggered, this,
             [this](const QString& lessonTitle, bool isEntry, const QString& audioPath) {
                 const QString kind = isEntry ? QStringLiteral("Giriş Zili") : QStringLiteral("Çıkış Zili");
@@ -48,6 +47,8 @@ MainWindow::MainWindow(QWidget* parent)
     auto* actNewPosterA4 = newSubMenu->addAction(QStringLiteral("Yeni A4 Afiş / Belge Sekmesi"));
     auto* actNewPhoto = newSubMenu->addAction(QStringLiteral("Yeni Fotoğraf Editörü Sekmesi"));
     auto* actNewBell = newSubMenu->addAction(QStringLiteral("Yeni Ders ve Zil Planlayıcısı Sekmesi"));
+    auto* actNewTimetable = newSubMenu->addAction(QStringLiteral("Yeni Sınıf / Ders Dağıtım Programı Sekmesi"));
+    auto* actNewPetition = newSubMenu->addAction(QStringLiteral("Yeni Dilekçe Taslağı Stüdyosu Sekmesi"));
 
     fileMenu->addSeparator();
     auto* actOpenDoc = fileMenu->addAction(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."));
@@ -107,6 +108,8 @@ MainWindow::MainWindow(QWidget* parent)
     connect(actNewPosterA4, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Poster_A4_Portrait, QStringLiteral("A4 Afiş")); });
     connect(actNewPhoto, &QAction::triggered, this, [this]() { openNewPhotoEditorTab(); });
     connect(actNewBell, &QAction::triggered, this, [this]() { openNewBellScheduleTab(); });
+    connect(actNewTimetable, &QAction::triggered, this, [this]() { openNewTimetableTab(); });
+    connect(actNewPetition, &QAction::triggered, this, [this]() { openNewPetitionTab(); });
 
     connect(actOpenDoc, &QAction::triggered, this, [this]() {
         SlideEditorPanel* ed = activeDesignPanel();
@@ -126,9 +129,8 @@ MainWindow::MainWindow(QWidget* parent)
         statusBar()->showMessage(QStringLiteral("Ses Durumu: ") + st);
     });
 
-    statusBar()->showMessage(QStringLiteral("Hazır — Dosya > Yeni menüsünden veya '+' butonundan yeni sekmeler açabilirsiniz."));
+    statusBar()->showMessage(QStringLiteral("Hazır — Dosya > Yeni menüsünden veya '+ Yeni Sekme' butonundan Tasarım, Fotoğraf, Zil Planı, Sınıf Programı veya Dilekçe sekmesi açabilirsiniz."));
 
-    // Start clean with 1 blank Canva/PowerPoint Design tab
     openNewDesignTab(PagePreset::Presentation_16_9, QStringLiteral("Tasarım 1"));
 }
 
@@ -177,7 +179,6 @@ PhotoEditorPanel* MainWindow::openNewPhotoEditorTab(const QString& title) {
 }
 
 BellSchedulePanel* MainWindow::openNewBellScheduleTab() {
-    // Reuse existing BellSchedule tab if already open
     for (int i = 0; i < m_tabs->count(); ++i) {
         if (auto* existing = qobject_cast<BellSchedulePanel*>(m_tabs->widget(i))) {
             m_tabs->setCurrentIndex(i);
@@ -188,6 +189,30 @@ BellSchedulePanel* MainWindow::openNewBellScheduleTab() {
     const int idx = m_tabs->addTab(bell, QStringLiteral("Ders ve Zil Planı"));
     m_tabs->setCurrentIndex(idx);
     return bell;
+}
+
+TimetablePanel* MainWindow::openNewTimetableTab(const QString& title) {
+    ++m_timetableTabCounter;
+    auto* tt = new TimetablePanel(m_tabs);
+    const QString tabTitle = title.isEmpty()
+        ? (m_timetableTabCounter == 1 ? QStringLiteral("Sınıf Ders Programı")
+                                      : QStringLiteral("Sınıf Ders Programı %1").arg(m_timetableTabCounter))
+        : title;
+    const int idx = m_tabs->addTab(tt, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+    return tt;
+}
+
+PetitionPanel* MainWindow::openNewPetitionTab(const QString& title) {
+    ++m_petitionTabCounter;
+    auto* pet = new PetitionPanel(m_tabs);
+    const QString tabTitle = title.isEmpty()
+        ? (m_petitionTabCounter == 1 ? QStringLiteral("Dilekçe Taslağı")
+                                     : QStringLiteral("Dilekçe Taslağı %1").arg(m_petitionTabCounter))
+        : title;
+    const int idx = m_tabs->addTab(pet, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+    return pet;
 }
 
 void MainWindow::onTabCloseRequested(int index) {

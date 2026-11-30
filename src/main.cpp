@@ -10,7 +10,7 @@
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("OkulTorenStudio"));
-    app.setApplicationVersion(QStringLiteral("2.0.0"));
+    app.setApplicationVersion(QStringLiteral("2.1.0"));
     OkulToren::ThemeManager::applyTheme(&app, OkulToren::AppTheme::CleanLight);
 
     OkulToren::MainWindow window;
@@ -43,6 +43,14 @@ int main(int argc, char* argv[]) {
             window.openNewBellScheduleTab();
             app.processEvents();
             window.grab().save(QDir(outDir).filePath(QStringLiteral("03_ders_ve_zil_planlayici.png")));
+
+            window.openNewTimetableTab();
+            app.processEvents();
+            window.grab().save(QDir(outDir).filePath(QStringLiteral("04_sinif_ders_dagitim_algoritmasi.png")));
+
+            window.openNewPetitionTab();
+            app.processEvents();
+            window.grab().save(QDir(outDir).filePath(QStringLiteral("05_dilekce_taslagi_studyosu.png")));
 
             QTimer::singleShot(300, &window, [&]() {
                 app.quit();
