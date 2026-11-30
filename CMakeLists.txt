@@ -1,0 +1,135 @@
+cmake_minimum_required(VERSION 3.22)
+project(OkulTorenStudio VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC ON)
+
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS
+    Core
+    Gui
+    Widgets
+    Multimedia
+    MultimediaWidgets
+    Svg
+    SvgWidgets
+    PrintSupport
+    Test
+)
+
+find_package(Qt6 QUIET COMPONENTS Pdf)
+
+# Cross-platform dependency resolution (PkgConfig on Linux/Pardus, CMake Config / vcpkg on Windows/macOS)
+find_package(PkgConfig QUIET)
+
+if(PkgConfig_FOUND)
+    pkg_check_modules(POPPLER_QT6 QUIET IMPORTED_TARGET poppler-qt6)
+    pkg_check_modules(LIBZIP_PKG QUIET IMPORTED_TARGET libzip)
+    pkg_check_modules(PUGIXML_PKG QUIET IMPORTED_TARGET pugixml)
+endif()
+
+if(NOT LIBZIP_PKG_FOUND)
+    find_package(libzip CONFIG REQUIRED)
+endif()
+
+if(NOT PUGIXML_PKG_FOUND)
+    find_package(pugixml CONFIG REQUIRED)
+endif()
+
+set(CORE_SOURCES
+    src/models/DocumentModels.hpp
+    src/models/DocumentModels.cpp
+    src/templates/TemplateFactory.hpp
+    src/templates/TemplateFactory.cpp
+    src/audio/ToneSynthesizer.hpp
+    src/audio/ToneSynthesizer.cpp
+    src/audio/AudioEngine.hpp
+    src/audio/AudioEngine.cpp
+    src/audio/ScheduleClockEngine.hpp
+    src/audio/ScheduleClockEngine.cpp
+    src/canvas/CanvasItems.hpp
+    src/canvas/CanvasItems.cpp
+    src/canvas/CanvasCommands.hpp
+    src/canvas/CanvasCommands.cpp
+    src/canvas/CanvasScene.hpp
+    src/canvas/CanvasScene.cpp
+    src/canvas/CanvasView.hpp
+    src/canvas/CanvasView.cpp
+    src/io/ProjectSerializer.hpp
+    src/io/ProjectSerializer.cpp
+    src/io/LibreOfficeBridge.hpp
+    src/io/LibreOfficeBridge.cpp
+    src/io/PptxHandler.hpp
+    src/io/PptxHandler.cpp
+    src/io/PdfLayerExtractor.hpp
+    src/io/PdfLayerExtractor.cpp
+    src/io/SvgLayerExtractor.hpp
+    src/io/SvgLayerExtractor.cpp
+    src/ui/CeremonyPanel.hpp
+    src/ui/CeremonyPanel.cpp
+    src/ui/InspectorWidget.hpp
+    src/ui/InspectorWidget.cpp
+    src/ui/SlideEditorPanel.hpp
+    src/ui/SlideEditorPanel.cpp
+    src/ui/PosterEditorPanel.hpp
+    src/ui/PosterEditorPanel.cpp
+    src/ui/PresentationWindow.hpp
+    src/ui/PresentationWindow.cpp
+    src/ui/PresenterWindow.hpp
+    src/ui/PresenterWindow.cpp
+    src/ui/MainWindow.hpp
+    src/ui/MainWindow.cpp
+)
+
+add_library(OkulTorenCore STATIC ${CORE_SOURCES})
+
+target_include_directories(OkulTorenCore PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(OkulTorenCore PUBLIC
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Multimedia
+    Qt6::MultimediaWidgets
+    Qt6::Svg
+    Qt6::SvgWidgets
+    Qt6::PrintSupport
+)
+
+if(POPPLER_QT6_FOUND)
+    target_compile_definitions(OkulTorenCore PUBLIC HAVE_POPPLER_QT6=1)
+    target_link_libraries(OkulTorenCore PUBLIC PkgConfig::POPPLER_QT6)
+elseif(Qt6Pdf_FOUND)
+    target_compile_definitions(OkulTorenCore PUBLIC HAVE_QT6_PDF=1)
+    target_link_libraries(OkulTorenCore PUBLIC Qt6::Pdf)
+endif()
+
+if(LIBZIP_PKG_FOUND)
+    target_link_libraries(OkulTorenCore PUBLIC PkgConfig::LIBZIP_PKG)
+else()
+    target_link_libraries(OkulTorenCore PUBLIC libzip::zip)
+endif()
+
+if(PUGIXML_PKG_FOUND)
+    target_link_libraries(OkulTorenCore PUBLIC PkgConfig::PUGIXML_PKG)
+else()
+    target_link_libraries(OkulTorenCore PUBLIC pugixml::pugixml)
+endif()
+
+add_executable(OkulTorenStudio src/main.cpp)
+set_target_properties(OkulTorenStudio PROPERTIES WIN32_EXECUTABLE TRUE)
+target_link_libraries(OkulTorenStudio PRIVATE OkulTorenCore)
+
+enable_testing()
+
+add_executable(OkulTorenTests tests/TestMain.cpp)
+target_link_libraries(OkulTorenTests PRIVATE OkulTorenCore Qt6::Test)
+add_test(NAME OkulTorenTests COMMAND OkulTorenTests)

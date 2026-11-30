@@ -1,0 +1,130 @@
+name: Build & Release (Windows + Linux/Pardus)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Linux / Pardus (Ubuntu 24.04 x64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt6 and C++ dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-multimedia-dev qt6-svg-dev \
+            libpoppler-qt6-dev libzip-dev libpugixml-dev \
+            libreoffice-impress libreoffice-draw \
+            fonts-dejavu fonts-liberation
+
+      - name: Configure CMake
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build OkulTorenStudio & Tests
+        run: cmake --build build -j$(nproc)
+
+      - name: Run Automated Unit & Integration Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure -V
+
+      - name: Package Linux Binary
+        run: |
+          mkdir -p dist/OkulTorenStudio-Linux-x64
+          cp build/OkulTorenStudio dist/OkulTorenStudio-Linux-x64/
+          cp README.md dist/OkulTorenStudio-Linux-x64/
+          tar -czvf OkulTorenStudio-Linux-Pardus-x64.tar.gz -C dist OkulTorenStudio-Linux-x64
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OkulTorenStudio-Linux-Pardus-x64
+          path: OkulTorenStudio-Linux-Pardus-x64.tar.gz
+
+  build-windows:
+    name: Windows x64 Portable (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt6 (Widgets, Multimedia, SVG, Pdf)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.3'
+          arch: 'win64_msvc2019_64'
+          modules: 'qtmultimedia qtpdf'
+          cache: true
+
+      - name: Install libzip & pugixml via vcpkg
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libzip:x64-windows pugixml:x64-windows
+
+      - name: Configure CMake (MSVC x64)
+        shell: pwsh
+        run: |
+          cmake -B build `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET="x64-windows" `
+            -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
+
+      - name: Build Release
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Bundle Portable Windows App (windeployqt)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\OkulTorenStudio-Windows-x64 | Out-Null
+          Copy-Item build\Release\OkulTorenStudio.exe dist\OkulTorenStudio-Windows-x64\
+          Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" dist\OkulTorenStudio-Windows-x64\ -ErrorAction SilentlyContinue
+          windeployqt --release --no-translations dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe
+          Compress-Archive -Path dist\OkulTorenStudio-Windows-x64\* -DestinationPath OkulTorenStudio-Windows-x64-Portable.zip -Force
+
+      - name: Run Unit Tests on Windows
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:PATH = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:Qt6_DIR\bin;$env:PATH"
+          ctest --test-dir build -C Release --output-on-failure -V
+
+      - name: Upload Windows Portable ZIP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OkulTorenStudio-Windows-x64-Portable
+          path: OkulTorenStudio-Windows-x64-Portable.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Built Packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release_assets/OkulTorenStudio-Windows-x64-Portable.zip
+            release_assets/OkulTorenStudio-Linux-Pardus-x64.tar.gz
