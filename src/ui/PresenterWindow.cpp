@@ -338,21 +338,21 @@ PresenterWindow::PresenterWindow(
         if (m_stage) m_stage->setLowerThirdBanner(QString());
     });
 
-    // Ceremony Sound Buttons
+    // Ceremony Sound Buttons (Imported Audio)
     connect(btnSil1, &QPushButton::clicked, this, [this]() {
-        if (m_audio) m_audio->startMomentOfSilence(60, BuiltInToneKind::TiTone, !m_anthemPath.isEmpty(), m_anthemPath);
+        if (m_audio) m_audio->startMomentOfSilence(60, QString(), m_anthemPath);
     });
     connect(btnSil2, &QPushButton::clicked, this, [this]() {
-        if (m_audio) m_audio->startMomentOfSilence(120, BuiltInToneKind::Siren10Kasim, !m_anthemPath.isEmpty(), m_anthemPath);
+        if (m_audio) m_audio->startMomentOfSilence(120, QString(), m_anthemPath);
     });
     connect(btnAnthem, &QPushButton::clicked, this, [this]() {
         if (m_audio) m_audio->playFile(m_anthemPath, QStringLiteral("İstiklal Marşı"));
     });
     connect(btnSiren, &QPushButton::clicked, this, [this]() {
-        if (m_audio) m_audio->playBuiltInTone(BuiltInToneKind::Siren10Kasim, 30.0);
+        if (m_audio) m_audio->pauseOrResumeMain();
     });
     connect(btnTi, &QPushButton::clicked, this, [this]() {
-        if (m_audio) m_audio->playBuiltInTone(BuiltInToneKind::TiTone, 4.0);
+        if (m_audio) m_audio->stopMain();
     });
     connect(btnStopAudio, &QPushButton::clicked, this, [this]() {
         if (m_audio) m_audio->stopAll();

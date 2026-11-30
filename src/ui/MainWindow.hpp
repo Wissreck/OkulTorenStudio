@@ -1,13 +1,14 @@
 #pragma once
 
 #include "audio/AudioEngine.hpp"
-#include "audio/ScheduleClockEngine.hpp"
+#include "audio/BellScheduleEngine.hpp"
 #include "models/DocumentModels.hpp"
-#include "ui/CeremonyPanel.hpp"
-#include "ui/PosterEditorPanel.hpp"
+#include "ui/BellSchedulePanel.hpp"
+#include "ui/PhotoEditorPanel.hpp"
 #include "ui/PresentationWindow.hpp"
 #include "ui/PresenterWindow.hpp"
 #include "ui/SlideEditorPanel.hpp"
+#include "ui/ThemeManager.hpp"
 
 #include <QMainWindow>
 #include <QTabWidget>
@@ -20,38 +21,30 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
-    void loadProjectData(const ProjectData& project);
-    ProjectData collectProjectData();
+    SlideEditorPanel* openNewDesignTab(PagePreset preset = PagePreset::Presentation_16_9, const QString& title = QString());
+    PhotoEditorPanel* openNewPhotoEditorTab(const QString& title = QString());
+    BellSchedulePanel* openNewBellScheduleTab();
 
-    void switchActiveTab(int index);
-    void launchDualScreenStage(int startSlideIndex = 0);
-
-    CeremonyPanel* ceremonyPanel() const { return m_ceremonyPanel; }
-    SlideEditorPanel* slideEditorPanel() const { return m_slideEditor; }
-    PosterEditorPanel* posterEditorPanel() const { return m_posterEditor; }
-    PresenterWindow* presenterWindow() const { return m_presenterWindow; }
-    PresentationWindow* presentationWindow() const { return m_presentationWindow; }
+    void launchDualScreenStage(SlideEditorPanel* editor, int startSlideIndex = 0);
+    void applyAppTheme(AppTheme theme);
 
 private slots:
-    void onNewProjectDialog();
+    void onTabCloseRequested(int index);
     void onOpenProjectDialog();
     void onSaveProjectDialog();
-    void onPresetSelected(int presetIndex, const QString& schoolName);
 
 private:
-    ProjectData m_project;
-    QString m_currentProjectPath;
+    SlideEditorPanel* activeDesignPanel() const;
 
     AudioEngine* m_audioEngine = nullptr;
-    ScheduleClockEngine* m_clockEngine = nullptr;
+    BellScheduleEngine* m_bellEngine = nullptr;
 
     QTabWidget* m_tabs = nullptr;
-    CeremonyPanel* m_ceremonyPanel = nullptr;
-    SlideEditorPanel* m_slideEditor = nullptr;
-    PosterEditorPanel* m_posterEditor = nullptr;
-
     PresentationWindow* m_presentationWindow = nullptr;
     PresenterWindow* m_presenterWindow = nullptr;
+    int m_designTabCounter = 0;
+    int m_photoTabCounter = 0;
+    QString m_currentProjectPath;
 };
 
 } // namespace OkulToren

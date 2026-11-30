@@ -1,11 +1,9 @@
 #pragma once
 
-#include "models/DocumentModels.hpp"
-
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QObject>
-#include <QTemporaryDir>
+#include <QString>
 #include <QTimer>
 
 namespace OkulToren {
@@ -16,14 +14,13 @@ public:
     explicit AudioEngine(QObject* parent = nullptr);
     ~AudioEngine() override;
 
-    // Main track / tone playback
+    // Play any user-imported audio file (MP3, WAV, OGG, FLAC, M4A)
     void playFile(const QString& filePath, const QString& displayTitle = QString());
-    void playBuiltInTone(BuiltInToneKind kind, double durationSec = 5.0);
     void pauseOrResumeMain();
     void stopMain();
     void stopAll();
 
-    // Background / ambient music channel with ducking
+    // Background music channel with automatic ducking when main audio/bell plays
     void playBackgroundMusic(const QString& filePath, bool loop = true);
     void stopBackgroundMusic();
     void setDuckingActive(bool duck);
@@ -34,18 +31,16 @@ public:
     void setBackgroundVolume(int percent);
     int backgroundVolume() const { return m_bgVolumePercent; }
 
-    // Seek
     void seekMainMs(qint64 posMs);
     qint64 mainPositionMs() const;
     qint64 mainDurationMs() const;
     bool isMainPlaying() const;
 
-    // Moment of Silence (Saygı Duruşu) & Optional Anthem Chain
+    // Imported-audio Moment of Silence (Saygı Duruşu) & Optional Anthem Chain
     void startMomentOfSilence(
         int durationSec,
-        BuiltInToneKind openingTone = BuiltInToneKind::TiTone,
-        bool playAnthemAfter = false,
-        const QString& anthemFilePath = QString());
+        const QString& silenceOrOpeningAudioPath,
+        const QString& followUpAnthemPath = QString());
     void cancelMomentOfSilence();
     bool isSilenceActive() const { return m_silenceActive; }
     int silenceRemainingSec() const { return m_silenceRemainingSec; }
@@ -72,9 +67,6 @@ private:
     QMediaPlayer* m_bgPlayer = nullptr;
     QAudioOutput* m_bgOutput = nullptr;
 
-    QTemporaryDir m_tempAudioDir;
-    int m_synthCounter = 0;
-
     int m_mainVolumePercent = 90;
     int m_bgVolumePercent = 45;
     bool m_ducking = false;
@@ -84,8 +76,6 @@ private:
     bool m_silenceActive = false;
     int m_silenceRemainingSec = 0;
     int m_silenceTotalSec = 0;
-    BuiltInToneKind m_silenceOpeningTone = BuiltInToneKind::TiTone;
-    bool m_playAnthemAfterSilence = false;
     QString m_pendingAnthemPath;
 };
 

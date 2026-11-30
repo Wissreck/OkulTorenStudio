@@ -6,6 +6,7 @@
 #include "ui/InspectorWidget.hpp"
 
 #include <QComboBox>
+#include <QImage>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -16,18 +17,21 @@ namespace OkulToren {
 class SlideEditorPanel : public QWidget {
     Q_OBJECT
 public:
-    explicit SlideEditorPanel(QWidget* parent = nullptr);
+    explicit SlideEditorPanel(PagePreset initialPreset = PagePreset::Presentation_16_9, QWidget* parent = nullptr);
 
     void setSlides(const QVector<SlideData>& slides);
     QVector<SlideData> exportSlides();
     int currentSlideIndex() const { return m_currentIndex; }
     void selectSlide(int index);
 
-    void openPresentationFileDialog();
+    void openAnyFileDialog();
     void savePptxFileDialog();
     void exportPdfFileDialog();
+    void exportPngFileDialog();
+    void exportSvgFileDialog();
 
-    bool loadPresentationFromPath(const QString& filePath, QString* errorMessage = nullptr);
+    bool loadFromFile(const QString& filePath, QString* errorMessage = nullptr);
+    void insertEditedPhoto(const QImage& image, const QString& name);
 
 signals:
     void startPresentationRequested(int startSlideIndex);
@@ -35,6 +39,7 @@ signals:
 
 private slots:
     void onSlideListRowChanged(int row);
+    void onPagePresetChanged(int index);
     void syncActiveSceneToSlideModel();
     void refreshCurrentThumbnail();
 
@@ -62,6 +67,7 @@ private:
     InspectorWidget* m_inspector = nullptr;
     QPlainTextEdit* m_notesEdit = nullptr;
 
+    QComboBox* m_pagePresetCombo = nullptr;
     QComboBox* m_shapePicker = nullptr;
     QComboBox* m_transitionPicker = nullptr;
     QPushButton* m_btnSmartPatch = nullptr;

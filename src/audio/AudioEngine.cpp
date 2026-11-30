@@ -1,5 +1,4 @@
 #include "audio/AudioEngine.hpp"
-#include "audio/ToneSynthesizer.hpp"
 
 #include <QFileInfo>
 #include <QUrl>
@@ -51,12 +50,12 @@ AudioEngine::~AudioEngine() {
 
 void AudioEngine::playFile(const QString& filePath, const QString& displayTitle) {
     if (filePath.isEmpty()) {
-        emit statusChanged(QStringLiteral("Ses dosyası seçilmedi! Lütfen MP3/WAV/OGG ekleyin."), false);
+        emit statusChanged(QStringLiteral("Ses dosyası seçilmedi. Lütfen MP3/WAV/OGG dosyası ekleyin."), false);
         return;
     }
     const QFileInfo fi(filePath);
     if (!fi.exists()) {
-        emit statusChanged(QStringLiteral("Dosya bulunamadı: ") + filePath, false);
+        emit statusChanged(QStringLiteral("Ses dosyası bulunamadı: ") + filePath, false);
         return;
     }
 
@@ -65,27 +64,6 @@ void AudioEngine::playFile(const QString& filePath, const QString& displayTitle)
     m_mainPlayer->setSource(QUrl::fromLocalFile(fi.absoluteFilePath()));
     m_mainPlayer->play();
     emit statusChanged(QStringLiteral("Çalıyor: ") + m_activeTitle, true);
-}
-
-void AudioEngine::playBuiltInTone(BuiltInToneKind kind, double durationSec) {
-    if (kind == BuiltInToneKind::None) {
-        return;
-    }
-
-    QString label = QStringLiteral("Tören Tonu");
-    if (kind == BuiltInToneKind::Siren10Kasim) {
-        label = QStringLiteral("10 Kasım Anma Sireni");
-    } else if (kind == BuiltInToneKind::TiTone) {
-        label = QStringLiteral("Saygı Duruşu Ti Borusu");
-    } else if (kind == BuiltInToneKind::CeremonyBell) {
-        label = QStringLiteral("Tören Uyarı Zili");
-    }
-
-    const QByteArray wavBytes = ToneSynthesizer::generateTone(kind, durationSec);
-    const QString tempFile = m_tempAudioDir.filePath(QStringLiteral("synth_%1.wav").arg(++m_synthCounter));
-    if (ToneSynthesizer::writeWavToFile(wavBytes, tempFile)) {
-        playFile(tempFile, label);
-    }
 }
 
 void AudioEngine::pauseOrResumeMain() {
@@ -114,9 +92,7 @@ void AudioEngine::stopAll() {
 
 void AudioEngine::playBackgroundMusic(const QString& filePath, bool loop) {
     const QFileInfo fi(filePath);
-    if (!fi.exists()) {
-        return;
-    }
+    if (!fi.exists()) return;
     m_bgPlayer->stop();
     m_bgPlayer->setLoops(loop ? QMediaPlayer::Infinite : 1);
     m_bgPlayer->setSource(QUrl::fromLocalFile(fi.absoluteFilePath()));
@@ -167,38 +143,30 @@ bool AudioEngine::isMainPlaying() const {
 
 void AudioEngine::startMomentOfSilence(
     int durationSec,
-    BuiltInToneKind openingTone,
-    bool playAnthemAfter,
-    const QString& anthemFilePath) {
+    const QString& silenceOrOpeningAudioPath,
+    const QString& followUpAnthemPath) {
     m_silenceTimer->stop();
     m_silenceTotalSec = std::max(3, durationSec);
     m_silenceRemainingSec = m_silenceTotalSec;
-    m_silenceOpeningTone = openingTone;
-    m_playAnthemAfterSilence = playAnthemAfter;
-    m_pendingAnthemPath = anthemFilePath;
+    m_pendingAnthemPath = followUpAnthemPath.trimmed();
     m_silenceActive = true;
 
     setDuckingActive(true);
 
-    if (openingTone == BuiltInToneKind::Siren10Kasim) {
-        // Play siren across the full duration (e.g. 2 min 10 Kasim siren)
-        playBuiltInTone(BuiltInToneKind::Siren10Kasim, static_cast<double>(m_silenceTotalSec));
-    } else if (openingTone == BuiltInToneKind::TiTone) {
-        playBuiltInTone(BuiltInToneKind::TiTone, 3.5);
-    } else if (openingTone == BuiltInToneKind::CeremonyBell) {
-        playBuiltInTone(BuiltInToneKind::CeremonyBell, 2.5);
+    if (!silenceOrOpeningAudioPath.trimmed().isEmpty() && QFileInfo::exists(silenceOrOpeningAudioPath.trimmed())) {
+        playFile(silenceOrOpeningAudioPath.trimmed(), QStringLiteral("Saygı Duruşu Sesi"));
+    } else {
+        m_mainPlayer->stop();
     }
 
     emit silenceStarted(m_silenceTotalSec);
     emit silenceTick(m_silenceRemainingSec, m_silenceTotalSec);
-    emit statusChanged(QStringLiteral("Saygı Duruşu Devam Ediyor (%1 sn)").arg(m_silenceRemainingSec), true);
+    emit statusChanged(QStringLiteral("Saygı Duruşu: %1 sn").arg(m_silenceRemainingSec), true);
     m_silenceTimer->start();
 }
 
 void AudioEngine::cancelMomentOfSilence() {
-    if (!m_silenceActive) {
-        return;
-    }
+    if (!m_silenceActive) return;
     m_silenceTimer->stop();
     m_silenceActive = false;
     m_silenceRemainingSec = 0;
@@ -216,21 +184,16 @@ void AudioEngine::onSilenceSecondTick() {
 
     --m_silenceRemainingSec;
     if (m_silenceRemainingSec > 0) {
-        // If TiTone mode, play closing Ti tone in the final 3 seconds
-        if (m_silenceOpeningTone == BuiltInToneKind::TiTone && m_silenceRemainingSec == 3) {
-            playBuiltInTone(BuiltInToneKind::TiTone, 3.0);
-        }
         emit silenceTick(m_silenceRemainingSec, m_silenceTotalSec);
         emit statusChanged(QStringLiteral("Saygı Duruşu: %1 sn kaldı").arg(m_silenceRemainingSec), true);
         return;
     }
 
-    // Countdown reached 0
     m_silenceTimer->stop();
     m_silenceActive = false;
     emit silenceTick(0, m_silenceTotalSec);
 
-    const bool willPlayAnthem = m_playAnthemAfterSilence && !m_pendingAnthemPath.isEmpty();
+    const bool willPlayAnthem = !m_pendingAnthemPath.isEmpty() && QFileInfo::exists(m_pendingAnthemPath);
     emit silenceFinished(willPlayAnthem);
 
     if (willPlayAnthem) {

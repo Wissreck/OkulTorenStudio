@@ -191,9 +191,9 @@ bool SvgLayerExtractor::importSvgAsPoster(
         viewBox = QRectF(0.0, 0.0, std::max(100.0, w), std::max(100.0, h));
     }
 
-    outPoster = PosterDocument::createDefault(QFileInfo(svgFilePath).baseName());
+    outPoster = PosterDocument::fromSlide(SlideData::createBlank(QFileInfo(svgFilePath).baseName()));
     const bool landscape = viewBox.width() > viewBox.height();
-    outPoster.preset = landscape ? PosterPagePreset::A4_Landscape : PosterPagePreset::A4_Portrait;
+    outPoster.preset = landscape ? PagePreset::Poster_A4_Landscape : PagePreset::Poster_A4_Portrait;
     const double targetW = landscape ? 1754.0 : 1240.0;
     const double targetH = std::round(targetW * (viewBox.height() / viewBox.width()));
     outPoster.pageSize = QSizeF(targetW, targetH);

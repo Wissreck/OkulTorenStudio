@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OkulTorenStudio VERSION 1.0.0 LANGUAGES CXX)
+project(OkulTorenStudio VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,7 +25,6 @@ find_package(Qt6 REQUIRED COMPONENTS
 
 find_package(Qt6 QUIET COMPONENTS Pdf)
 
-# Cross-platform dependency resolution (PkgConfig on Linux/Pardus, CMake Config / vcpkg on Windows/macOS)
 find_package(PkgConfig QUIET)
 
 if(PkgConfig_FOUND)
@@ -45,14 +44,12 @@ endif()
 set(CORE_SOURCES
     src/models/DocumentModels.hpp
     src/models/DocumentModels.cpp
-    src/templates/TemplateFactory.hpp
-    src/templates/TemplateFactory.cpp
-    src/audio/ToneSynthesizer.hpp
-    src/audio/ToneSynthesizer.cpp
+    src/photo/ImageProcessor.hpp
+    src/photo/ImageProcessor.cpp
     src/audio/AudioEngine.hpp
     src/audio/AudioEngine.cpp
-    src/audio/ScheduleClockEngine.hpp
-    src/audio/ScheduleClockEngine.cpp
+    src/audio/BellScheduleEngine.hpp
+    src/audio/BellScheduleEngine.cpp
     src/canvas/CanvasItems.hpp
     src/canvas/CanvasItems.cpp
     src/canvas/CanvasCommands.hpp
@@ -71,14 +68,16 @@ set(CORE_SOURCES
     src/io/PdfLayerExtractor.cpp
     src/io/SvgLayerExtractor.hpp
     src/io/SvgLayerExtractor.cpp
-    src/ui/CeremonyPanel.hpp
-    src/ui/CeremonyPanel.cpp
+    src/ui/ThemeManager.hpp
+    src/ui/ThemeManager.cpp
     src/ui/InspectorWidget.hpp
     src/ui/InspectorWidget.cpp
     src/ui/SlideEditorPanel.hpp
     src/ui/SlideEditorPanel.cpp
-    src/ui/PosterEditorPanel.hpp
-    src/ui/PosterEditorPanel.cpp
+    src/ui/PhotoEditorPanel.hpp
+    src/ui/PhotoEditorPanel.cpp
+    src/ui/BellSchedulePanel.hpp
+    src/ui/BellSchedulePanel.cpp
     src/ui/PresentationWindow.hpp
     src/ui/PresentationWindow.cpp
     src/ui/PresenterWindow.hpp

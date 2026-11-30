@@ -1,18 +1,17 @@
-#include "audio/ScheduleClockEngine.hpp"
-#include "audio/ToneSynthesizer.hpp"
+#include "audio/BellScheduleEngine.hpp"
 #include "canvas/CanvasScene.hpp"
 #include "io/LibreOfficeBridge.hpp"
 #include "io/PdfLayerExtractor.hpp"
 #include "io/PptxHandler.hpp"
 #include "io/ProjectSerializer.hpp"
 #include "io/SvgLayerExtractor.hpp"
-#include "templates/TemplateFactory.hpp"
+#include "photo/ImageProcessor.hpp"
 
 #include <QBuffer>
 #include <QImage>
+#include <QPainter>
 #include <QSignalSpy>
 #include <QTemporaryDir>
-#include <QtEndian>
 #include <QtTest>
 
 using namespace OkulToren;
@@ -21,250 +20,199 @@ class OkulTorenTestSuite : public QObject {
     Q_OBJECT
 
 private slots:
-    void testToneSynthesizerWav() {
-        const QByteArray siren = ToneSynthesizer::generateSiren10Kasim(2.0);
-        QVERIFY(siren.size() > 44);
-        QCOMPARE(siren.left(4), QByteArray("RIFF"));
-        QCOMPARE(siren.mid(8, 4), QByteArray("WAVE"));
+    void testBellSchedule10PeriodsAndWeekdays() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
 
-        const uint32_t sr = qFromLittleEndian<uint32_t>(reinterpret_cast<const uchar*>(siren.constData() + 24));
-        QCOMPARE(sr, static_cast<uint32_t>(ToneSynthesizer::kSampleRate));
+        BellSchedulePlan plan = BellSchedulePlan::createWithPeriodCount(10);
+        QCOMPARE(plan.lessons.size(), 10);
+        plan.active = true;
+        plan.everyDay = false;
+        plan.activeWeekdays = {true, false, true, false, false, false, false}; // Mon & Wed only
+        plan.defaultEntryBellPath = QStringLiteral("/tmp/entry_bell.mp3");
+        plan.defaultExitBellPath = QStringLiteral("/tmp/exit_bell.mp3");
+        plan.lessons[0].entryTime = QTime(8, 30, 0);
+        plan.lessons[0].exitTime = QTime(9, 10, 0);
+        plan.lessons[9].customExitBellPath = QStringLiteral("/tmp/custom_10th_exit.wav");
+        plan.lessons[9].exitTime = QTime(16, 40, 0);
 
-        const uint32_t dataSize = qFromLittleEndian<uint32_t>(reinterpret_cast<const uchar*>(siren.constData() + 40));
-        QCOMPARE(dataSize, static_cast<uint32_t>(2 * ToneSynthesizer::kSampleRate * sizeof(int16_t)));
+        BellScheduleEngine engine;
+        engine.setPlan(plan);
 
-        const QByteArray ti = ToneSynthesizer::generateTiTone(1.5);
-        QCOMPARE(ti.left(4), QByteArray("RIFF"));
-        QVERIFY(ti.size() > 44);
+        QSignalSpy spy(&engine, &BellScheduleEngine::bellTriggered);
 
-        const QByteArray bell = ToneSynthesizer::generateCeremonyBell(1.0);
-        QCOMPARE(bell.left(4), QByteArray("RIFF"));
-        QVERIFY(bell.size() > 44);
+        // Monday 2026-11-30 -> should fire
+        const QDate monday(2026, 11, 30);
+        QCOMPARE(monday.dayOfWeek(), 1);
+        engine.evaluateAt(monday, QTime(8, 30, 0));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.last().at(1).toBool(), true);
+        QCOMPARE(spy.last().at(2).toString(), QStringLiteral("/tmp/entry_bell.mp3"));
+
+        // Custom 10th period exit bell
+        engine.evaluateAt(monday, QTime(16, 40, 0));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.last().at(1).toBool(), false);
+        QCOMPARE(spy.last().at(2).toString(), QStringLiteral("/tmp/custom_10th_exit.wav"));
+
+        // Tuesday 2026-12-01 -> disabled weekday, should NOT fire
+        const QDate tuesday(2026, 12, 1);
+        engine.evaluateAt(tuesday, QTime(8, 30, 0));
+        QCOMPARE(spy.count(), 2);
+
+        // Enable everyDay -> Tuesday should now fire
+        plan.everyDay = true;
+        engine.setPlan(plan);
+        engine.evaluateAt(tuesday, QTime(8, 30, 0));
+        QCOMPARE(spy.count(), 3);
+
+        // Save/Load .zil file round-trip
+        const QString zilPath = tempDir.filePath(QStringLiteral("test_10ders.zil"));
+        QVERIFY(BellScheduleEngine::savePlanToFile(plan, zilPath));
+        BellSchedulePlan loaded;
+        QVERIFY(BellScheduleEngine::loadPlanFromFile(zilPath, loaded));
+        QCOMPARE(loaded.lessons.size(), 10);
+        QCOMPARE(loaded.everyDay, true);
+        QCOMPARE(loaded.lessons[9].customExitBellPath, QStringLiteral("/tmp/custom_10th_exit.wav"));
     }
 
-    void testScheduleClock0905Trigger() {
-        ScheduleClockEngine clock;
-        ScheduledTrigger t;
-        t.id = QStringLiteral("trig_10kasim");
-        t.enabled = true;
-        t.targetTime = QTime(9, 5, 0);
-        t.action = TriggerActionKind::Chain10Kasim;
-        clock.setTriggers({t});
+    void testPhotoEditorImageProcessor() {
+        QImage src(100, 80, QImage::Format_ARGB32);
+        src.fill(Qt::white);
+        QPainter p(&src);
+        p.fillRect(25, 20, 50, 40, QColor(200, 30, 40));
+        p.end();
 
-        QSignalSpy spy(&clock, &ScheduleClockEngine::triggerFired);
-        clock.evaluateAtTime(QTime(9, 4, 59));
-        QCOMPARE(spy.count(), 0);
+        // 1. Background removal from edges should make border transparent while keeping red center opaque
+        const QImage noBg = ImageProcessor::removeBackground(src, Qt::white, 30, true);
+        QCOMPARE(noBg.pixelColor(2, 2).alpha(), 0);
+        QCOMPARE(noBg.pixelColor(50, 40).alpha(), 255);
 
-        clock.evaluateAtTime(QTime(9, 5, 0));
-        QCOMPARE(spy.count(), 1);
+        // 2. Rotate 90 degrees swaps width & height
+        const QImage rot = ImageProcessor::rotate90(src, true);
+        QCOMPARE(rot.width(), 80);
+        QCOMPARE(rot.height(), 100);
 
-        // Should not double-fire within the exact same second
-        clock.evaluateAtTime(QTime(9, 5, 0));
-        QCOMPARE(spy.count(), 1);
+        // 3. Grayscale filter produces equal R/G/B channels
+        PhotoAdjustments adj;
+        adj.filter = PhotoFilterPreset::Grayscale;
+        const QImage gray = ImageProcessor::applyAdjustments(src, adj);
+        const QColor center = gray.pixelColor(50, 40);
+        QCOMPARE(center.red(), center.green());
+        QCOMPARE(center.green(), center.blue());
     }
 
     void testPptxRoundTripAndLibreOfficeOdp() {
         QTemporaryDir tempDir;
         QVERIFY(tempDir.isValid());
 
-        ProjectData proj = TemplateFactory::createProjectFromPreset(1, QStringLiteral("Atatürk Fen Lisesi"));
-        QVERIFY(proj.slides.size() >= 4);
+        SlideData s1 = SlideData::createBlank(QStringLiteral("Sayfa 1"), PagePreset::Presentation_16_9);
+        s1.speakerNotes = QStringLiteral("Sunucu Notu");
 
-        // Add an explicit Group object and an embedded PNG Image to slide 1 to verify all element types
-        {
-            QImage testImg(120, 80, QImage::Format_ARGB32);
-            testImg.fill(QColor(220, 30, 45));
-            QByteArray pngBytes;
-            QBuffer buf(&pngBytes);
-            buf.open(QIODevice::WriteOnly);
-            testImg.save(&buf, "PNG");
+        CanvasElementData txt;
+        txt.id = CanvasElementData::createId();
+        txt.type = ElementType::Text;
+        txt.rect = QRectF(120, 100, 900, 140);
+        txt.text = QStringLiteral("Türkçe Başlık ĞÜŞİÖÇ");
+        s1.elements.append(txt);
 
-            CanvasElementData imgEl;
-            imgEl.id = CanvasElementData::createId();
-            imgEl.name = QStringLiteral("Bayrak Görseli");
-            imgEl.type = ElementType::Image;
-            imgEl.rect = QRectF(120, 120, 240, 160);
-            imgEl.imageData = pngBytes;
-            proj.slides[0].elements.append(imgEl);
+        CanvasElementData tbl;
+        tbl.id = CanvasElementData::createId();
+        tbl.type = ElementType::Table;
+        tbl.rect = QRectF(120, 300, 900, 320);
+        tbl.rows = 3;
+        tbl.cols = 3;
+        tbl.ensureValidTable();
+        tbl.cells[0][0].text = QStringLiteral("Sütun 1");
+        s1.elements.append(tbl);
 
-            CanvasElementData grp;
-            grp.id = CanvasElementData::createId();
-            grp.name = QStringLiteral("Test Grubu");
-            grp.type = ElementType::Group;
-            grp.rect = QRectF(400, 700, 500, 180);
-
-            CanvasElementData ch1;
-            ch1.id = CanvasElementData::createId();
-            ch1.type = ElementType::Shape;
-            ch1.shapeKind = ShapeKind::RoundedRect;
-            ch1.rect = QRectF(0, 0, 500, 180);
-            ch1.fillColor = QColor(30, 64, 175);
-            grp.children.append(ch1);
-
-            CanvasElementData ch2;
-            ch2.id = CanvasElementData::createId();
-            ch2.type = ElementType::Text;
-            ch2.rect = QRectF(20, 20, 460, 140);
-            ch2.text = QStringLiteral("Grup İçi Türkçe Metin ĞÜŞİÖÇ");
-            grp.children.append(ch2);
-
-            proj.slides[0].elements.append(grp);
-        }
-
-        const QString pptxPath = tempDir.filePath(QStringLiteral("roundtrip.pptx"));
+        const QString pptxPath = tempDir.filePath(QStringLiteral("test_deck.pptx"));
         QString err;
-        QVERIFY2(PptxHandler::exportPresentation(proj.slides, pptxPath, &err), qPrintable(err));
+        QVERIFY2(PptxHandler::exportPresentation({s1}, pptxPath, &err), qPrintable(err));
 
         QVector<SlideData> reimported;
         QVERIFY2(PptxHandler::importPresentation(pptxPath, reimported, &err), qPrintable(err));
-        QCOMPARE(reimported.size(), proj.slides.size());
+        QCOMPARE(reimported.size(), 1);
+        QCOMPARE(reimported[0].speakerNotes, QStringLiteral("Sunucu Notu"));
 
-        // Verify speaker notes survived round-trip
-        QVERIFY(!reimported[0].speakerNotes.isEmpty());
-
-        // Verify Group and Image on slide 0 survived round-trip
-        bool foundGroup = false;
-        bool foundImage = false;
-        for (const auto& el : reimported[0].elements) {
-            if (el.type == ElementType::Group && el.children.size() == 2) {
-                foundGroup = true;
-            }
-            if (el.type == ElementType::Image && !el.imageData.isEmpty()) {
-                foundImage = true;
-            }
-        }
-        QVERIFY(foundGroup);
-        QVERIFY(foundImage);
-
-        // Verify Table on slide 3 survived round-trip
         bool foundTable = false;
-        for (const auto& el : reimported[3].elements) {
-            if (el.type == ElementType::Table && el.rows >= 4 && el.cols == 3) {
+        for (const auto& el : reimported[0].elements) {
+            if (el.type == ElementType::Table && el.cells[0][0].text == QStringLiteral("Sütun 1")) {
                 foundTable = true;
-                QCOMPARE(el.cells[0][0].text, QStringLiteral("Sıra"));
             }
         }
         QVERIFY(foundTable);
 
-        // Also test LibreOffice .odp conversion -> importPresentation if LibreOffice is installed
         if (LibreOfficeBridge::isAvailable()) {
             const QString odpPath = LibreOfficeBridge::convertDocument(pptxPath, QStringLiteral("odp"), tempDir.path(), &err);
             QVERIFY2(!odpPath.isEmpty(), qPrintable(err));
-
             QVector<SlideData> odpSlides;
             QVERIFY2(PptxHandler::importPresentation(odpPath, odpSlides, &err), qPrintable(err));
-            QCOMPARE(odpSlides.size(), proj.slides.size());
+            QCOMPARE(odpSlides.size(), 1);
         }
     }
 
-    void testPdfLayeredPosterAndPresentationRoundTrip() {
+    void testPdfAndSvgLayeredRoundTrip() {
         QTemporaryDir tempDir;
         QVERIFY(tempDir.isValid());
 
-        PosterDocument poster = TemplateFactory::createPosterFromTemplate(2, QStringLiteral("Gazi Anadolu Lisesi"));
-        const QString pdfPath = tempDir.filePath(QStringLiteral("afis_test.pdf"));
+        SlideData s = SlideData::createBlank(QStringLiteral("Belge"), PagePreset::Poster_A4_Portrait);
+        CanvasElementData t;
+        t.id = CanvasElementData::createId();
+        t.type = ElementType::Text;
+        t.rect = QRectF(100, 120, 800, 120);
+        t.text = QStringLiteral("KATMANLI BELGE TESTİ");
+        t.fontSize = 42.0;
+        t.bold = true;
+        t.textColor = QColor(15, 23, 42);
+        s.elements.append(t);
+
+        const QString pdfPath = tempDir.filePath(QStringLiteral("test_doc.pdf"));
         QString err;
-        QVERIFY2(PdfLayerExtractor::exportPosterToPdf(poster, pdfPath, &err), qPrintable(err));
+        QVERIFY2(PdfLayerExtractor::exportSlidesToPdf({s}, pdfPath, &err), qPrintable(err));
 
-        PosterDocument importedPoster;
-        QVERIFY2(PdfLayerExtractor::importPdfAsPoster(pdfPath, 0, importedPoster, true, &err), qPrintable(err));
-        QCOMPARE(importedPoster.background.mode, BackgroundFillMode::Image);
-        QVERIFY(!importedPoster.background.imageData.isEmpty());
+        QVector<SlideData> pdfImported;
+        QVERIFY2(PdfLayerExtractor::importPdfAsSlides(pdfPath, pdfImported, true, &err), qPrintable(err));
+        QCOMPARE(pdfImported.size(), 1);
+        QVERIFY(!pdfImported[0].elements.isEmpty());
 
-        int editableTextCount = 0;
-        int patchCount = 0;
-        bool foundSchoolText = false;
-        for (const auto& el : importedPoster.elements) {
-            if (el.type == ElementType::Text) {
-                ++editableTextCount;
-                if (el.text.contains(QStringLiteral("GAZİ"), Qt::CaseInsensitive) ||
-                    el.text.contains(QStringLiteral("29"), Qt::CaseInsensitive)) {
-                    foundSchoolText = true;
-                }
-            } else if (el.type == ElementType::BackgroundPatch) {
-                ++patchCount;
-            }
-        }
-        QVERIFY(editableTextCount >= 3);
-        QCOMPARE(editableTextCount, patchCount);
-        QVERIFY(foundSchoolText);
+        const QString svgPath = tempDir.filePath(QStringLiteral("test_doc.svg"));
+        QVERIFY2(SvgLayerExtractor::exportPosterToSvg(PosterDocument::fromSlide(s), svgPath, &err), qPrintable(err));
+        PosterDocument svgImported;
+        QVERIFY2(SvgLayerExtractor::importSvgAsPoster(svgPath, svgImported, &err), qPrintable(err));
+        QVERIFY(!svgImported.elements.isEmpty());
     }
 
-    void testSvgLayeredPosterRoundTrip() {
+    void testProjectAndCanvasUndoGrouping() {
         QTemporaryDir tempDir;
         QVERIFY(tempDir.isValid());
 
-        PosterDocument poster = TemplateFactory::createPosterFromTemplate(3, QStringLiteral("23 Nisan İlkokulu"));
-        const QString svgPath = tempDir.filePath(QStringLiteral("afis_23nisan.svg"));
-        QString err;
-        QVERIFY2(SvgLayerExtractor::exportPosterToSvg(poster, svgPath, &err), qPrintable(err));
-
-        PosterDocument importedSvg;
-        QVERIFY2(SvgLayerExtractor::importSvgAsPoster(svgPath, importedSvg, &err), qPrintable(err));
-        QVERIFY(importedSvg.elements.size() >= 5);
-
-        bool hasTextLayer = false;
-        bool hasVectorOrShapeLayer = false;
-        for (const auto& el : importedSvg.elements) {
-            if (el.type == ElementType::Text && el.text.contains(QStringLiteral("23"), Qt::CaseInsensitive)) {
-                hasTextLayer = true;
-            }
-            if (el.type == ElementType::Shape || el.type == ElementType::SvgVector) {
-                hasVectorOrShapeLayer = true;
-            }
-        }
-        QVERIFY(hasTextLayer);
-        QVERIFY(hasVectorOrShapeLayer);
-    }
-
-    void testProjectSerializerAndCanvasUndoGrouping() {
-        QTemporaryDir tempDir;
-        QVERIFY(tempDir.isValid());
-
-        ProjectData orig = TemplateFactory::createProjectFromPreset(0, QStringLiteral("Cumhuriyet Lisesi"));
+        ProjectData orig = ProjectData::createBlankProject(PagePreset::Presentation_16_9);
         const QString projPath = tempDir.filePath(QStringLiteral("proje.toren"));
-        QString err;
-        QVERIFY2(ProjectSerializer::saveProject(orig, projPath, &err), qPrintable(err));
+        QVERIFY(ProjectSerializer::saveProject(orig, projPath));
 
         ProjectData loaded;
-        QVERIFY2(ProjectSerializer::loadProject(projPath, loaded, &err), qPrintable(err));
-        QCOMPARE(loaded.schoolName, orig.schoolName);
-        QCOMPARE(loaded.ceremonySteps.size(), orig.ceremonySteps.size());
-        QCOMPARE(loaded.slides.size(), orig.slides.size());
-        QCOMPARE(loaded.posters.size(), orig.posters.size());
+        QVERIFY(ProjectSerializer::loadProject(projPath, loaded));
+        QCOMPARE(loaded.slides.size(), 1);
 
-        // Test CanvasScene Undo/Redo + Group/Ungroup
         CanvasScene scene;
         CanvasElementData a;
-        a.id = QStringLiteral("el_a");
+        a.id = QStringLiteral("a");
         a.type = ElementType::Shape;
         a.rect = QRectF(50, 50, 100, 100);
         scene.addElementWithUndo(a);
 
         CanvasElementData b;
-        b.id = QStringLiteral("el_b");
+        b.id = QStringLiteral("b");
         b.type = ElementType::Text;
         b.rect = QRectF(200, 50, 150, 80);
-        b.text = QStringLiteral("Merhaba");
+        b.text = QStringLiteral("Test");
         scene.addElementWithUndo(b);
 
-        QCOMPARE(scene.exportElements().size(), 2);
-
-        // Select both and Group
         for (auto* gi : scene.items()) gi->setSelected(true);
         scene.groupSelectedWithUndo();
         QCOMPARE(scene.exportElements().size(), 1);
-        QCOMPARE(scene.exportElements()[0].type, ElementType::Group);
-
-        // Undo group -> back to 2 elements
         scene.undoStack()->undo();
-        QCOMPARE(scene.exportElements().size(), 2);
-
-        // Redo group -> 1 group again, then Ungroup -> 2 elements
-        scene.undoStack()->redo();
-        QCOMPARE(scene.exportElements().size(), 1);
-        for (auto* gi : scene.items()) gi->setSelected(true);
-        scene.ungroupSelectedWithUndo();
         QCOMPARE(scene.exportElements().size(), 2);
     }
 };

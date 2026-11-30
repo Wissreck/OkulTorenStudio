@@ -11,9 +11,7 @@ QString colorToRgbaHex(const QColor& c) {
 }
 
 QColor rgbaHexToColor(const QString& s, const QColor& fallback = Qt::transparent) {
-    if (s.isEmpty()) {
-        return fallback;
-    }
+    if (s.isEmpty()) return fallback;
     QColor c(s);
     return c.isValid() ? c : fallback;
 }
@@ -33,7 +31,7 @@ ObjectAnimation ObjectAnimation::fromJson(const QJsonObject& obj) {
     ObjectAnimation a;
     a.type = static_cast<ObjectAnimationType>(obj["type"].toInt(0));
     a.trigger = static_cast<AnimationTrigger>(obj["trigger"].toInt(0));
-    a.durationMs = obj["durationMs"].toInt(500);
+    a.durationMs = obj["durationMs"].toInt(450);
     a.delayMs = obj["delayMs"].toInt(0);
     return a;
 }
@@ -51,8 +49,8 @@ QJsonObject TableCellData::toJson() const {
 TableCellData TableCellData::fromJson(const QJsonObject& obj) {
     TableCellData c;
     c.text = obj["text"].toString();
-    c.bgColor = rgbaHexToColor(obj["bgColor"].toString(), QColor(255, 255, 255, 235));
-    c.textColor = rgbaHexToColor(obj["textColor"].toString(), QColor(25, 30, 40));
+    c.bgColor = rgbaHexToColor(obj["bgColor"].toString(), Qt::white);
+    c.textColor = rgbaHexToColor(obj["textColor"].toString(), QColor(15, 23, 42));
     c.bold = obj["bold"].toBool(false);
     c.alignment = static_cast<Qt::Alignment>(obj["alignment"].toInt(static_cast<int>(Qt::AlignCenter)));
     return c;
@@ -163,18 +161,16 @@ QJsonObject CanvasElementData::toJson() const {
 CanvasElementData CanvasElementData::fromJson(const QJsonObject& obj) {
     CanvasElementData d;
     d.id = obj["id"].toString();
-    if (d.id.isEmpty()) {
-        d.id = createId();
-    }
+    if (d.id.isEmpty()) d.id = createId();
     d.name = obj["name"].toString();
     d.type = static_cast<ElementType>(obj["type"].toInt(0));
     d.shapeKind = static_cast<ShapeKind>(obj["shapeKind"].toInt(0));
 
     const QJsonObject rObj = obj["rect"].toObject();
     d.rect = QRectF(
-        rObj["x"].toDouble(100.0),
-        rObj["y"].toDouble(100.0),
-        rObj["w"].toDouble(320.0),
+        rObj["x"].toDouble(120.0),
+        rObj["y"].toDouble(120.0),
+        rObj["w"].toDouble(360.0),
         rObj["h"].toDouble(120.0));
 
     d.rotation = obj["rotation"].toDouble(0.0);
@@ -185,21 +181,21 @@ CanvasElementData CanvasElementData::fromJson(const QJsonObject& obj) {
 
     d.text = obj["text"].toString();
     d.fontFamily = obj["fontFamily"].toString(QStringLiteral("DejaVu Sans"));
-    d.fontSize = obj["fontSize"].toDouble(28.0);
+    d.fontSize = obj["fontSize"].toDouble(32.0);
     d.bold = obj["bold"].toBool(false);
     d.italic = obj["italic"].toBool(false);
     d.underline = obj["underline"].toBool(false);
-    d.textColor = rgbaHexToColor(obj["textColor"].toString(), Qt::white);
+    d.textColor = rgbaHexToColor(obj["textColor"].toString(), QColor(15, 23, 42));
     d.textAlignment = static_cast<Qt::Alignment>(obj["textAlignment"].toInt(static_cast<int>(Qt::AlignLeft | Qt::AlignVCenter)));
     d.lineSpacing = obj["lineSpacing"].toDouble(1.15);
     d.textShadow = obj["textShadow"].toBool(false);
 
     d.fillColor = rgbaHexToColor(obj["fillColor"].toString(), Qt::transparent);
-    d.fillColor2 = rgbaHexToColor(obj["fillColor2"].toString(), QColor(180, 20, 30));
+    d.fillColor2 = rgbaHexToColor(obj["fillColor2"].toString(), QColor(37, 99, 235));
     d.useGradientFill = obj["useGradientFill"].toBool(false);
     d.strokeColor = rgbaHexToColor(obj["strokeColor"].toString(), Qt::transparent);
     d.strokeWidth = obj["strokeWidth"].toDouble(2.0);
-    d.cornerRadius = obj["cornerRadius"].toDouble(14.0);
+    d.cornerRadius = obj["cornerRadius"].toDouble(12.0);
 
     if (obj.contains("imageData")) {
         d.imageData = QByteArray::fromBase64(obj["imageData"].toString().toLatin1());
@@ -222,8 +218,7 @@ CanvasElementData CanvasElementData::fromJson(const QJsonObject& obj) {
         d.rows = obj["rows"].toInt(3);
         d.cols = obj["cols"].toInt(3);
         d.cells.clear();
-        const QJsonArray rowsArr = obj["cells"].toArray();
-        for (const auto& rVal : rowsArr) {
+        for (const auto& rVal : obj["cells"].toArray()) {
             QVector<TableCellData> rowVec;
             for (const auto& cVal : rVal.toArray()) {
                 rowVec.append(TableCellData::fromJson(cVal.toObject()));
@@ -266,8 +261,8 @@ QJsonObject BackgroundStyle::toJson() const {
 BackgroundStyle BackgroundStyle::fromJson(const QJsonObject& obj) {
     BackgroundStyle b;
     b.mode = static_cast<BackgroundFillMode>(obj["mode"].toInt(0));
-    b.color1 = rgbaHexToColor(obj["color1"].toString(), QColor(18, 26, 42));
-    b.color2 = rgbaHexToColor(obj["color2"].toString(), QColor(42, 62, 98));
+    b.color1 = rgbaHexToColor(obj["color1"].toString(), Qt::white);
+    b.color2 = rgbaHexToColor(obj["color2"].toString(), QColor(241, 245, 249));
     b.angleDeg = obj["angleDeg"].toDouble(135.0);
     if (obj.contains("imageData")) {
         b.imageData = QByteArray::fromBase64(obj["imageData"].toString().toLatin1());
@@ -276,14 +271,26 @@ BackgroundStyle BackgroundStyle::fromJson(const QJsonObject& obj) {
     return b;
 }
 
-SlideData SlideData::createDefault(const QString& title) {
+QSizeF SlideData::presetDimensions(PagePreset preset) {
+    switch (preset) {
+        case PagePreset::Presentation_16_9: return QSizeF(1920.0, 1080.0);
+        case PagePreset::Presentation_4_3:  return QSizeF(1440.0, 1080.0);
+        case PagePreset::Poster_A4_Portrait:  return QSizeF(1240.0, 1754.0);
+        case PagePreset::Poster_A4_Landscape: return QSizeF(1754.0, 1240.0);
+        case PagePreset::Poster_A3_Portrait:  return QSizeF(1754.0, 2480.0);
+        case PagePreset::Social_Square:       return QSizeF(1080.0, 1080.0);
+        case PagePreset::Custom:              return QSizeF(1920.0, 1080.0);
+    }
+    return QSizeF(1920.0, 1080.0);
+}
+
+SlideData SlideData::createBlank(const QString& title, PagePreset preset) {
     SlideData s;
     s.id = CanvasElementData::createId();
     s.title = title;
-    s.size = QSizeF(1920.0, 1080.0);
-    s.background.mode = BackgroundFillMode::LinearGradient;
-    s.background.color1 = QColor(20, 30, 48);
-    s.background.color2 = QColor(36, 59, 85);
+    s.size = presetDimensions(preset);
+    s.background.mode = BackgroundFillMode::Solid;
+    s.background.color1 = Qt::white;
     return s;
 }
 
@@ -309,15 +316,13 @@ QJsonObject SlideData::toJson() const {
 SlideData SlideData::fromJson(const QJsonObject& obj) {
     SlideData s;
     s.id = obj["id"].toString();
-    if (s.id.isEmpty()) {
-        s.id = CanvasElementData::createId();
-    }
-    s.title = obj["title"].toString(QStringLiteral("Slayt"));
+    if (s.id.isEmpty()) s.id = CanvasElementData::createId();
+    s.title = obj["title"].toString(QStringLiteral("Sayfa"));
     s.size = QSizeF(obj["width"].toDouble(1920.0), obj["height"].toDouble(1080.0));
     s.background = BackgroundStyle::fromJson(obj["background"].toObject());
     s.speakerNotes = obj["speakerNotes"].toString();
-    s.transition = static_cast<SlideTransitionType>(obj["transition"].toInt(1));
-    s.transitionDurationMs = obj["transitionDurationMs"].toInt(450);
+    s.transition = static_cast<SlideTransitionType>(obj["transition"].toInt(0));
+    s.transitionDurationMs = obj["transitionDurationMs"].toInt(400);
 
     for (const auto& v : obj["elements"].toArray()) {
         s.elements.append(CanvasElementData::fromJson(v.toObject()));
@@ -325,167 +330,63 @@ SlideData SlideData::fromJson(const QJsonObject& obj) {
     return s;
 }
 
-QSizeF PosterDocument::presetSize(PosterPagePreset preset) {
-    switch (preset) {
-        case PosterPagePreset::A4_Portrait:
-            return QSizeF(1240.0, 1754.0);
-        case PosterPagePreset::A4_Landscape:
-            return QSizeF(1754.0, 1240.0);
-        case PosterPagePreset::A3_Portrait:
-            return QSizeF(1754.0, 2480.0);
-        case PosterPagePreset::SocialSquare:
-            return QSizeF(1400.0, 1400.0);
-        case PosterPagePreset::Custom:
-            return QSizeF(1240.0, 1754.0);
-    }
-    return QSizeF(1240.0, 1754.0);
-}
-
-PosterDocument PosterDocument::createDefault(const QString& title) {
+PosterDocument PosterDocument::fromSlide(const SlideData& slide) {
     PosterDocument p;
-    p.id = CanvasElementData::createId();
-    p.title = title;
-    p.preset = PosterPagePreset::A4_Portrait;
-    p.pageSize = presetSize(p.preset);
-    p.background.mode = BackgroundFillMode::LinearGradient;
-    p.background.color1 = QColor(155, 17, 30);
-    p.background.color2 = QColor(85, 10, 18);
+    p.id = slide.id;
+    p.title = slide.title;
+    p.pageSize = slide.size;
+    p.background = slide.background;
+    p.elements = slide.elements;
     return p;
 }
 
-QJsonObject PosterDocument::toJson() const {
-    QJsonObject obj;
-    obj["id"] = id.isEmpty() ? CanvasElementData::createId() : id;
-    obj["title"] = title;
-    obj["preset"] = static_cast<int>(preset);
-    obj["width"] = pageSize.width();
-    obj["height"] = pageSize.height();
-    obj["background"] = background.toJson();
-
-    QJsonArray elArr;
-    for (const auto& el : elements) {
-        elArr.append(el.toJson());
-    }
-    obj["elements"] = elArr;
-    return obj;
-}
-
-PosterDocument PosterDocument::fromJson(const QJsonObject& obj) {
-    PosterDocument p;
-    p.id = obj["id"].toString();
-    if (p.id.isEmpty()) {
-        p.id = CanvasElementData::createId();
-    }
-    p.title = obj["title"].toString(QStringLiteral("Tören Afişi"));
-    p.preset = static_cast<PosterPagePreset>(obj["preset"].toInt(0));
-    p.pageSize = QSizeF(obj["width"].toDouble(1240.0), obj["height"].toDouble(1754.0));
-    p.background = BackgroundStyle::fromJson(obj["background"].toObject());
-
-    for (const auto& v : obj["elements"].toArray()) {
-        p.elements.append(CanvasElementData::fromJson(v.toObject()));
-    }
-    return p;
-}
-
-QJsonObject CeremonyStep::toJson() const {
-    QJsonObject obj;
-    obj["id"] = id.isEmpty() ? CanvasElementData::createId() : id;
-    obj["title"] = title;
-    obj["type"] = static_cast<int>(type);
-    obj["durationSec"] = durationSec;
-    obj["audioFilePath"] = audioFilePath;
-    obj["builtInTone"] = static_cast<int>(builtInTone);
-    obj["linkedSlideIndex"] = linkedSlideIndex;
-    obj["speakerPromptText"] = speakerPromptText;
-    obj["lowerThirdText"] = lowerThirdText;
-    obj["autoAdvanceNext"] = autoAdvanceNext;
-    obj["completed"] = completed;
-    return obj;
-}
-
-CeremonyStep CeremonyStep::fromJson(const QJsonObject& obj) {
-    CeremonyStep s;
-    s.id = obj["id"].toString();
-    if (s.id.isEmpty()) {
-        s.id = CanvasElementData::createId();
-    }
-    s.title = obj["title"].toString();
-    s.type = static_cast<CeremonyStepType>(obj["type"].toInt(0));
-    s.durationSec = obj["durationSec"].toInt(60);
-    s.audioFilePath = obj["audioFilePath"].toString();
-    s.builtInTone = static_cast<BuiltInToneKind>(obj["builtInTone"].toInt(0));
-    s.linkedSlideIndex = obj["linkedSlideIndex"].toInt(-1);
-    s.speakerPromptText = obj["speakerPromptText"].toString();
-    s.lowerThirdText = obj["lowerThirdText"].toString();
-    s.autoAdvanceNext = obj["autoAdvanceNext"].toBool(false);
-    s.completed = obj["completed"].toBool(false);
+SlideData PosterDocument::toSlide() const {
+    SlideData s;
+    s.id = id.isEmpty() ? CanvasElementData::createId() : id;
+    s.title = title;
+    s.size = pageSize;
+    s.background = background;
+    s.elements = elements;
     return s;
 }
 
-QJsonObject ScheduledTrigger::toJson() const {
+QJsonObject PosterDocument::toJson() const {
+    return toSlide().toJson();
+}
+
+PosterDocument PosterDocument::fromJson(const QJsonObject& obj) {
+    return fromSlide(SlideData::fromJson(obj));
+}
+
+QJsonObject ImportedAudioTrack::toJson() const {
     QJsonObject obj;
     obj["id"] = id.isEmpty() ? CanvasElementData::createId() : id;
     obj["title"] = title;
-    obj["enabled"] = enabled;
-    obj["targetTime"] = targetTime.toString(QStringLiteral("HH:mm:ss"));
-    obj["action"] = static_cast<int>(action);
-    obj["silenceDurationSec"] = silenceDurationSec;
-    obj["playAnthemAfter"] = playAnthemAfter;
-    obj["anthemFilePath"] = anthemFilePath;
+    obj["filePath"] = filePath;
     return obj;
 }
 
-ScheduledTrigger ScheduledTrigger::fromJson(const QJsonObject& obj) {
-    ScheduledTrigger t;
+ImportedAudioTrack ImportedAudioTrack::fromJson(const QJsonObject& obj) {
+    ImportedAudioTrack t;
     t.id = obj["id"].toString();
-    if (t.id.isEmpty()) {
-        t.id = CanvasElementData::createId();
-    }
-    t.title = obj["title"].toString(QStringLiteral("Zamanlı Tetikleyici"));
-    t.enabled = obj["enabled"].toBool(false);
-    t.targetTime = QTime::fromString(obj["targetTime"].toString(QStringLiteral("09:05:00")), QStringLiteral("HH:mm:ss"));
-    if (!t.targetTime.isValid()) {
-        t.targetTime = QTime(9, 5, 0);
-    }
-    t.action = static_cast<TriggerActionKind>(obj["action"].toInt(0));
-    t.silenceDurationSec = obj["silenceDurationSec"].toInt(120);
-    t.playAnthemAfter = obj["playAnthemAfter"].toBool(true);
-    t.anthemFilePath = obj["anthemFilePath"].toString();
+    if (t.id.isEmpty()) t.id = CanvasElementData::createId();
+    t.title = obj["title"].toString();
+    t.filePath = obj["filePath"].toString();
     return t;
 }
 
-QJsonObject AudioLibraryItem::toJson() const {
-    QJsonObject obj;
-    obj["id"] = id.isEmpty() ? CanvasElementData::createId() : id;
-    obj["title"] = title;
-    obj["category"] = category;
-    obj["filePath"] = filePath;
-    obj["isBuiltIn"] = isBuiltIn;
-    obj["builtInTone"] = static_cast<int>(builtInTone);
-    obj["builtInDurationSec"] = builtInDurationSec;
-    return obj;
-}
-
-AudioLibraryItem AudioLibraryItem::fromJson(const QJsonObject& obj) {
-    AudioLibraryItem item;
-    item.id = obj["id"].toString();
-    if (item.id.isEmpty()) {
-        item.id = CanvasElementData::createId();
-    }
-    item.title = obj["title"].toString();
-    item.category = obj["category"].toString();
-    item.filePath = obj["filePath"].toString();
-    item.isBuiltIn = obj["isBuiltIn"].toBool(false);
-    item.builtInTone = static_cast<BuiltInToneKind>(obj["builtInTone"].toInt(0));
-    item.builtInDurationSec = obj["builtInDurationSec"].toInt(15);
-    return item;
+ProjectData ProjectData::createBlankProject(PagePreset preset) {
+    ProjectData p;
+    p.projectTitle = QStringLiteral("Adsız Tasarım");
+    p.pagePreset = preset;
+    p.slides = {SlideData::createBlank(QStringLiteral("Sayfa 1"), preset)};
+    return p;
 }
 
 QJsonObject ProjectData::toJson() const {
     QJsonObject obj;
     obj["projectTitle"] = projectTitle;
-    obj["schoolName"] = schoolName;
-    obj["activePosterIndex"] = activePosterIndex;
+    obj["pagePreset"] = static_cast<int>(pagePreset);
 
     QJsonArray slidesArr;
     for (const auto& s : slides) {
@@ -493,107 +394,80 @@ QJsonObject ProjectData::toJson() const {
     }
     obj["slides"] = slidesArr;
 
-    QJsonArray postersArr;
-    for (const auto& p : posters) {
-        postersArr.append(p.toJson());
-    }
-    obj["posters"] = postersArr;
-
-    QJsonArray stepsArr;
-    for (const auto& st : ceremonySteps) {
-        stepsArr.append(st.toJson());
-    }
-    obj["ceremonySteps"] = stepsArr;
-
-    QJsonArray trigArr;
-    for (const auto& tr : triggers) {
-        trigArr.append(tr.toJson());
-    }
-    obj["triggers"] = trigArr;
-
     QJsonArray audArr;
-    for (const auto& au : audioLibrary) {
-        audArr.append(au.toJson());
+    for (const auto& tr : audioTracks) {
+        audArr.append(tr.toJson());
     }
-    obj["audioLibrary"] = audArr;
-
+    obj["audioTracks"] = audArr;
     return obj;
 }
 
 ProjectData ProjectData::fromJson(const QJsonObject& obj) {
     ProjectData p;
-    p.projectTitle = obj["projectTitle"].toString(QStringLiteral("Okul Tören Projesi"));
-    p.schoolName = obj["schoolName"].toString(QStringLiteral("Okulumuz"));
-    p.activePosterIndex = obj["activePosterIndex"].toInt(0);
-
+    p.projectTitle = obj["projectTitle"].toString(QStringLiteral("Adsız Tasarım"));
+    p.pagePreset = static_cast<PagePreset>(obj["pagePreset"].toInt(0));
     for (const auto& v : obj["slides"].toArray()) {
         p.slides.append(SlideData::fromJson(v.toObject()));
     }
-    for (const auto& v : obj["posters"].toArray()) {
-        p.posters.append(PosterDocument::fromJson(v.toObject()));
+    for (const auto& v : obj["audioTracks"].toArray()) {
+        p.audioTracks.append(ImportedAudioTrack::fromJson(v.toObject()));
     }
-    for (const auto& v : obj["ceremonySteps"].toArray()) {
-        p.ceremonySteps.append(CeremonyStep::fromJson(v.toObject()));
-    }
-    for (const auto& v : obj["triggers"].toArray()) {
-        p.triggers.append(ScheduledTrigger::fromJson(v.toObject()));
-    }
-    for (const auto& v : obj["audioLibrary"].toArray()) {
-        p.audioLibrary.append(AudioLibraryItem::fromJson(v.toObject()));
+    if (p.slides.isEmpty()) {
+        p.slides.append(SlideData::createBlank(QStringLiteral("Sayfa 1"), p.pagePreset));
     }
     return p;
 }
 
 QString elementTypeDisplayName(ElementType type) {
     switch (type) {
-        case ElementType::Text: return QStringLiteral("Metin Kutusu");
+        case ElementType::Text: return QStringLiteral("Metin");
         case ElementType::Shape: return QStringLiteral("Şekil");
-        case ElementType::Image: return QStringLiteral("Görsel");
-        case ElementType::SvgVector: return QStringLiteral("SVG Vektör");
+        case ElementType::Image: return QStringLiteral("Fotoğraf");
+        case ElementType::SvgVector: return QStringLiteral("Vektör (SVG)");
         case ElementType::Table: return QStringLiteral("Tablo");
-        case ElementType::Group: return QStringLiteral("Grup Nesnesi");
+        case ElementType::Group: return QStringLiteral("Grup");
         case ElementType::Media: return QStringLiteral("Video / Ses");
-        case ElementType::BackgroundPatch: return QStringLiteral("Metin Yama / Kapatıcı");
+        case ElementType::BackgroundPatch: return QStringLiteral(" Silgi Yaması");
     }
-    return QStringLiteral("Nesne");
+    return QStringLiteral("Öğe");
 }
 
 QString shapeKindDisplayName(ShapeKind kind) {
     switch (kind) {
         case ShapeKind::Rectangle: return QStringLiteral("Dikdörtgen");
-        case ShapeKind::RoundedRect: return QStringLiteral("Yuvarlatılmış Kutu");
+        case ShapeKind::RoundedRect: return QStringLiteral("Yuvarlak Köşeli Kutu");
         case ShapeKind::Ellipse: return QStringLiteral("Daire / Elips");
         case ShapeKind::Triangle: return QStringLiteral("Üçgen");
         case ShapeKind::Diamond: return QStringLiteral("Eşkenar Dörtgen");
         case ShapeKind::Pentagon: return QStringLiteral("Beşgen");
         case ShapeKind::Hexagon: return QStringLiteral("Altıgen");
         case ShapeKind::Star5: return QStringLiteral("5 Köşeli Yıldız");
-        case ShapeKind::Star8: return QStringLiteral("8 Köşeli Selçuklu Yıldızı");
-        case ShapeKind::CrescentStar: return QStringLiteral("Ay-Yıldız (Türk Bayrağı Motifi)");
+        case ShapeKind::Star8: return QStringLiteral("8 Köşeli Yıldız");
+        case ShapeKind::CrescentStar: return QStringLiteral("Ay-Yıldız");
         case ShapeKind::ArrowRight: return QStringLiteral("Sağ Ok");
         case ShapeKind::ArrowLeft: return QStringLiteral("Sol Ok");
         case ShapeKind::ArrowUp: return QStringLiteral("Yukarı Ok");
         case ShapeKind::ArrowDown: return QStringLiteral("Aşağı Ok");
         case ShapeKind::Line: return QStringLiteral("Çizgi");
         case ShapeKind::Callout: return QStringLiteral("Konuşma Balonu");
-        case ShapeKind::BannerRibbon: return QStringLiteral("Kurdele / Şerit Başlık");
-        case ShapeKind::FrameBorder: return QStringLiteral("Dekoratif Tören Çerçevesi");
-        case ShapeKind::BadgeRosette: return QStringLiteral("Tören Rozeti / Madalyon");
+        case ShapeKind::BannerRibbon: return QStringLiteral("Şerit / Kurdele");
+        case ShapeKind::FrameBorder: return QStringLiteral("Çerçeve");
+        case ShapeKind::BadgeRosette: return QStringLiteral("Rozet");
     }
     return QStringLiteral("Şekil");
 }
 
-QString ceremonyStepTypeDisplayName(CeremonyStepType type) {
-    switch (type) {
-        case CeremonyStepType::Announcement: return QStringLiteral("Sunucu Anonsu");
-        case CeremonyStepType::MomentOfSilence: return QStringLiteral("Saygı Duruşu");
-        case CeremonyStepType::NationalAnthem: return QStringLiteral("İstiklal Marşı");
-        case CeremonyStepType::Siren: return QStringLiteral("Siren / Uyarı Sesi");
-        case CeremonyStepType::AudioTrack: return QStringLiteral("Müzik / Ses Kaydı");
-        case CeremonyStepType::SpeechOrPoem: return QStringLiteral("Günün Konuşması / Şiir");
-        case CeremonyStepType::SlideCue: return QStringLiteral("Sunum / Slayt Gösterimi");
+QString pagePresetDisplayName(PagePreset preset) {
+    switch (preset) {
+        case PagePreset::Presentation_16_9:   return QStringLiteral("Sunum (16:9 Geniş Ekran)");
+        case PagePreset::Presentation_4_3:    return QStringLiteral("Sunum (4:3 Klasik)");
+        case PagePreset::Poster_A4_Portrait:  return QStringLiteral("Afiş / Belge (A4 Dikey)");
+        case PagePreset::Poster_A4_Landscape: return QStringLiteral("Afiş / Belge (A4 Yatay)");
+        case PagePreset::Poster_A3_Portrait:  return QStringLiteral("Büyük Afiş (A3 Dikey)");
+        case PagePreset::Social_Square:       return QStringLiteral("Kare Görsel (1080 × 1080)");
+        case PagePreset::Custom:              return QStringLiteral("Özel Boyut");
     }
-    return QStringLiteral("Tören Adımı");
+    return QStringLiteral("Sayfa");
 }
 
 } // namespace OkulToren

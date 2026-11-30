@@ -312,7 +312,7 @@ bool PdfLayerExtractor::importPdfAsSlides(
         const QSizeF pt = page->pageSizeF();
         const double aspect = (pt.height() > 1.0) ? (pt.width() / pt.height()) : (16.0 / 9.0);
 
-        SlideData slide = SlideData::createDefault(QStringLiteral("%1 - Sayfa %2").arg(fi.baseName()).arg(i + 1));
+        SlideData slide = SlideData::createBlank(QStringLiteral("%1 - Sayfa %2").arg(fi.baseName()).arg(i + 1));
         if (aspect >= 1.0) {
             slide.size = QSizeF(1920.0, std::round(1920.0 / aspect));
         } else {
@@ -335,7 +335,7 @@ bool PdfLayerExtractor::importPdfAsSlides(
     for (int i = 0; i < doc.pageCount(); ++i) {
         const QSizeF pt = doc.pagePointSize(i);
         const double aspect = (pt.height() > 1.0) ? (pt.width() / pt.height()) : (16.0 / 9.0);
-        SlideData slide = SlideData::createDefault(QStringLiteral("%1 - Sayfa %2").arg(fi.baseName()).arg(i + 1));
+        SlideData slide = SlideData::createBlank(QStringLiteral("%1 - Sayfa %2").arg(fi.baseName()).arg(i + 1));
         slide.size = (aspect >= 1.0)
             ? QSizeF(1920.0, std::round(1920.0 / aspect))
             : QSizeF(1240.0, std::round(1240.0 / aspect));
@@ -377,13 +377,13 @@ bool PdfLayerExtractor::importPdfAsPoster(
 
     const QSizeF pt = page->pageSizeF();
     const bool landscape = pt.width() > pt.height();
-    outPoster = PosterDocument::createDefault(QFileInfo(pdfPath).baseName());
-    outPoster.preset = landscape ? PosterPagePreset::A4_Landscape : PosterPagePreset::A4_Portrait;
+    outPoster = PosterDocument::fromSlide(SlideData::createBlank(QFileInfo(pdfPath).baseName()));
+    outPoster.preset = landscape ? PagePreset::Poster_A4_Landscape : PagePreset::Poster_A4_Portrait;
     if (pt.width() > 1.0 && pt.height() > 1.0) {
         const double baseW = landscape ? 1754.0 : 1240.0;
         outPoster.pageSize = QSizeF(baseW, std::round(baseW * (pt.height() / pt.width())));
     } else {
-        outPoster.pageSize = PosterDocument::presetSize(outPoster.preset);
+        outPoster.pageSize = SlideData::presetDimensions(outPoster.preset);
     }
 
     extractPageContentPoppler(page.get(), outPoster.pageSize, extractEditableTextLayers, outPoster.background, outPoster.elements);
@@ -397,12 +397,12 @@ bool PdfLayerExtractor::importPdfAsPoster(
     const int safeIdx = std::clamp(pageIndex, 0, doc.pageCount() - 1);
     const QSizeF pt = doc.pagePointSize(safeIdx);
     const bool landscape = pt.width() > pt.height();
-    outPoster = PosterDocument::createDefault(QFileInfo(pdfPath).baseName());
-    outPoster.preset = landscape ? PosterPagePreset::A4_Landscape : PosterPagePreset::A4_Portrait;
+    outPoster = PosterDocument::fromSlide(SlideData::createBlank(QFileInfo(pdfPath).baseName()));
+    outPoster.preset = landscape ? PagePreset::Poster_A4_Landscape : PagePreset::Poster_A4_Portrait;
     const double baseW = landscape ? 1754.0 : 1240.0;
     outPoster.pageSize = (pt.width() > 1.0 && pt.height() > 1.0)
         ? QSizeF(baseW, std::round(baseW * (pt.height() / pt.width())))
-        : PosterDocument::presetSize(outPoster.preset);
+        : SlideData::presetDimensions(outPoster.preset);
     extractPageContentQtPdf(doc, safeIdx, outPoster.pageSize, extractEditableTextLayers, outPoster.background, outPoster.elements);
     return true;
 #else

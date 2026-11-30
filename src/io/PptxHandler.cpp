@@ -631,7 +631,7 @@ bool PptxHandler::importPresentation(
             continue;
         }
 
-        SlideData slide = SlideData::createDefault(QStringLiteral("Slayt %1").arg(slideIndex + 1));
+        SlideData slide = SlideData::createBlank(QStringLiteral("Slayt %1").arg(slideIndex + 1));
         slide.size = logicalSize;
         slide.background.mode = BackgroundFillMode::Solid;
         slide.background.color1 = theme.value(QStringLiteral("lt1"), Qt::white);
@@ -1601,12 +1601,11 @@ bool PptxHandler::importFirstSlideAsPoster(
         return false;
     }
 
-    const SlideData& s = slides.first();
-    outPoster = PosterDocument::createDefault(QFileInfo(filePath).baseName());
-    outPoster.preset = (s.size.width() > s.size.height()) ? PosterPagePreset::A4_Landscape : PosterPagePreset::A4_Portrait;
-    outPoster.pageSize = s.size;
-    outPoster.background = s.background;
-    outPoster.elements = s.elements;
+    outPoster = PosterDocument::fromSlide(slides.first());
+    outPoster.title = QFileInfo(filePath).baseName();
+    outPoster.preset = (outPoster.pageSize.width() > outPoster.pageSize.height())
+        ? PagePreset::Poster_A4_Landscape
+        : PagePreset::Poster_A4_Portrait;
     return true;
 }
 

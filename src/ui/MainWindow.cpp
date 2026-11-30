@@ -1,122 +1,135 @@
 #include "ui/MainWindow.hpp"
-#include "io/LibreOfficeBridge.hpp"
 #include "io/ProjectSerializer.hpp"
-#include "templates/TemplateFactory.hpp"
 
 #include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QComboBox>
 #include <QFileDialog>
 #include <QKeySequence>
-#include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QShortcut>
 #include <QStatusBar>
-#include <QToolBar>
+#include <QToolButton>
 
 namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio — Okul Tören, İstiklal Marşı, Sunum (PPTX/PDF) ve Afiş Stüdyosu"));
-    resize(1540, 920);
+    setWindowTitle(QStringLiteral("OkulTorenStudio — Tasarım, Sunum, Fotoğraf ve Zil Planlayıcısı"));
+    resize(1480, 900);
 
     m_audioEngine = new AudioEngine(this);
-    m_clockEngine = new ScheduleClockEngine(this);
+    m_bellEngine = new BellScheduleEngine(this);
+    m_bellEngine->startMonitoring();
 
     m_presentationWindow = new PresentationWindow(m_audioEngine);
     m_presenterWindow = new PresenterWindow(m_audioEngine, m_presentationWindow);
 
-    // Top Menu & Quick Action Toolbar
+    // Connect BellScheduleEngine -> AudioEngine
+    connect(m_bellEngine, &BellScheduleEngine::bellTriggered, this,
+            [this](const QString& lessonTitle, bool isEntry, const QString& audioPath) {
+                const QString kind = isEntry ? QStringLiteral("Giriş Zili") : QStringLiteral("Çıkış Zili");
+                if (!audioPath.isEmpty()) {
+                    m_audioEngine->playFile(audioPath, QStringLiteral("%1 — %2").arg(lessonTitle, kind));
+                } else {
+                    statusBar()->showMessage(QStringLiteral("%1 (%2) saati geldi ancak zil ses dosyası seçilmemiş.").arg(lessonTitle, kind));
+                }
+            });
+
+    // =========================================================================
+    // Menu Bar: Dosya -> Yeni (Browser-style New Tab) & Görünüm -> Tema (4 Themes)
+    // =========================================================================
     auto* fileMenu = menuBar()->addMenu(QStringLiteral("&Dosya"));
-    auto* actNew = fileMenu->addAction(QStringLiteral("Yeni Tören Projesi"));
-    auto* actOpen = fileMenu->addAction(QStringLiteral("Tören Projesi Aç (.toren)..."));
-    auto* actSave = fileMenu->addAction(QStringLiteral("Tören Projesini Kaydet (.toren)..."));
+    auto* newSubMenu = fileMenu->addMenu(QStringLiteral("Yeni"));
+    auto* actNewDesign = newSubMenu->addAction(QStringLiteral("Yeni Sunum / Tasarım Sekmesi"));
+    actNewDesign->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
+    auto* actNewPosterA4 = newSubMenu->addAction(QStringLiteral("Yeni A4 Afiş / Belge Sekmesi"));
+    auto* actNewPhoto = newSubMenu->addAction(QStringLiteral("Yeni Fotoğraf Editörü Sekmesi"));
+    auto* actNewBell = newSubMenu->addAction(QStringLiteral("Yeni Ders ve Zil Planlayıcısı Sekmesi"));
+
     fileMenu->addSeparator();
-    auto* actOpenPptx = fileMenu->addAction(QStringLiteral("Sunum Aç (PPTX / PPT / ODP / PDF)..."));
-    auto* actOpenPoster = fileMenu->addAction(QStringLiteral("Afiş Aç (PDF / SVG / PPTX / PNG)..."));
+    auto* actOpenDoc = fileMenu->addAction(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."));
+    auto* actOpenProj = fileMenu->addAction(QStringLiteral("Proje Aç (.toren)..."));
+    auto* actSaveProj = fileMenu->addAction(QStringLiteral("Proje Kaydet (.toren)..."));
     fileMenu->addSeparator();
     auto* actQuit = fileMenu->addAction(QStringLiteral("Çıkış"));
 
-    auto* stageMenu = menuBar()->addMenu(QStringLiteral("&Sahne ve Sunum"));
+    auto* viewMenu = menuBar()->addMenu(QStringLiteral("&Görünüm (Tema)"));
+    auto* themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+
+    auto addThemeAction = [&](AppTheme theme, bool checked) {
+        auto* act = viewMenu->addAction(ThemeManager::themeDisplayName(theme));
+        act->setCheckable(true);
+        act->setChecked(checked);
+        themeGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, theme]() { applyAppTheme(theme); });
+    };
+    addThemeAction(AppTheme::CleanLight, true);
+    addThemeAction(AppTheme::DarkStudio, false);
+    addThemeAction(AppTheme::SoftSlateBlue, false);
+    addThemeAction(AppTheme::WarmPaper, false);
+
+    auto* stageMenu = menuBar()->addMenu(QStringLiteral("&Sunum"));
     auto* actStartF5 = stageMenu->addAction(QStringLiteral("Sunucu ve Sunum Ekranını Başlat (F5)"));
     actStartF5->setShortcut(QKeySequence(Qt::Key_F5));
-    auto* actStartCurrent = stageMenu->addAction(QStringLiteral("Aktif Slayttan Başlat (Shift+F5)"));
-    actStartCurrent->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
 
-    auto* topBar = addToolBar(QStringLiteral("Ana Araç Çubuğu"));
-    topBar->setMovable(false);
-    topBar->addAction(actNew);
-    topBar->addAction(actOpen);
-    topBar->addAction(actSave);
-    topBar->addSeparator();
-    topBar->addAction(actOpenPptx);
-    topBar->addAction(actOpenPoster);
-    topBar->addSeparator();
-    topBar->addAction(actStartF5);
-
-    // Central Workspace Tabs
+    // =========================================================================
+    // Browser-Style Closable Tab Widget + "+" New Tab Menu Button + Theme Combo
+    // =========================================================================
     m_tabs = new QTabWidget(this);
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
     m_tabs->setDocumentMode(true);
-    m_tabs->setStyleSheet(QStringLiteral(
-        "QTabBar::tab { font-size: 14px; font-weight: bold; padding: 10px 22px; background: #1E293B; color: #CBD5E1; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 4px; }"
-        "QTabBar::tab:selected { background: #2563EB; color: #FFFFFF; }"));
-
-    m_ceremonyPanel = new CeremonyPanel(m_audioEngine, m_clockEngine, this);
-    m_slideEditor = new SlideEditorPanel(this);
-    m_posterEditor = new PosterEditorPanel(this);
-
-    m_tabs->addTab(m_ceremonyPanel, QStringLiteral("1. Tören Akışı, Saygı Duruşu ve Ses Kumandası"));
-    m_tabs->addTab(m_slideEditor, QStringLiteral("2. Sunum Stüdyosu (PPTX / PPT / ODP / PDF)"));
-    m_tabs->addTab(m_posterEditor, QStringLiteral("3. Afiş Stüdyosu (PDF / SVG / PPTX / PNG / Şablonlar)"));
     setCentralWidget(m_tabs);
 
-    // Status Bar
-    const QString loStatus = LibreOfficeBridge::isAvailable()
-        ? QStringLiteral("Aktif (Tam PPT/ODP/SmartArt Köprüsü Hazır)")
-        : QStringLiteral("Yerleşik C++ OpenXML + Poppler Motoru Aktif");
-    statusBar()->showMessage(QStringLiteral("OkulTorenStudio Hazır  |  Belge Motoru: ") + loStatus);
+    auto* cornerPlus = new QToolButton(m_tabs);
+    cornerPlus->setText(QStringLiteral(" + Yeni Sekme "));
+    cornerPlus->setPopupMode(QToolButton::InstantPopup);
+    cornerPlus->setMenu(newSubMenu);
+    m_tabs->setCornerWidget(cornerPlus, Qt::TopLeftCorner);
+
+    auto* themeCombo = new QComboBox(m_tabs);
+    for (int i = 0; i <= static_cast<int>(AppTheme::WarmPaper); ++i) {
+        themeCombo->addItem(QStringLiteral("Tema: ") + ThemeManager::themeDisplayName(static_cast<AppTheme>(i)), i);
+    }
+    m_tabs->setCornerWidget(themeCombo, Qt::TopRightCorner);
+    connect(themeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        applyAppTheme(static_cast<AppTheme>(idx));
+    });
+
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onTabCloseRequested);
+
+    // Wire menu actions
+    connect(actNewDesign, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Presentation_16_9); });
+    connect(actNewPosterA4, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Poster_A4_Portrait, QStringLiteral("A4 Afiş")); });
+    connect(actNewPhoto, &QAction::triggered, this, [this]() { openNewPhotoEditorTab(); });
+    connect(actNewBell, &QAction::triggered, this, [this]() { openNewBellScheduleTab(); });
+
+    connect(actOpenDoc, &QAction::triggered, this, [this]() {
+        SlideEditorPanel* ed = activeDesignPanel();
+        if (!ed) ed = openNewDesignTab(PagePreset::Presentation_16_9);
+        ed->openAnyFileDialog();
+    });
+    connect(actOpenProj, &QAction::triggered, this, &MainWindow::onOpenProjectDialog);
+    connect(actSaveProj, &QAction::triggered, this, &MainWindow::onSaveProjectDialog);
+    connect(actQuit, &QAction::triggered, this, &QWidget::close);
+    connect(actStartF5, &QAction::triggered, this, [this]() {
+        if (auto* ed = activeDesignPanel()) {
+            launchDualScreenStage(ed, ed->currentSlideIndex());
+        }
+    });
 
     connect(m_audioEngine, &AudioEngine::statusChanged, this, [this](const QString& st, bool) {
-        statusBar()->showMessage(QStringLiteral("Ses & Tören Durumu: ") + st);
+        statusBar()->showMessage(QStringLiteral("Ses Durumu: ") + st);
     });
 
-    // Wire signals
-    connect(actNew, &QAction::triggered, this, &MainWindow::onNewProjectDialog);
-    connect(actOpen, &QAction::triggered, this, &MainWindow::onOpenProjectDialog);
-    connect(actSave, &QAction::triggered, this, &MainWindow::onSaveProjectDialog);
-    connect(actQuit, &QAction::triggered, this, &QWidget::close);
+    statusBar()->showMessage(QStringLiteral("Hazır — Dosya > Yeni menüsünden veya '+' butonundan yeni sekmeler açabilirsiniz."));
 
-    connect(actOpenPptx, &QAction::triggered, this, [this]() {
-        m_tabs->setCurrentWidget(m_slideEditor);
-        m_slideEditor->openPresentationFileDialog();
-    });
-    connect(actOpenPoster, &QAction::triggered, this, [this]() {
-        m_tabs->setCurrentWidget(m_posterEditor);
-        m_posterEditor->openPosterFileDialog();
-    });
-
-    connect(actStartF5, &QAction::triggered, this, [this]() { launchDualScreenStage(0); });
-    connect(actStartCurrent, &QAction::triggered, this, [this]() {
-        launchDualScreenStage(m_slideEditor->currentSlideIndex());
-    });
-
-    connect(m_ceremonyPanel, &CeremonyPanel::presetSelected, this, &MainWindow::onPresetSelected);
-    connect(m_ceremonyPanel, &CeremonyPanel::openPresenterConsoleRequested, this, [this]() {
-        launchDualScreenStage(0);
-    });
-    connect(m_ceremonyPanel, &CeremonyPanel::stepLaunchSlideRequested, this,
-            [this](int slideIndex, const QString& lowerThird, const QString& prompterText) {
-                if (!m_presenterWindow->isVisible()) {
-                    launchDualScreenStage(std::max(0, slideIndex));
-                }
-                m_presenterWindow->applyExternalCue(slideIndex, lowerThird, prompterText);
-            });
-
-    connect(m_slideEditor, &SlideEditorPanel::startPresentationRequested, this, &MainWindow::launchDualScreenStage);
-
-    // Load default 29 Ekim Ceremony + Deck + Poster project out of the box
-    loadProjectData(TemplateFactory::createProjectFromPreset(2, QStringLiteral("Cumhuriyet Anadolu Lisesi")));
-    m_clockEngine->startMonitoring();
+    // Start clean with 1 blank Canva/PowerPoint Design tab
+    openNewDesignTab(PagePreset::Presentation_16_9, QStringLiteral("Tasarım 1"));
 }
 
 MainWindow::~MainWindow() {
@@ -130,51 +143,83 @@ MainWindow::~MainWindow() {
     }
 }
 
-void MainWindow::loadProjectData(const ProjectData& project) {
-    m_project = project;
-    m_ceremonyPanel->loadFromProject(project);
-    m_slideEditor->setSlides(project.slides);
-    m_posterEditor->setSchoolNameHint(project.schoolName);
-    if (!project.posters.isEmpty()) {
-        m_posterEditor->setPosterDocument(project.posters.first());
+void MainWindow::applyAppTheme(AppTheme theme) {
+    ThemeManager::applyTheme(qobject_cast<QApplication*>(QApplication::instance()), theme);
+}
+
+SlideEditorPanel* MainWindow::openNewDesignTab(PagePreset preset, const QString& title) {
+    ++m_designTabCounter;
+    auto* editor = new SlideEditorPanel(preset, m_tabs);
+    const QString tabTitle = title.isEmpty() ? QStringLiteral("Tasarım %1").arg(m_designTabCounter) : title;
+    const int idx = m_tabs->addTab(editor, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+
+    connect(editor, &SlideEditorPanel::startPresentationRequested, this, [this, editor](int startSlide) {
+        launchDualScreenStage(editor, startSlide);
+    });
+    return editor;
+}
+
+PhotoEditorPanel* MainWindow::openNewPhotoEditorTab(const QString& title) {
+    ++m_photoTabCounter;
+    auto* photo = new PhotoEditorPanel(m_tabs);
+    const QString tabTitle = title.isEmpty() ? QStringLiteral("Fotoğraf Editörü %1").arg(m_photoTabCounter) : title;
+    const int idx = m_tabs->addTab(photo, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+
+    connect(photo, &PhotoEditorPanel::sendImageToActiveDesign, this, [this](const QImage& img, const QString& name) {
+        SlideEditorPanel* target = activeDesignPanel();
+        if (!target) target = openNewDesignTab(PagePreset::Presentation_16_9);
+        target->insertEditedPhoto(img, name);
+        m_tabs->setCurrentWidget(target);
+    });
+    return photo;
+}
+
+BellSchedulePanel* MainWindow::openNewBellScheduleTab() {
+    // Reuse existing BellSchedule tab if already open
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto* existing = qobject_cast<BellSchedulePanel*>(m_tabs->widget(i))) {
+            m_tabs->setCurrentIndex(i);
+            return existing;
+        }
     }
+    auto* bell = new BellSchedulePanel(m_audioEngine, m_bellEngine, m_tabs);
+    const int idx = m_tabs->addTab(bell, QStringLiteral("Ders ve Zil Planı"));
+    m_tabs->setCurrentIndex(idx);
+    return bell;
 }
 
-ProjectData MainWindow::collectProjectData() {
-    ProjectData out = m_project;
-    m_ceremonyPanel->saveIntoProject(out);
-    out.slides = m_slideEditor->exportSlides();
-    out.posters = {m_posterEditor->exportPosterDocument()};
-    out.activePosterIndex = 0;
-    return out;
-}
-
-void MainWindow::switchActiveTab(int index) {
-    if (index >= 0 && index < m_tabs->count()) {
-        m_tabs->setCurrentIndex(index);
+void MainWindow::onTabCloseRequested(int index) {
+    if (m_tabs->count() <= 1) {
+        QMessageBox::information(this, QStringLiteral("Bilgi"), QStringLiteral("En az bir açık sekme bulunmalıdır."));
+        return;
     }
+    QWidget* w = m_tabs->widget(index);
+    m_tabs->removeTab(index);
+    if (w) w->deleteLater();
 }
 
-void MainWindow::launchDualScreenStage(int startSlideIndex) {
-    const QVector<SlideData> slides = m_slideEditor->exportSlides();
-    m_presenterWindow->launchSession(slides, startSlideIndex, m_ceremonyPanel->anthemFilePath());
+SlideEditorPanel* MainWindow::activeDesignPanel() const {
+    if (auto* cur = qobject_cast<SlideEditorPanel*>(m_tabs->currentWidget())) {
+        return cur;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto* ed = qobject_cast<SlideEditorPanel*>(m_tabs->widget(i))) {
+            return ed;
+        }
+    }
+    return nullptr;
 }
 
-void MainWindow::onPresetSelected(int presetIndex, const QString& schoolName) {
-    const QString name = schoolName.isEmpty() ? QStringLiteral("Okulumuz") : schoolName;
-    loadProjectData(TemplateFactory::createProjectFromPreset(presetIndex, name));
-    statusBar()->showMessage(QStringLiteral("Tören şablonu, sunum slaytları ve afiş yüklendi: ")
-                             + TemplateFactory::ceremonyPresetNames().value(presetIndex));
-}
-
-void MainWindow::onNewProjectDialog() {
-    loadProjectData(TemplateFactory::createProjectFromPreset(0, QStringLiteral("Cumhuriyet Anadolu Lisesi")));
-    m_currentProjectPath.clear();
+void MainWindow::launchDualScreenStage(SlideEditorPanel* editor, int startSlideIndex) {
+    if (!editor) return;
+    m_presenterWindow->launchSession(editor->exportSlides(), startSlideIndex, QString());
 }
 
 void MainWindow::onOpenProjectDialog() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Tören Projesi Aç"), QString(),
+        this, QStringLiteral("Proje Aç"), QString(),
         QStringLiteral("OkulToren Projesi (*.toren)"));
     if (path.isEmpty()) return;
 
@@ -185,27 +230,30 @@ void MainWindow::onOpenProjectDialog() {
         return;
     }
     m_currentProjectPath = path;
-    loadProjectData(loaded);
+    SlideEditorPanel* ed = openNewDesignTab(loaded.pagePreset, loaded.projectTitle);
+    ed->setSlides(loaded.slides);
 }
 
 void MainWindow::onSaveProjectDialog() {
+    SlideEditorPanel* ed = activeDesignPanel();
+    if (!ed) return;
+
     QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("Tören Projesini Kaydet"),
-        m_currentProjectPath.isEmpty() ? QStringLiteral("OkulToreni.toren") : m_currentProjectPath,
+        this, QStringLiteral("Projeyi Kaydet"),
+        m_currentProjectPath.isEmpty() ? QStringLiteral("Tasarim.toren") : m_currentProjectPath,
         QStringLiteral("OkulToren Projesi (*.toren)"));
     if (path.isEmpty()) return;
-    if (!path.endsWith(QStringLiteral(".toren"), Qt::CaseInsensitive)) {
-        path += QStringLiteral(".toren");
-    }
+    if (!path.endsWith(QStringLiteral(".toren"), Qt::CaseInsensitive)) path += QStringLiteral(".toren");
+
+    ProjectData data = ProjectData::createBlankProject();
+    data.slides = ed->exportSlides();
 
     QString err;
-    if (!ProjectSerializer::saveProject(collectProjectData(), path, &err)) {
-        QMessageBox::warning(this, QStringLiteral("Kaydetme Hatası"), err);
-        return;
+    if (!ProjectSerializer::saveProject(data, path, &err)) {
+        QMessageBox::warning(this, QStringLiteral("Hata"), err);
+    } else {
+        m_currentProjectPath = path;
     }
-    m_currentProjectPath = path;
-    QMessageBox::information(this, QStringLiteral("Proje Kaydedildi"),
-                             QStringLiteral("Tüm tören akışı, slaytlar ve afiş kaydedildi:\n") + path);
 }
 
 } // namespace OkulToren
