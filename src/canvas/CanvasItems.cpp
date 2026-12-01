@@ -1,4 +1,5 @@
 #include "canvas/CanvasItems.hpp"
+#include "canvas/CanvasScene.hpp"
 
 #include <QCursor>
 #include <QFileInfo>
@@ -748,7 +749,13 @@ void CanvasObjectItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event) {
     prepareGeometryChange();
 
     if (m_activeHandle == HandleRole::Move) {
-        m_data.rect = m_pressRect.translated(delta);
+        QRectF proposed = m_pressRect.translated(delta);
+        if (!(event->modifiers() & Qt::AltModifier)) {
+            if (auto* cs = dynamic_cast<CanvasScene*>(scene())) {
+                proposed = cs->snapRectWhileMoving(m_data.id, proposed);
+            }
+        }
+        m_data.rect = proposed;
     } else if (m_activeHandle == HandleRole::Rotate) {
         const QPointF centerScene = m_pressRect.center();
         const double angleRad = std::atan2(event->scenePos().y() - centerScene.y(),
@@ -798,6 +805,9 @@ void CanvasObjectItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event) {
     if (m_interacting) {
         m_interacting = false;
         m_activeHandle = HandleRole::None;
+        if (auto* cs = dynamic_cast<CanvasScene*>(scene())) {
+            cs->clearSnapGuides();
+        }
         if (m_data.rect != m_interactionBefore.rect || std::abs(m_data.rotation - m_interactionBefore.rotation) > 0.01) {
             emit geometryChangeCommitted(m_interactionBefore, m_data);
         }

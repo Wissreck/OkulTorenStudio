@@ -1,4 +1,5 @@
 #include "ui/HomePanel.hpp"
+#include "ui/UiAnimations.hpp"
 
 #include <QFileInfo>
 #include <QFrame>
@@ -7,13 +8,14 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace OkulToren {
 
 namespace {
 
-QFrame* makeActionCard(
+HoverCardFrame* makeActionCard(
     const QString& badgeText,
     const QString& badgeColor,
     const QString& title,
@@ -21,8 +23,7 @@ QFrame* makeActionCard(
     const QString& buttonText,
     QWidget* parent,
     const std::function<void()>& onClicked) {
-    auto* card = new QFrame(parent);
-    card->setProperty("card", true);
+    auto* card = new HoverCardFrame(parent);
     card->setMinimumHeight(144);
 
     auto* lay = new QVBoxLayout(card);
@@ -131,7 +132,7 @@ HomePanel::HomePanel(QWidget* parent)
     colLay->addWidget(heroCard);
 
     // =========================================================================
-    // 2. YENİ OLUŞTUR KARTLARI (2 x 3 GRID)
+    // 2. YENİ OLUŞTUR KARTLARI (2 x 3 GRID — Hover & Sıralı Giriş Animasyonlu)
     // =========================================================================
     auto* lblCreate = new QLabel(QStringLiteral("YENİ OLUŞTUR"), col);
     lblCreate->setProperty("sectionTitle", true);
@@ -140,49 +141,59 @@ HomePanel::HomePanel(QWidget* parent)
     auto* grid = new QGridLayout();
     grid->setSpacing(12);
 
-    grid->addWidget(makeActionCard(
+    QList<QWidget*> animCards;
+    auto addCard = [&](int row, int cIdx, HoverCardFrame* card) {
+        grid->addWidget(card, row, cIdx);
+        animCards.append(card);
+    };
+
+    addCard(0, 0, makeActionCard(
         QStringLiteral("16:9"), QStringLiteral("#2563EB"),
         QStringLiteral("Yeni Sunum / Tasarım"),
         QStringLiteral("PowerPoint (PPTX), PDF ve görsel destekli slaytlar oluşturun ve çift ekranda sunun."),
         QStringLiteral("Oluştur"), col,
-        [this]() { emit newPresentationRequested(); }), 0, 0);
+        [this]() { emit newPresentationRequested(); }));
 
-    grid->addWidget(makeActionCard(
+    addCard(0, 1, makeActionCard(
         QStringLiteral("A4"), QStringLiteral("#7C3AED"),
         QStringLiteral("A4 Afiş / Belge"),
         QStringLiteral("Duyuru, pano ve baskıya hazır yüksek çözünürlüklü A4 afişler tasarlayın."),
         QStringLiteral("Oluştur"), col,
-        [this]() { emit newPosterA4Requested(); }), 0, 1);
+        [this]() { emit newPosterA4Requested(); }));
 
-    grid->addWidget(makeActionCard(
+    addCard(0, 2, makeActionCard(
         QStringLiteral("FOTO"), QStringLiteral("#0284C7"),
         QStringLiteral("Fotoğraf Editörü"),
         QStringLiteral("Kırpma, döndürme, ışık/filtre ayarı ve tek tıkla şeffaf arka plan silme."),
         QStringLiteral("Aç"), col,
-        [this]() { emit newPhotoEditorRequested(); }), 0, 2);
+        [this]() { emit newPhotoEditorRequested(); }));
 
-    grid->addWidget(makeActionCard(
+    addCard(1, 0, makeActionCard(
         QStringLiteral("ZİL"), QStringLiteral("#D97706"),
         QStringLiteral("Ders ve Zil Planı"),
         QStringLiteral("7, 8, 10+ derslik manuel zil saatleri, gün seçimi ve içe aktarılan ses oynatıcı."),
         QStringLiteral("Planla"), col,
-        [this]() { emit newBellScheduleRequested(); }), 1, 0);
+        [this]() { emit newBellScheduleRequested(); }));
 
-    grid->addWidget(makeActionCard(
+    addCard(1, 1, makeActionCard(
         QStringLiteral("PROG"), QStringLiteral("#059669"),
         QStringLiteral("Sınıf Ders Programı"),
         QStringLiteral("Öğretmen kısıtları ve blok derslerle çakışmasız otomatik ders dağıtım algoritması."),
         QStringLiteral("Hazırla"), col,
-        [this]() { emit newTimetableRequested(); }), 1, 1);
+        [this]() { emit newTimetableRequested(); }));
 
-    grid->addWidget(makeActionCard(
+    addCard(1, 2, makeActionCard(
         QStringLiteral("DİL"), QStringLiteral("#DC2626"),
         QStringLiteral("Dilekçe Taslağı"),
         QStringLiteral("İsimli dilekçe taslakları kaydedin, alanları doldurup resmi A4 PDF alın veya yazdırın."),
         QStringLiteral("Hazırla"), col,
-        [this]() { emit newPetitionRequested(); }), 1, 2);
+        [this]() { emit newPetitionRequested(); }));
 
     colLay->addLayout(grid);
+
+    QTimer::singleShot(30, this, [animCards]() {
+        UiAnimations::staggerFadeIn(animCards, 36, 185);
+    });
 
     // =========================================================================
     // 3. SON AÇILAN DOSYALAR KARTI

@@ -4,8 +4,10 @@
 #include "io/PdfLayerExtractor.hpp"
 #include "io/PptxHandler.hpp"
 #include "io/SvgLayerExtractor.hpp"
+#include "ui/UiAnimations.hpp"
 
 #include <QBuffer>
+#include <QColorDialog>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -55,6 +57,20 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     exportMenu->addAction(QStringLiteral("Aktif Sayfa SVG Vektör"), this, &SlideEditorPanel::exportSvgFileDialog);
     btnExport->setMenu(exportMenu);
 
+    auto* btnLayout = new QToolButton(topBar);
+    btnLayout->setText(QStringLiteral("Düzen ▾"));
+    btnLayout->setToolTip(QStringLiteral("Hazır slayt düzeni uygula"));
+    btnLayout->setPopupMode(QToolButton::InstantPopup);
+    auto* layoutMenu = new QMenu(btnLayout);
+    layoutMenu->addAction(QStringLiteral("Kapak Slaytı (Başlık ve Alt Başlık)"), this, [this]() { applySlideLayout(1); });
+    layoutMenu->addAction(QStringLiteral("Başlık ve İçerik"), this, [this]() { applySlideLayout(2); });
+    layoutMenu->addAction(QStringLiteral("İki Sütunlu Karşılaştırma"), this, [this]() { applySlideLayout(3); });
+    layoutMenu->addAction(QStringLiteral("Görsel Alanı ve Metin"), this, [this]() { applySlideLayout(4); });
+    layoutMenu->addAction(QStringLiteral("Büyük Vurgu / Alıntı"), this, [this]() { applySlideLayout(5); });
+    layoutMenu->addSeparator();
+    layoutMenu->addAction(QStringLiteral("Boş Sayfa (Temizle)"), this, [this]() { applySlideLayout(0); });
+    btnLayout->setMenu(layoutMenu);
+
     auto* btnUndo = new QPushButton(QStringLiteral("Geri Al"), topBar);
     btnUndo->setProperty("variant", QStringLiteral("ghost"));
     auto* btnRedo = new QPushButton(QStringLiteral("Yinele"), topBar);
@@ -65,7 +81,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         m_pagePresetCombo->addItem(pagePresetDisplayName(static_cast<PagePreset>(i)), i);
     }
     m_pagePresetCombo->setCurrentIndex(static_cast<int>(initialPreset));
-    m_pagePresetCombo->setMaximumWidth(175);
+    m_pagePresetCombo->setMaximumWidth(170);
 
     m_transitionPicker = new QComboBox(topBar);
     m_transitionPicker->addItems({
@@ -76,10 +92,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         QStringLiteral("Geçiş: Sağa Silme"),
         QStringLiteral("Geçiş: Yakınlaşma")
     });
-    m_transitionPicker->setMaximumWidth(155);
-
-    auto* btnFit = new QPushButton(QStringLiteral("Sığdır"), topBar);
-    btnFit->setProperty("variant", QStringLiteral("ghost"));
+    m_transitionPicker->setMaximumWidth(148);
 
     auto* btnNotes = new QPushButton(QStringLiteral("Notlar"), topBar);
     btnNotes->setProperty("variant", QStringLiteral("ghost"));
@@ -90,13 +103,13 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
 
     topLayout->addWidget(btnOpenDoc);
     topLayout->addWidget(btnExport);
-    topLayout->addSpacing(6);
+    topLayout->addWidget(btnLayout);
+    topLayout->addSpacing(4);
     topLayout->addWidget(btnUndo);
     topLayout->addWidget(btnRedo);
-    topLayout->addSpacing(6);
+    topLayout->addSpacing(4);
     topLayout->addWidget(m_pagePresetCombo);
     topLayout->addWidget(m_transitionPicker);
-    topLayout->addWidget(btnFit);
     topLayout->addWidget(btnNotes);
     topLayout->addStretch(1);
     topLayout->addWidget(btnStartShow);
@@ -178,10 +191,10 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     auto* hSplit = new QSplitter(Qt::Horizontal, this);
     workRow->addWidget(hSplit, 1);
 
-    // Sol Sayfa Kartı
+    // Sol Sayfa Kartı (Sağ Tık Menülü)
     auto* pagesCard = new QFrame(hSplit);
     pagesCard->setProperty("card", true);
-    pagesCard->setMinimumWidth(168);
+    pagesCard->setMinimumWidth(174);
     pagesCard->setMaximumWidth(220);
     auto* pagesLayout = new QVBoxLayout(pagesCard);
     pagesLayout->setContentsMargins(8, 8, 8, 8);
@@ -204,6 +217,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     m_slideList->setResizeMode(QListView::Adjust);
     m_slideList->setMovement(QListView::Static);
     m_slideList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_slideList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_slideList->setIconSize(QSize(156, 90));
     m_slideList->setGridSize(QSize(172, 118));
     m_slideList->setSpacing(6);
@@ -228,16 +242,128 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     pageActions2->addWidget(btnSlideDown);
     pagesLayout->addLayout(pageActions2);
 
-    // Orta Alan: Tuval + Gizlenebilir Notlar
+    // Orta Alan: Hızlı Biçim Çubuğu + Tuval + Alt Zoom/Izgara Çubuğu + Gizlenebilir Notlar
     auto* centerWidget = new QWidget(hSplit);
     auto* centerLayout = new QVBoxLayout(centerWidget);
     centerLayout->setContentsMargins(0, 0, 0, 0);
-    centerLayout->setSpacing(8);
+    centerLayout->setSpacing(6);
+
+    // Bağlamsal Hızlı Biçimlendirme Çubuğu (Öğe seçilince kayarak açılır)
+    m_quickFormatBar = new QFrame(centerWidget);
+    m_quickFormatBar->setProperty("toolbar", true);
+    m_quickFormatBar->setVisible(false);
+    auto* qfLay = new QHBoxLayout(m_quickFormatBar);
+    qfLay->setContentsMargins(8, 5, 8, 5);
+    qfLay->setSpacing(5);
+
+    m_qfFont = new QFontComboBox(m_quickFormatBar);
+    m_qfFont->setMaximumWidth(155);
+    m_qfSize = new QDoubleSpinBox(m_quickFormatBar);
+    m_qfSize->setRange(6.0, 300.0);
+    m_qfSize->setDecimals(0);
+    m_qfSize->setFixedWidth(60);
+
+    m_qfBold = new QPushButton(QStringLiteral("K"), m_quickFormatBar);
+    m_qfBold->setCheckable(true);
+    m_qfBold->setFixedWidth(30);
+    m_qfBold->setToolTip(QStringLiteral("Kalın"));
+    m_qfBold->setStyleSheet(QStringLiteral("font-weight: 800;"));
+
+    m_qfItalic = new QPushButton(QStringLiteral("İ"), m_quickFormatBar);
+    m_qfItalic->setCheckable(true);
+    m_qfItalic->setFixedWidth(30);
+    m_qfItalic->setToolTip(QStringLiteral("İtalik"));
+    m_qfItalic->setStyleSheet(QStringLiteral("font-style: italic;"));
+
+    m_qfUnderline = new QPushButton(QStringLiteral("A"), m_quickFormatBar);
+    m_qfUnderline->setCheckable(true);
+    m_qfUnderline->setFixedWidth(30);
+    m_qfUnderline->setToolTip(QStringLiteral("Altı Çizili"));
+    m_qfUnderline->setStyleSheet(QStringLiteral("text-decoration: underline;"));
+
+    auto* btnQfTextCol = new QPushButton(QStringLiteral("Yazı Rengi"), m_quickFormatBar);
+    btnQfTextCol->setProperty("variant", QStringLiteral("ghost"));
+    auto* btnQfFillCol = new QPushButton(QStringLiteral("Dolgu"), m_quickFormatBar);
+    btnQfFillCol->setProperty("variant", QStringLiteral("ghost"));
+
+    auto* btnQfAlign = new QToolButton(m_quickFormatBar);
+    btnQfAlign->setText(QStringLiteral("Hizala ▾"));
+    btnQfAlign->setProperty("variant", QStringLiteral("ghost"));
+    btnQfAlign->setPopupMode(QToolButton::InstantPopup);
+    auto* qfAlignMenu = new QMenu(btnQfAlign);
+    qfAlignMenu->addAction(QStringLiteral("Sola Yasla"), this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::Left); });
+    qfAlignMenu->addAction(QStringLiteral("Yatay Ortala"), this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::HCenter); });
+    qfAlignMenu->addAction(QStringLiteral("Sağa Yasla"), this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::Right); });
+    qfAlignMenu->addSeparator();
+    qfAlignMenu->addAction(QStringLiteral("Üste Yasla"), this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::Top); });
+    qfAlignMenu->addAction(QStringLiteral("Dikey Ortala"), this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::VCenter); });
+    qfAlignMenu->addAction(QStringLiteral("Alta Yasla"), this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::Bottom); });
+    qfAlignMenu->addSeparator();
+    qfAlignMenu->addAction(QStringLiteral("Yatay Eşit Dağıt (3+ öğe)"), this, [this]() { m_scene->distributeSelected(true); });
+    qfAlignMenu->addAction(QStringLiteral("Dikey Eşit Dağıt (3+ öğe)"), this, [this]() { m_scene->distributeSelected(false); });
+    btnQfAlign->setMenu(qfAlignMenu);
+
+    qfLay->addWidget(m_qfFont);
+    qfLay->addWidget(m_qfSize);
+    qfLay->addWidget(m_qfBold);
+    qfLay->addWidget(m_qfItalic);
+    qfLay->addWidget(m_qfUnderline);
+    qfLay->addWidget(btnQfTextCol);
+    qfLay->addWidget(btnQfFillCol);
+    qfLay->addStretch(1);
+    qfLay->addWidget(btnQfAlign);
+    centerLayout->addWidget(m_quickFormatBar);
 
     m_scene = new CanvasScene(this);
     m_view = new CanvasView(m_scene, centerWidget);
     centerLayout->addWidget(m_view, 1);
 
+    // Alt Zoom & Izgara Çubuğu
+    auto* bottomBar = new QFrame(centerWidget);
+    bottomBar->setProperty("toolbar", true);
+    auto* botLay = new QHBoxLayout(bottomBar);
+    botLay->setContentsMargins(10, 4, 10, 4);
+    botLay->setSpacing(6);
+
+    auto* btnGrid = new QPushButton(QStringLiteral("Izgara"), bottomBar);
+    btnGrid->setCheckable(true);
+
+    auto* btnSnap = new QPushButton(QStringLiteral("Mıknatıs"), bottomBar);
+    btnSnap->setCheckable(true);
+    btnSnap->setChecked(true);
+    btnSnap->setToolTip(QStringLiteral("Sürüklerken akıllı hizalama kılavuzlarını aç/kapat (Alt ile geçici kapatılır)"));
+
+    auto* btnZoomOut = new QPushButton(QStringLiteral("−"), bottomBar);
+    btnZoomOut->setFixedWidth(32);
+    btnZoomOut->setStyleSheet(QStringLiteral("padding: 3px 6px; font-weight: 700;"));
+
+    m_zoomSlider = new QSlider(Qt::Horizontal, bottomBar);
+    m_zoomSlider->setRange(20, 250);
+    m_zoomSlider->setValue(50);
+    m_zoomSlider->setFixedWidth(135);
+
+    auto* btnZoomIn = new QPushButton(QStringLiteral("+"), bottomBar);
+    btnZoomIn->setFixedWidth(32);
+    btnZoomIn->setStyleSheet(QStringLiteral("padding: 3px 6px; font-weight: 700;"));
+
+    m_zoomLabel = new QLabel(QStringLiteral("50%"), bottomBar);
+    m_zoomLabel->setProperty("muted", true);
+    m_zoomLabel->setMinimumWidth(42);
+
+    auto* btnFit = new QPushButton(QStringLiteral("Sığdır"), bottomBar);
+    btnFit->setProperty("variant", QStringLiteral("ghost"));
+
+    botLay->addWidget(btnGrid);
+    botLay->addWidget(btnSnap);
+    botLay->addStretch(1);
+    botLay->addWidget(btnZoomOut);
+    botLay->addWidget(m_zoomSlider);
+    botLay->addWidget(btnZoomIn);
+    botLay->addWidget(m_zoomLabel);
+    botLay->addWidget(btnFit);
+    centerLayout->addWidget(bottomBar);
+
+    // Gizlenebilir Konuşmacı Notları Kartı
     m_notesCard = new QFrame(centerWidget);
     m_notesCard->setProperty("card", true);
     auto* notesLayout = new QVBoxLayout(m_notesCard);
@@ -250,7 +376,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     m_notesEdit->setMaximumHeight(76);
     notesLayout->addWidget(notesLbl);
     notesLayout->addWidget(m_notesEdit);
-    m_notesCard->setVisible(false); // Tuval ferah kalsın diye varsayılan gizli
+    m_notesCard->setVisible(false);
     centerLayout->addWidget(m_notesCard);
 
     // Sağ Denetçi Kartı
@@ -281,6 +407,13 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     connect(btnAddImg, &QPushButton::clicked, this, &SlideEditorPanel::insertImageOrSvg);
     connect(btnAddMedia, &QPushButton::clicked, this, &SlideEditorPanel::insertMediaElement);
 
+    // CanvasView sağ tık Hızlı Ekle bağlantıları
+    connect(m_view, &CanvasView::quickInsertTextRequested, this, &SlideEditorPanel::insertTextBox);
+    connect(m_view, &CanvasView::quickInsertShapeRequested, this, &SlideEditorPanel::insertShape);
+    connect(m_view, &CanvasView::quickInsertTableRequested, this, &SlideEditorPanel::insertTable);
+    connect(m_view, &CanvasView::quickInsertImageRequested, this, &SlideEditorPanel::insertImageOrSvg);
+    connect(m_view, &CanvasView::quickInsertMediaRequested, this, &SlideEditorPanel::insertMediaElement);
+
     connect(m_btnSmartPatch, &QPushButton::toggled, m_view, &CanvasView::setSmartPatchToolActive);
     connect(m_view, &CanvasView::smartPatchFinished, this, [this]() {
         m_btnSmartPatch->setChecked(false);
@@ -289,8 +422,91 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     connect(btnGroup, &QPushButton::clicked, m_scene, &CanvasScene::groupSelectedWithUndo);
     connect(btnUngroup, &QPushButton::clicked, m_scene, &CanvasScene::ungroupSelectedWithUndo);
     connect(btnCenterH, &QPushButton::clicked, this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::HCenter); });
+
+    // Zoom & Grid & Notes animasyonlu geçişler
+    connect(btnGrid, &QPushButton::toggled, m_scene, &CanvasScene::setShowGrid);
+    connect(btnSnap, &QPushButton::toggled, m_scene, &CanvasScene::setSnapEnabled);
     connect(btnFit, &QPushButton::clicked, m_view, &CanvasView::fitPageInView);
-    connect(btnNotes, &QPushButton::toggled, m_notesCard, &QWidget::setVisible);
+    connect(btnZoomOut, &QPushButton::clicked, this, [this]() { m_view->setZoomPercent(m_view->zoomPercent() - 15); });
+    connect(btnZoomIn, &QPushButton::clicked, this, [this]() { m_view->setZoomPercent(m_view->zoomPercent() + 15); });
+    connect(m_zoomSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (!m_syncingZoom) m_view->setZoomPercent(val);
+    });
+    connect(m_view, &CanvasView::zoomChanged, this, [this](int pct) {
+        m_syncingZoom = true;
+        m_zoomSlider->setValue(std::clamp(pct, m_zoomSlider->minimum(), m_zoomSlider->maximum()));
+        m_zoomLabel->setText(QStringLiteral("%1%").arg(pct));
+        m_syncingZoom = false;
+    });
+
+    connect(btnNotes, &QPushButton::toggled, this, [this](bool on) {
+        UiAnimations::animateDrawer(m_notesCard, on, 128, 185);
+    });
+
+    // Hızlı Biçim Çubuğu bağlantıları
+    connect(m_scene, &CanvasScene::primarySelectionChanged, this, &SlideEditorPanel::onPrimarySelectionChangedForQuickBar);
+    auto applyQuickFormat = [this]() {
+        if (m_syncingQuickBar || !m_scene) return;
+        if (auto* item = m_scene->primarySelectedItem()) {
+            CanvasElementData d = item->elementData();
+            d.fontFamily = m_qfFont->currentFont().family();
+            d.fontSize = m_qfSize->value();
+            d.bold = m_qfBold->isChecked();
+            d.italic = m_qfItalic->isChecked();
+            d.underline = m_qfUnderline->isChecked();
+            m_scene->updateElementWithUndo(d, QStringLiteral("Hızlı Biçim"));
+        }
+    };
+    connect(m_qfFont, &QFontComboBox::currentFontChanged, this, [applyQuickFormat]() { applyQuickFormat(); });
+    connect(m_qfSize, &QDoubleSpinBox::editingFinished, this, applyQuickFormat);
+    connect(m_qfBold, &QPushButton::toggled, this, [applyQuickFormat]() { applyQuickFormat(); });
+    connect(m_qfItalic, &QPushButton::toggled, this, [applyQuickFormat]() { applyQuickFormat(); });
+    connect(m_qfUnderline, &QPushButton::toggled, this, [applyQuickFormat]() { applyQuickFormat(); });
+
+    connect(btnQfTextCol, &QPushButton::clicked, this, [this]() {
+        if (auto* item = m_scene->primarySelectedItem()) {
+            CanvasElementData d = item->elementData();
+            const QColor c = QColorDialog::getColor(d.textColor, this, QStringLiteral("Yazı Rengi"));
+            if (c.isValid()) {
+                d.textColor = c;
+                m_scene->updateElementWithUndo(d, QStringLiteral("Yazı Rengi"));
+            }
+        }
+    });
+    connect(btnQfFillCol, &QPushButton::clicked, this, [this]() {
+        if (auto* item = m_scene->primarySelectedItem()) {
+            CanvasElementData d = item->elementData();
+            const QColor init = (d.fillColor.alpha() == 0) ? QColor("#2563EB") : d.fillColor;
+            const QColor c = QColorDialog::getColor(init, this, QStringLiteral("Dolgu Rengi"), QColorDialog::ShowAlphaChannel);
+            if (c.isValid()) {
+                d.fillColor = c;
+                m_scene->updateElementWithUndo(d, QStringLiteral("Dolgu Rengi"));
+            }
+        }
+    });
+
+    connect(m_inspector, &InspectorWidget::applyBackgroundToAllRequested,
+            this, &SlideEditorPanel::applyBackgroundToAllSlides);
+
+    // Sayfalar listesi sağ tık menüsü
+    connect(m_slideList, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (QListWidgetItem* item = m_slideList->itemAt(pos)) {
+            m_slideList->setCurrentItem(item);
+        }
+        QMenu menu(this);
+        menu.addAction(QStringLiteral("+ Yeni Sayfa Ekle"), this, &SlideEditorPanel::addNewSlide);
+        menu.addAction(QStringLiteral("Sayfayı Çoğalt"), this, &SlideEditorPanel::duplicateCurrentSlide);
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Yukarı Taşı"), this, [this]() { moveCurrentSlide(-1); });
+        menu.addAction(QStringLiteral("Aşağı Taşı"), this, [this]() { moveCurrentSlide(1); });
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Arka Planı Tüm Sayfalara Uygula"), this, [this]() {
+            applyBackgroundToAllSlides(m_scene->backgroundStyle());
+        });
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Sayfayı Sil"), this, &SlideEditorPanel::deleteCurrentSlide);
+        menu.exec(m_slideList->viewport()->mapToGlobal(pos));
+    });
 
     connect(btnStartShow, &QPushButton::clicked, this, [this]() {
         syncActiveSceneToSlideModel();
@@ -321,6 +537,120 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     });
 
     setSlides({SlideData::createBlank(QStringLiteral("Sayfa 1"), initialPreset)});
+}
+
+void SlideEditorPanel::onPrimarySelectionChangedForQuickBar(const CanvasElementData* elem) {
+    if (!elem) {
+        UiAnimations::animateDrawer(m_quickFormatBar, false, 48, 160);
+        return;
+    }
+    m_syncingQuickBar = true;
+    m_qfFont->setCurrentFont(QFont(elem->fontFamily));
+    m_qfSize->setValue(elem->fontSize);
+    m_qfBold->setChecked(elem->bold);
+    m_qfItalic->setChecked(elem->italic);
+    m_qfUnderline->setChecked(elem->underline);
+    m_syncingQuickBar = false;
+
+    UiAnimations::animateDrawer(m_quickFormatBar, true, 48, 170);
+}
+
+void SlideEditorPanel::applySlideLayout(int layoutKind) {
+    const QSizeF sz = m_scene->pageSize();
+    const double w = sz.width();
+    const double h = sz.height();
+    const bool darkBg = m_scene->backgroundStyle().color1.lightness() < 128;
+    const QColor ink = darkBg ? Qt::white : QColor("#0F172A");
+    const QColor muted = darkBg ? QColor("#CBD5E1") : QColor("#475569");
+
+    QVector<CanvasElementData> elems;
+    auto makeText = [&](const QString& name, const QRectF& r, const QString& text,
+                        double fontSize, bool bold, const QColor& color, Qt::Alignment align) {
+        CanvasElementData el;
+        el.id = CanvasElementData::createId();
+        el.name = name;
+        el.type = ElementType::Text;
+        el.rect = r;
+        el.text = text;
+        el.fontSize = fontSize;
+        el.bold = bold;
+        el.textColor = color;
+        el.textAlignment = align;
+        el.zValue = elems.size() + 1.0;
+        elems.append(el);
+    };
+    auto makeCard = [&](const QString& name, const QRectF& r, const QColor& fill) {
+        CanvasElementData el;
+        el.id = CanvasElementData::createId();
+        el.name = name;
+        el.type = ElementType::Shape;
+        el.shapeKind = ShapeKind::RoundedRect;
+        el.rect = r;
+        el.fillColor = fill;
+        el.strokeColor = QColor(148, 163, 184, 110);
+        el.strokeWidth = 2.0;
+        el.cornerRadius = 18.0;
+        el.zValue = elems.size() + 1.0;
+        elems.append(el);
+    };
+
+    if (layoutKind == 1) { // Kapak Slaytı
+        makeText(QStringLiteral("Ana Başlık"), QRectF(w * 0.10, h * 0.30, w * 0.80, h * 0.18),
+                 QStringLiteral("Sunum Başlığı"), 72.0, true, ink, Qt::AlignCenter);
+        makeText(QStringLiteral("Alt Başlık"), QRectF(w * 0.16, h * 0.52, w * 0.68, h * 0.12),
+                 QStringLiteral("Alt başlık, tarih veya konuşmacı bilgisi"), 34.0, false, muted, Qt::AlignCenter);
+    } else if (layoutKind == 2) { // Başlık ve İçerik
+        makeText(QStringLiteral("Başlık"), QRectF(w * 0.06, h * 0.07, w * 0.88, h * 0.12),
+                 QStringLiteral("Slayt Başlığı"), 54.0, true, ink, Qt::AlignLeft | Qt::AlignVCenter);
+        makeText(QStringLiteral("İçerik"), QRectF(w * 0.06, h * 0.23, w * 0.88, h * 0.68),
+                 QStringLiteral("• Birinci maddeyi buraya yazın\n• İkinci maddeyi buraya yazın\n• Üçüncü maddeyi buraya yazın"),
+                 32.0, false, muted, Qt::AlignLeft | Qt::AlignTop);
+    } else if (layoutKind == 3) { // İki Sütun
+        makeText(QStringLiteral("Başlık"), QRectF(w * 0.06, h * 0.07, w * 0.88, h * 0.12),
+                 QStringLiteral("İki Sütunlu Karşılaştırma"), 52.0, true, ink, Qt::AlignLeft | Qt::AlignVCenter);
+        makeCard(QStringLiteral("Sol Kart"), QRectF(w * 0.06, h * 0.23, w * 0.42, h * 0.68),
+                 darkBg ? QColor(255, 255, 255, 18) : QColor("#F1F5F9"));
+        makeCard(QStringLiteral("Sağ Kart"), QRectF(w * 0.52, h * 0.23, w * 0.42, h * 0.68),
+                 darkBg ? QColor(255, 255, 255, 18) : QColor("#F1F5F9"));
+        makeText(QStringLiteral("Sol Metin"), QRectF(w * 0.09, h * 0.27, w * 0.36, h * 0.60),
+                 QStringLiteral("Birinci Bölüm\n\nAçıklama metnini buraya girin."), 30.0, false, ink, Qt::AlignLeft | Qt::AlignTop);
+        makeText(QStringLiteral("Sağ Metin"), QRectF(w * 0.55, h * 0.27, w * 0.36, h * 0.60),
+                 QStringLiteral("İkinci Bölüm\n\nAçıklama metnini buraya girin."), 30.0, false, ink, Qt::AlignLeft | Qt::AlignTop);
+    } else if (layoutKind == 4) { // Görsel ve Metin
+        makeCard(QStringLiteral("Görsel Alanı"), QRectF(w * 0.06, h * 0.12, w * 0.44, h * 0.76),
+                 darkBg ? QColor(37, 99, 235, 80) : QColor("#DBEAFE"));
+        makeText(QStringLiteral("Görsel İpucu"), QRectF(w * 0.08, h * 0.44, w * 0.40, h * 0.12),
+                 QStringLiteral("Görsel / Fotoğraf Alanı"), 28.0, true, ink, Qt::AlignCenter);
+        makeText(QStringLiteral("Başlık"), QRectF(w * 0.54, h * 0.16, w * 0.40, h * 0.14),
+                 QStringLiteral("Başlık"), 50.0, true, ink, Qt::AlignLeft | Qt::AlignVCenter);
+        makeText(QStringLiteral("Açıklama"), QRectF(w * 0.54, h * 0.34, w * 0.40, h * 0.50),
+                 QStringLiteral("Görsel ile ilgili açıklamaları bu alana ekleyebilirsiniz."), 30.0, false, muted, Qt::AlignLeft | Qt::AlignTop);
+    } else if (layoutKind == 5) { // Büyük Vurgu / Alıntı
+        makeText(QStringLiteral("Vurgu"), QRectF(w * 0.12, h * 0.28, w * 0.76, h * 0.34),
+                 QStringLiteral("“Önemli bir söz, mesaj veya ana başlığı burada öne çıkarın.”"),
+                 56.0, true, ink, Qt::AlignCenter);
+        makeText(QStringLiteral("Kaynak"), QRectF(w * 0.20, h * 0.66, w * 0.60, h * 0.10),
+                 QStringLiteral("— Kaynak / Yazar"), 28.0, false, muted, Qt::AlignCenter);
+    }
+
+    m_scene->replaceAllElementsDirect(elems);
+    syncActiveSceneToSlideModel();
+    refreshCurrentThumbnail();
+}
+
+void SlideEditorPanel::applyBackgroundToAllSlides(const BackgroundStyle& bg) {
+    syncActiveSceneToSlideModel();
+    for (auto& s : m_slides) {
+        s.background = bg;
+    }
+    m_scene->applyBackgroundDirect(bg);
+    rebuildThumbnailList();
+    if (m_currentIndex >= 0 && m_currentIndex < m_slideList->count()) {
+        m_switchingSlide = true;
+        m_slideList->setCurrentRow(m_currentIndex);
+        m_switchingSlide = false;
+    }
+    emit slidesChanged();
 }
 
 void SlideEditorPanel::refreshCanvasTheme() {

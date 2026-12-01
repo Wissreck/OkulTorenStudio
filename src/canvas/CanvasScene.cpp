@@ -184,6 +184,11 @@ void CanvasScene::copySelectedToClipboard() {
     }
 }
 
+void CanvasScene::cutSelectedWithUndo() {
+    copySelectedToClipboard();
+    deleteSelectedWithUndo();
+}
+
 void CanvasScene::pasteFromClipboardWithUndo() {
     if (m_clipboard.isEmpty()) return;
     for (auto copy : m_clipboard) {
@@ -345,6 +350,133 @@ void CanvasScene::alignSelected(AlignMode mode) {
     }
 }
 
+void CanvasScene::toggleLockSelectedWithUndo() {
+    const auto selected = selectedCanvasItems();
+    if (selected.isEmpty()) return;
+    const bool lockAll = !selected.first()->elementData().locked;
+    for (auto* it : selected) {
+        CanvasElementData d = it->elementData();
+        d.locked = lockAll;
+        updateElementWithUndo(d, lockAll ? QStringLiteral("Kilitle") : QStringLiteral("Kilidi Aç"));
+    }
+}
+
+void CanvasScene::distributeSelected(bool horizontal) {
+    auto selected = selectedCanvasItems();
+    if (selected.size() < 3) return;
+
+    if (horizontal) {
+        std::sort(selected.begin(), selected.end(), [](CanvasObjectItem* a, CanvasObjectItem* b) {
+            return a->elementData().rect.left() < b->elementData().rect.left();
+        });
+        const double minX = selected.first()->elementData().rect.left();
+        const double maxRight = selected.last()->elementData().rect.right();
+        double totalW = 0.0;
+        for (auto* it : selected) totalW += it->elementData().rect.width();
+        const double gap = (maxRight - minX - totalW) / (selected.size() - 1);
+        double cursor = minX;
+        for (auto* it : selected) {
+            CanvasElementData d = it->elementData();
+            d.rect.moveLeft(cursor);
+            cursor += d.rect.width() + gap;
+            updateElementWithUndo(d, QStringLiteral("Yatay Eşit Dağıt"));
+        }
+    } else {
+        std::sort(selected.begin(), selected.end(), [](CanvasObjectItem* a, CanvasObjectItem* b) {
+            return a->elementData().rect.top() < b->elementData().rect.top();
+        });
+        const double minY = selected.first()->elementData().rect.top();
+        const double maxBottom = selected.last()->elementData().rect.bottom();
+        double totalH = 0.0;
+        for (auto* it : selected) totalH += it->elementData().rect.height();
+        const double gap = (maxBottom - minY - totalH) / (selected.size() - 1);
+        double cursor = minY;
+        for (auto* it : selected) {
+            CanvasElementData d = it->elementData();
+            d.rect.moveTop(cursor);
+            cursor += d.rect.height() + gap;
+            updateElementWithUndo(d, QStringLiteral("Dikey Eşit Dağıt"));
+        }
+    }
+}
+
+void CanvasScene::setShowGrid(bool show) {
+    if (m_showGrid == show) return;
+    m_showGrid = show;
+    update();
+}
+
+QRectF CanvasScene::snapRectWhileMoving(const QString& movingId, const QRectF& proposed) {
+    m_activeSnapGuides.clear();
+    if (!m_snapEnabled) {
+        update();
+        return proposed;
+    }
+
+    constexpr double kThreshold = 10.0;
+    QRectF snapped = proposed;
+
+    QVector<double> vTargets = {0.0, 40.0, m_pageSize.width() * 0.5, m_pageSize.width() - 40.0, m_pageSize.width()};
+    QVector<double> hTargets = {0.0, 40.0, m_pageSize.height() * 0.5, m_pageSize.height() - 40.0, m_pageSize.height()};
+
+    for (QGraphicsItem* gi : items()) {
+        if (auto* ci = dynamic_cast<CanvasObjectItem*>(gi)) {
+            if (ci->elementId() == movingId) continue;
+            const QRectF r = ci->elementData().rect;
+            vTargets.append(r.left());
+            vTargets.append(r.center().x());
+            vTargets.append(r.right());
+            hTargets.append(r.top());
+            hTargets.append(r.center().y());
+            hTargets.append(r.bottom());
+        }
+    }
+
+    double bestDx = kThreshold + 1.0;
+    double snapGuideX = -1.0;
+    const double xAnchors[3] = {proposed.left(), proposed.center().x(), proposed.right()};
+    for (double target : vTargets) {
+        for (double anchor : xAnchors) {
+            const double diff = target - anchor;
+            if (std::abs(diff) < std::abs(bestDx)) {
+                bestDx = diff;
+                snapGuideX = target;
+            }
+        }
+    }
+    if (std::abs(bestDx) <= kThreshold) {
+        snapped.translate(bestDx, 0.0);
+        m_activeSnapGuides.append(QLineF(snapGuideX, 0.0, snapGuideX, m_pageSize.height()));
+    }
+
+    double bestDy = kThreshold + 1.0;
+    double snapGuideY = -1.0;
+    const double yAnchors[3] = {proposed.top(), proposed.center().y(), proposed.bottom()};
+    for (double target : hTargets) {
+        for (double anchor : yAnchors) {
+            const double diff = target - anchor;
+            if (std::abs(diff) < std::abs(bestDy)) {
+                bestDy = diff;
+                snapGuideY = target;
+            }
+        }
+    }
+    if (std::abs(bestDy) <= kThreshold) {
+        snapped.translate(0.0, bestDy);
+        m_activeSnapGuides.append(QLineF(0.0, snapGuideY, m_pageSize.width(), snapGuideY));
+    }
+
+    update();
+    return snapped;
+}
+
+void CanvasScene::clearSnapGuides() {
+    if (!m_activeSnapGuides.isEmpty()) {
+        m_activeSnapGuides.clear();
+        update();
+    }
+}
+
 CanvasObjectItem* CanvasScene::findItemById(const QString& id) const {
     for (QGraphicsItem* gi : items()) {
         if (auto* ci = dynamic_cast<CanvasObjectItem*>(gi)) {
@@ -432,11 +564,39 @@ void CanvasScene::drawBackground(QPainter* painter, const QRectF& rect) {
     // Actual Slide / Poster Page
     CanvasRenderer::paintBackground(painter, page, m_background);
 
+    // Optional subtle design grid overlay
+    if (m_showGrid) {
+        painter->save();
+        painter->setClipRect(page);
+        const bool darkBg = m_background.color1.lightness() < 128;
+        painter->setPen(QPen(darkBg ? QColor(255, 255, 255, 28) : QColor(15, 23, 42, 24), 1.0));
+        constexpr double step = 40.0;
+        for (double x = step; x < m_pageSize.width(); x += step) {
+            painter->drawLine(QPointF(x, 0.0), QPointF(x, m_pageSize.height()));
+        }
+        for (double y = step; y < m_pageSize.height(); y += step) {
+            painter->drawLine(QPointF(0.0, y), QPointF(m_pageSize.width(), y));
+        }
+        painter->restore();
+    }
+
     // Subtle crisp page border
     const bool darkSurround = surround.lightness() < 128;
     painter->setPen(QPen(darkSurround ? QColor(255, 255, 255, 34) : QColor(15, 23, 42, 28), 1.0));
     painter->setBrush(Qt::NoBrush);
     painter->drawRect(page);
+}
+
+void CanvasScene::drawForeground(QPainter* painter, const QRectF& /*rect*/) {
+    if (m_activeSnapGuides.isEmpty()) return;
+    painter->save();
+    QPen pen(QColor("#EC4899"), 1.5, Qt::DashLine);
+    pen.setCosmetic(true);
+    painter->setPen(pen);
+    for (const QLineF& ln : m_activeSnapGuides) {
+        painter->drawLine(ln);
+    }
+    painter->restore();
 }
 
 void CanvasScene::keyPressEvent(QKeyEvent* event) {
@@ -457,6 +617,11 @@ void CanvasScene::keyPressEvent(QKeyEvent* event) {
     }
     if ((mods & Qt::ControlModifier) && event->key() == Qt::Key_Y) {
         m_undoStack->redo();
+        event->accept();
+        return;
+    }
+    if ((mods & Qt::ControlModifier) && event->key() == Qt::Key_X) {
+        cutSelectedWithUndo();
         event->accept();
         return;
     }

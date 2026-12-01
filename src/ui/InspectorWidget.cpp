@@ -8,6 +8,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -178,6 +179,66 @@ InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, 
     m_btnBgImage = new QPushButton(QStringLiteral("Arka Plan Görseli Seç..."), styleContent);
     styleLayout->addWidget(m_btnBgImage);
 
+    // Hazır Renk & Gradyan Paleti
+    auto* lblPal = new QLabel(QStringLiteral("HAZIR PALETLER"), styleContent);
+    lblPal->setProperty("sectionTitle", true);
+    styleLayout->addWidget(lblPal);
+
+    auto* palGrid = new QGridLayout();
+    palGrid->setSpacing(5);
+    struct BgPreset {
+        QString tip;
+        BackgroundFillMode mode;
+        QColor c1;
+        QColor c2;
+    };
+    const QVector<BgPreset> presets = {
+        {QStringLiteral("Saf Beyaz"), BackgroundFillMode::Solid, QColor("#FFFFFF"), QColor("#F8FAFC")},
+        {QStringLiteral("Sıcak Krem"), BackgroundFillMode::Solid, QColor("#FAF6F0"), QColor("#F3ECE1")},
+        {QStringLiteral("Gece Lacivert"), BackgroundFillMode::LinearGradient, QColor("#0F172A"), QColor("#1E3A8A")},
+        {QStringLiteral("Kraliyet Mavi"), BackgroundFillMode::LinearGradient, QColor("#1D4ED8"), QColor("#0EA5E9")},
+        {QStringLiteral("Zümrüt"), BackgroundFillMode::LinearGradient, QColor("#065F46"), QColor("#10B981")},
+        {QStringLiteral("Mor Stüdyo"), BackgroundFillMode::LinearGradient, QColor("#4C1D95"), QColor("#7C3AED")},
+        {QStringLiteral("Gün Batımı"), BackgroundFillMode::LinearGradient, QColor("#9A3412"), QColor("#F59E0B")},
+        {QStringLiteral("Antrasit"), BackgroundFillMode::Solid, QColor("#18181B"), QColor("#27272A")}
+    };
+    for (int i = 0; i < presets.size(); ++i) {
+        const auto& pr = presets[i];
+        auto* sw = new QPushButton(styleContent);
+        sw->setFixedHeight(24);
+        sw->setToolTip(pr.tip);
+        if (pr.mode == BackgroundFillMode::LinearGradient) {
+            sw->setStyleSheet(QStringLiteral(
+                "QPushButton { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %1, stop:1 %2); "
+                "border: 1px solid rgba(128,128,128,0.35); border-radius: 5px; padding: 0px; }")
+                                  .arg(pr.c1.name(), pr.c2.name()));
+        } else {
+            sw->setStyleSheet(QStringLiteral(
+                "QPushButton { background-color: %1; border: 1px solid rgba(128,128,128,0.35); "
+                "border-radius: 5px; padding: 0px; }")
+                                  .arg(pr.c1.name()));
+        }
+        connect(sw, &QPushButton::clicked, this, [this, pr]() {
+            if (!m_scene) return;
+            BackgroundStyle bg;
+            bg.mode = pr.mode;
+            bg.color1 = pr.c1;
+            bg.color2 = pr.c2;
+            bg.angleDeg = 135.0;
+            m_scene->changeBackgroundWithUndo(bg);
+            refreshLayerList();
+        });
+        palGrid->addWidget(sw, i / 4, i % 4);
+    }
+    styleLayout->addLayout(palGrid);
+
+    auto* btnApplyAllBg = new QPushButton(QStringLiteral("Arka Planı Tüm Sayfalara Uygula"), styleContent);
+    btnApplyAllBg->setProperty("variant", QStringLiteral("ghost"));
+    connect(btnApplyAllBg, &QPushButton::clicked, this, [this]() {
+        if (m_scene) emit applyBackgroundToAllRequested(m_scene->backgroundStyle());
+    });
+    styleLayout->addWidget(btnApplyAllBg);
+
     styleLayout->addStretch(1);
     styleScroll->setWidget(styleContent);
     m_tabs->addTab(styleScroll, QStringLiteral("Stil"));
@@ -303,7 +364,7 @@ InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, 
     m_tabs->addTab(layoutScroll, QStringLiteral("Yerleşim"));
 
     // =========================================================================
-    // TAB 3: KATMANLAR
+    // TAB 3: KATMANLAR (Sağ Tık Menülü)
     // =========================================================================
     auto* layersPage = new QWidget(m_tabs);
     auto* layersLayout = new QVBoxLayout(layersPage);
@@ -312,6 +373,7 @@ InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, 
 
     layersLayout->addWidget(makeSectionHeading(QStringLiteral("SAYFA KATMANLARI"), layersPage));
     m_layerList = new QListWidget(layersPage);
+    m_layerList->setContextMenuPolicy(Qt::CustomContextMenu);
     layersLayout->addWidget(m_layerList, 1);
 
     auto* zBtnRow = new QHBoxLayout();
@@ -341,6 +403,30 @@ InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, 
             m_scene->clearSelection();
             ci->setSelected(true);
         }
+    });
+
+    connect(m_layerList, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (!m_scene) return;
+        QListWidgetItem* item = m_layerList->itemAt(pos);
+        if (!item) return;
+        const QString id = item->data(Qt::UserRole).toString();
+        auto* ci = m_scene->findItemById(id);
+        if (!ci) return;
+        m_scene->clearSelection();
+        ci->setSelected(true);
+
+        QMenu menu(this);
+        menu.addAction(QStringLiteral("En Öne Getir"), this, [this]() { m_scene->bringSelectedForward(true); });
+        menu.addAction(QStringLiteral("Bir Öne Getir"), this, [this]() { m_scene->bringSelectedForward(false); });
+        menu.addAction(QStringLiteral("Bir Arkaya Gönder"), this, [this]() { m_scene->sendSelectedBackward(false); });
+        menu.addAction(QStringLiteral("En Arkaya Gönder"), this, [this]() { m_scene->sendSelectedBackward(true); });
+        menu.addSeparator();
+        menu.addAction(ci->elementData().locked ? QStringLiteral("Kilidi Aç") : QStringLiteral("Kilitle"),
+                       m_scene, &CanvasScene::toggleLockSelectedWithUndo);
+        menu.addAction(QStringLiteral("Çoğalt"), m_scene, &CanvasScene::duplicateSelectedWithUndo);
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Sil"), m_scene, &CanvasScene::deleteSelectedWithUndo);
+        menu.exec(m_layerList->viewport()->mapToGlobal(pos));
     });
 
     connect(m_btnAddRow, &QPushButton::clicked, this, [this]() {

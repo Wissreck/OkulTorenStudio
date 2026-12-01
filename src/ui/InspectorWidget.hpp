@@ -23,6 +23,9 @@ public:
 
     void refreshLayerList();
 
+signals:
+    void applyBackgroundToAllRequested(const BackgroundStyle& bg);
+
 private slots:
     void onPrimarySelectionChanged(const CanvasElementData* elem);
     void applyChangesFromUi();

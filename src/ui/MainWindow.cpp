@@ -1,5 +1,6 @@
 #include "ui/MainWindow.hpp"
 #include "io/ProjectSerializer.hpp"
+#include "ui/UiAnimations.hpp"
 
 #include <QAction>
 #include <QActionGroup>
@@ -21,7 +22,7 @@ namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.2.1"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.3.0"));
     setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     resize(1500, 910);
 
@@ -124,6 +125,11 @@ MainWindow::MainWindow(QWidget* parent)
     });
 
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onTabCloseRequested);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int idx) {
+        if (QWidget* w = m_tabs->widget(idx)) {
+            UiAnimations::fadeIn(w, 165);
+        }
+    });
 
     // =========================================================================
     // Permanent Tab 0: Ana Menü (HomePanel)

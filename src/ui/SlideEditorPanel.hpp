@@ -6,10 +6,14 @@
 #include "ui/InspectorWidget.hpp"
 
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFontComboBox>
 #include <QImage>
+#include <QLabel>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSlider>
 #include <QWidget>
 
 namespace OkulToren {
@@ -48,6 +52,8 @@ private slots:
     void duplicateCurrentSlide();
     void deleteCurrentSlide();
     void moveCurrentSlide(int delta);
+    void applySlideLayout(int layoutKind);
+    void applyBackgroundToAllSlides(const BackgroundStyle& bg);
 
     void insertTextBox();
     void insertShape(ShapeKind kind);
@@ -55,12 +61,16 @@ private slots:
     void insertImageOrSvg();
     void insertMediaElement();
 
+    void onPrimarySelectionChangedForQuickBar(const CanvasElementData* elem);
+
 private:
     void rebuildThumbnailList();
 
     QVector<SlideData> m_slides;
     int m_currentIndex = 0;
     bool m_switchingSlide = false;
+    bool m_syncingQuickBar = false;
+    bool m_syncingZoom = false;
 
     QListWidget* m_slideList = nullptr;
     CanvasScene* m_scene = nullptr;
@@ -68,6 +78,18 @@ private:
     InspectorWidget* m_inspector = nullptr;
     QWidget* m_notesCard = nullptr;
     QPlainTextEdit* m_notesEdit = nullptr;
+
+    // Contextual Quick Format Bar
+    QWidget* m_quickFormatBar = nullptr;
+    QFontComboBox* m_qfFont = nullptr;
+    QDoubleSpinBox* m_qfSize = nullptr;
+    QPushButton* m_qfBold = nullptr;
+    QPushButton* m_qfItalic = nullptr;
+    QPushButton* m_qfUnderline = nullptr;
+
+    // Bottom Zoom & Grid Bar
+    QSlider* m_zoomSlider = nullptr;
+    QLabel* m_zoomLabel = nullptr;
 
     QComboBox* m_pagePresetCombo = nullptr;
     QComboBox* m_transitionPicker = nullptr;

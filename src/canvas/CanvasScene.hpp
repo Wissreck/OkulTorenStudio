@@ -48,12 +48,24 @@ public:
     void deleteSelectedWithUndo();
     void duplicateSelectedWithUndo();
     void copySelectedToClipboard();
+    void cutSelectedWithUndo();
     void pasteFromClipboardWithUndo();
+    bool hasClipboard() const { return !m_clipboard.isEmpty(); }
     void groupSelectedWithUndo();
     void ungroupSelectedWithUndo();
+    void toggleLockSelectedWithUndo();
     void bringSelectedForward(bool toFront);
     void sendSelectedBackward(bool toBack);
     void alignSelected(AlignMode mode);
+    void distributeSelected(bool horizontal);
+
+    // Grid & Smart Snap Guides
+    void setShowGrid(bool show);
+    bool showGrid() const { return m_showGrid; }
+    void setSnapEnabled(bool enabled) { m_snapEnabled = enabled; }
+    bool snapEnabled() const { return m_snapEnabled; }
+    QRectF snapRectWhileMoving(const QString& movingId, const QRectF& proposed);
+    void clearSnapGuides();
 
     CanvasObjectItem* findItemById(const QString& id) const;
     QVector<CanvasObjectItem*> selectedCanvasItems() const;
@@ -69,6 +81,7 @@ signals:
 
 protected:
     void drawBackground(QPainter* painter, const QRectF& rect) override;
+    void drawForeground(QPainter* painter, const QRectF& rect) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
@@ -79,6 +92,10 @@ private:
     BackgroundStyle m_background;
     QUndoStack* m_undoStack = nullptr;
     QVector<CanvasElementData> m_clipboard;
+
+    bool m_showGrid = false;
+    bool m_snapEnabled = true;
+    QVector<QLineF> m_activeSnapGuides;
 };
 
 } // namespace OkulToren

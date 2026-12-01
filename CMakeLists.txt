@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OkulTorenStudio VERSION 2.2.1 LANGUAGES CXX)
+project(OkulTorenStudio VERSION 2.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -77,6 +77,8 @@ set(CORE_SOURCES
     src/io/SvgLayerExtractor.cpp
     src/ui/ThemeManager.hpp
     src/ui/ThemeManager.cpp
+    src/ui/UiAnimations.hpp
+    src/ui/UiAnimations.cpp
     src/ui/HomePanel.hpp
     src/ui/HomePanel.cpp
     src/ui/InspectorWidget.hpp

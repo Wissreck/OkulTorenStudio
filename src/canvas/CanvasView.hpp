@@ -24,6 +24,11 @@ public:
 signals:
     void zoomChanged(int percent);
     void smartPatchFinished();
+    void quickInsertTextRequested();
+    void quickInsertShapeRequested(ShapeKind kind);
+    void quickInsertTableRequested();
+    void quickInsertImageRequested();
+    void quickInsertMediaRequested();
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -31,6 +36,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
 
 private slots:
     void onInlineEditRequested(CanvasObjectItem* item, int tableRow, int tableCol);
