@@ -4,47 +4,332 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
-#include <QGroupBox>
+#include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 namespace OkulToren {
 
+namespace {
+
+QLabel* makeSectionHeading(const QString& text, QWidget* parent) {
+    auto* lbl = new QLabel(text, parent);
+    lbl->setProperty("sectionTitle", true);
+    return lbl;
+}
+
+QFrame* makeDivider(QWidget* parent) {
+    auto* line = new QFrame(parent);
+    line->setFrameShape(QFrame::HLine);
+    line->setFixedHeight(1);
+    line->setStyleSheet(QStringLiteral("background-color: rgba(128, 128, 128, 0.18); border: none;"));
+    return line;
+}
+
+} // namespace
+
 InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, QWidget* parent)
     : QWidget(parent), m_scene(scene), m_showAnimations(showAnimationSection) {
+    setMinimumWidth(268);
+
     auto* outerLayout = new QVBoxLayout(this);
     outerLayout->setContentsMargins(0, 0, 0, 0);
 
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    outerLayout->addWidget(scroll);
+    auto* card = new QFrame(this);
+    card->setProperty("card", true);
+    auto* cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(8, 8, 8, 8);
+    cardLayout->setSpacing(6);
 
-    auto* content = new QWidget(scroll);
-    auto* mainLayout = new QVBoxLayout(content);
-    mainLayout->setContentsMargins(8, 8, 8, 8);
-    mainLayout->setSpacing(10);
+    m_tabs = new QTabWidget(card);
+    m_tabs->setDocumentMode(true);
+    cardLayout->addWidget(m_tabs, 1);
+    outerLayout->addWidget(card);
 
-    // 1. Katmanlar (Layers)
-    auto* layerGroup = new QGroupBox(QStringLiteral("Katmanlar ve Sıralama"), content);
-    auto* layerLayout = new QVBoxLayout(layerGroup);
-    m_layerList = new QListWidget(layerGroup);
-    m_layerList->setMaximumHeight(140);
-    layerLayout->addWidget(m_layerList);
+    // =========================================================================
+    // TAB 1: STİL (Seçili Öğe Metin/Renk + Sayfa Arka Planı)
+    // =========================================================================
+    auto* styleScroll = new QScrollArea(m_tabs);
+    styleScroll->setWidgetResizable(true);
+    styleScroll->setFrameShape(QFrame::NoFrame);
+
+    auto* styleContent = new QWidget(styleScroll);
+    auto* styleLayout = new QVBoxLayout(styleContent);
+    styleLayout->setContentsMargins(6, 8, 6, 8);
+    styleLayout->setSpacing(10);
+
+    m_selectionHint = new QLabel(QStringLiteral("Bir öğeyi düzenlemek için tuvalden seçin."), styleContent);
+    m_selectionHint->setProperty("muted", true);
+    m_selectionHint->setWordWrap(true);
+    styleLayout->addWidget(m_selectionHint);
+
+    m_styleElementBox = new QWidget(styleContent);
+    auto* elStyleLayout = new QVBoxLayout(m_styleElementBox);
+    elStyleLayout->setContentsMargins(0, 0, 0, 0);
+    elStyleLayout->setSpacing(8);
+
+    // Metin
+    elStyleLayout->addWidget(makeSectionHeading(QStringLiteral("METİN"), m_styleElementBox));
+
+    m_txtContent = new QPlainTextEdit(m_styleElementBox);
+    m_txtContent->setPlaceholderText(QStringLiteral("Seçili öğe metni..."));
+    m_txtContent->setMaximumHeight(72);
+    elStyleLayout->addWidget(m_txtContent);
+
+    auto* fontRow = new QHBoxLayout();
+    fontRow->setSpacing(6);
+    m_fontCombo = new QFontComboBox(m_styleElementBox);
+    m_spinFontSize = new QDoubleSpinBox(m_styleElementBox);
+    m_spinFontSize->setRange(6.0, 300.0);
+    m_spinFontSize->setDecimals(0);
+    m_spinFontSize->setValue(28.0);
+    m_spinFontSize->setFixedWidth(64);
+    fontRow->addWidget(m_fontCombo, 1);
+    fontRow->addWidget(m_spinFontSize);
+    elStyleLayout->addLayout(fontRow);
+
+    auto* flagsGrid = new QGridLayout();
+    flagsGrid->setSpacing(4);
+    m_chkBold = new QCheckBox(QStringLiteral("Kalın"), m_styleElementBox);
+    m_chkItalic = new QCheckBox(QStringLiteral("İtalik"), m_styleElementBox);
+    m_chkUnderline = new QCheckBox(QStringLiteral("Altı Çizili"), m_styleElementBox);
+    m_chkShadow = new QCheckBox(QStringLiteral("Gölge"), m_styleElementBox);
+    flagsGrid->addWidget(m_chkBold, 0, 0);
+    flagsGrid->addWidget(m_chkItalic, 0, 1);
+    flagsGrid->addWidget(m_chkUnderline, 1, 0);
+    flagsGrid->addWidget(m_chkShadow, 1, 1);
+    elStyleLayout->addLayout(flagsGrid);
+
+    auto* alignColorRow = new QHBoxLayout();
+    alignColorRow->setSpacing(6);
+    m_comboAlign = new QComboBox(m_styleElementBox);
+    m_comboAlign->addItems({QStringLiteral("Sola"), QStringLiteral("Ortala"), QStringLiteral("Sağa")});
+    m_btnTextColor = new QPushButton(QStringLiteral("Yazı Rengi"), m_styleElementBox);
+    alignColorRow->addWidget(m_comboAlign, 1);
+    alignColorRow->addWidget(m_btnTextColor, 1);
+    elStyleLayout->addLayout(alignColorRow);
+
+    elStyleLayout->addWidget(makeDivider(m_styleElementBox));
+
+    // Dolgu ve Kenarlık
+    elStyleLayout->addWidget(makeSectionHeading(QStringLiteral("DOLGU VE KENARLIK"), m_styleElementBox));
+
+    m_chkGradFill = new QCheckBox(QStringLiteral("Gradyan Dolgu"), m_styleElementBox);
+    elStyleLayout->addWidget(m_chkGradFill);
+
+    auto* fillBtns = new QHBoxLayout();
+    fillBtns->setSpacing(6);
+    m_btnFill1 = new QPushButton(QStringLiteral("Dolgu 1"), m_styleElementBox);
+    m_btnFill2 = new QPushButton(QStringLiteral("Dolgu 2"), m_styleElementBox);
+    fillBtns->addWidget(m_btnFill1);
+    fillBtns->addWidget(m_btnFill2);
+    elStyleLayout->addLayout(fillBtns);
+
+    auto* strokeRow = new QHBoxLayout();
+    strokeRow->setSpacing(6);
+    m_btnStrokeColor = new QPushButton(QStringLiteral("Kenarlık"), m_styleElementBox);
+    m_spinStrokeWidth = new QDoubleSpinBox(m_styleElementBox);
+    m_spinStrokeWidth->setRange(0.0, 40.0);
+    m_spinStrokeWidth->setDecimals(1);
+    m_spinStrokeWidth->setSuffix(QStringLiteral(" px"));
+    m_spinStrokeWidth->setFixedWidth(78);
+    strokeRow->addWidget(m_btnStrokeColor, 1);
+    strokeRow->addWidget(m_spinStrokeWidth);
+    elStyleLayout->addLayout(strokeRow);
+
+    auto* radiusRow = new QHBoxLayout();
+    auto* lblRadius = new QLabel(QStringLiteral("Köşe Yuvarlama:"), m_styleElementBox);
+    m_spinCornerRadius = new QDoubleSpinBox(m_styleElementBox);
+    m_spinCornerRadius->setRange(0.0, 200.0);
+    m_spinCornerRadius->setDecimals(0);
+    m_spinCornerRadius->setSuffix(QStringLiteral(" px"));
+    m_spinCornerRadius->setFixedWidth(78);
+    radiusRow->addWidget(lblRadius, 1);
+    radiusRow->addWidget(m_spinCornerRadius);
+    elStyleLayout->addLayout(radiusRow);
+
+    styleLayout->addWidget(m_styleElementBox);
+    styleLayout->addWidget(makeDivider(styleContent));
+
+    // Sayfa Arka Planı (her zaman erişilebilir)
+    styleLayout->addWidget(makeSectionHeading(QStringLiteral("SAYFA ARKA PLANI"), styleContent));
+    m_comboBgMode = new QComboBox(styleContent);
+    m_comboBgMode->addItems({
+        QStringLiteral("Düz Renk"),
+        QStringLiteral("Doğrusal Gradyan"),
+        QStringLiteral("Dairesel Gradyan"),
+        QStringLiteral("Arka Plan Görseli")
+    });
+    styleLayout->addWidget(m_comboBgMode);
+
+    auto* bgColorRow = new QHBoxLayout();
+    bgColorRow->setSpacing(6);
+    m_btnBg1 = new QPushButton(QStringLiteral("Renk 1"), styleContent);
+    m_btnBg2 = new QPushButton(QStringLiteral("Renk 2"), styleContent);
+    bgColorRow->addWidget(m_btnBg1);
+    bgColorRow->addWidget(m_btnBg2);
+    styleLayout->addLayout(bgColorRow);
+
+    m_btnBgImage = new QPushButton(QStringLiteral("Arka Plan Görseli Seç..."), styleContent);
+    styleLayout->addWidget(m_btnBgImage);
+
+    styleLayout->addStretch(1);
+    styleScroll->setWidget(styleContent);
+    m_tabs->addTab(styleScroll, QStringLiteral("Stil"));
+
+    // =========================================================================
+    // TAB 2: YERLEŞİM (Konum, Boyut, Tablo, Animasyon)
+    // =========================================================================
+    auto* layoutScroll = new QScrollArea(m_tabs);
+    layoutScroll->setWidgetResizable(true);
+    layoutScroll->setFrameShape(QFrame::NoFrame);
+
+    auto* layoutContent = new QWidget(layoutScroll);
+    auto* layoutVBox = new QVBoxLayout(layoutContent);
+    layoutVBox->setContentsMargins(6, 8, 6, 8);
+    layoutVBox->setSpacing(10);
+
+    m_layoutElementBox = new QWidget(layoutContent);
+    auto* geomVBox = new QVBoxLayout(m_layoutElementBox);
+    geomVBox->setContentsMargins(0, 0, 0, 0);
+    geomVBox->setSpacing(8);
+
+    geomVBox->addWidget(makeSectionHeading(QStringLiteral("KONUM VE BOYUT"), m_layoutElementBox));
+
+    auto makeCoordSpin = [&](double minV, double maxV) {
+        auto* sp = new QDoubleSpinBox(m_layoutElementBox);
+        sp->setRange(minV, maxV);
+        sp->setDecimals(0);
+        return sp;
+    };
+    m_spinX = makeCoordSpin(-2000.0, 5000.0);
+    m_spinY = makeCoordSpin(-2000.0, 5000.0);
+    m_spinW = makeCoordSpin(16.0, 5000.0);
+    m_spinH = makeCoordSpin(16.0, 5000.0);
+    m_spinRot = makeCoordSpin(-360.0, 360.0);
+    m_spinRot->setSuffix(QStringLiteral(" °"));
+
+    m_spinOpacity = new QSpinBox(m_layoutElementBox);
+    m_spinOpacity->setRange(5, 100);
+    m_spinOpacity->setSuffix(QStringLiteral(" %"));
+    m_spinOpacity->setValue(100);
+
+    m_chkLocked = new QCheckBox(QStringLiteral("Öğeyi Kilitle"), m_layoutElementBox);
+
+    auto* coordGrid = new QGridLayout();
+    coordGrid->setSpacing(6);
+    coordGrid->addWidget(new QLabel(QStringLiteral("X"), m_layoutElementBox), 0, 0);
+    coordGrid->addWidget(m_spinX, 0, 1);
+    coordGrid->addWidget(new QLabel(QStringLiteral("Y"), m_layoutElementBox), 0, 2);
+    coordGrid->addWidget(m_spinY, 0, 3);
+    coordGrid->addWidget(new QLabel(QStringLiteral("G"), m_layoutElementBox), 1, 0);
+    coordGrid->addWidget(m_spinW, 1, 1);
+    coordGrid->addWidget(new QLabel(QStringLiteral("Y"), m_layoutElementBox), 1, 2);
+    coordGrid->addWidget(m_spinH, 1, 3);
+    coordGrid->addWidget(new QLabel(QStringLiteral("Açı"), m_layoutElementBox), 2, 0);
+    coordGrid->addWidget(m_spinRot, 2, 1);
+    coordGrid->addWidget(new QLabel(QStringLiteral("Opak"), m_layoutElementBox), 2, 2);
+    coordGrid->addWidget(m_spinOpacity, 2, 3);
+    geomVBox->addLayout(coordGrid);
+    geomVBox->addWidget(m_chkLocked);
+
+    // Tablo Satır / Sütun
+    m_tableBox = new QWidget(m_layoutElementBox);
+    auto* tblVBox = new QVBoxLayout(m_tableBox);
+    tblVBox->setContentsMargins(0, 4, 0, 0);
+    tblVBox->setSpacing(6);
+    tblVBox->addWidget(makeDivider(m_tableBox));
+    tblVBox->addWidget(makeSectionHeading(QStringLiteral("TABLO"), m_tableBox));
+
+    auto* tblGrid = new QGridLayout();
+    tblGrid->setSpacing(6);
+    m_btnAddRow = new QPushButton(QStringLiteral("+ Satır"), m_tableBox);
+    m_btnDelRow = new QPushButton(QStringLiteral("- Satır"), m_tableBox);
+    m_btnAddCol = new QPushButton(QStringLiteral("+ Sütun"), m_tableBox);
+    m_btnDelCol = new QPushButton(QStringLiteral("- Sütun"), m_tableBox);
+    tblGrid->addWidget(m_btnAddRow, 0, 0);
+    tblGrid->addWidget(m_btnDelRow, 0, 1);
+    tblGrid->addWidget(m_btnAddCol, 1, 0);
+    tblGrid->addWidget(m_btnDelCol, 1, 1);
+    tblVBox->addLayout(tblGrid);
+    m_tableBox->setVisible(false);
+    geomVBox->addWidget(m_tableBox);
+
+    // Animasyon
+    m_animBox = new QWidget(m_layoutElementBox);
+    auto* animVBox = new QVBoxLayout(m_animBox);
+    animVBox->setContentsMargins(0, 4, 0, 0);
+    animVBox->setSpacing(6);
+    animVBox->addWidget(makeDivider(m_animBox));
+    animVBox->addWidget(makeSectionHeading(QStringLiteral("ANİMASYON"), m_animBox));
+
+    auto* animForm = new QFormLayout();
+    animForm->setSpacing(6);
+    m_comboAnimType = new QComboBox(m_animBox);
+    m_comboAnimType->addItems({
+        QStringLiteral("Yok"),
+        QStringLiteral("Anında Belirme"),
+        QStringLiteral("Yumuşak Belirme"),
+        QStringLiteral("Soldan Kayarak"),
+        QStringLiteral("Alttan Yükselerek"),
+        QStringLiteral("Büyüyerek")
+    });
+    m_comboAnimTrigger = new QComboBox(m_animBox);
+    m_comboAnimTrigger->addItems({
+        QStringLiteral("Tıklamayla"),
+        QStringLiteral("Öncekiyle Birlikte"),
+        QStringLiteral("Öncekinden Sonra")
+    });
+    m_spinAnimDuration = new QSpinBox(m_animBox);
+    m_spinAnimDuration->setRange(100, 5000);
+    m_spinAnimDuration->setSingleStep(100);
+    m_spinAnimDuration->setSuffix(QStringLiteral(" ms"));
+    m_spinAnimDuration->setValue(500);
+    animForm->addRow(QStringLiteral("Efekt:"), m_comboAnimType);
+    animForm->addRow(QStringLiteral("Başlat:"), m_comboAnimTrigger);
+    animForm->addRow(QStringLiteral("Süre:"), m_spinAnimDuration);
+    animVBox->addLayout(animForm);
+    m_animBox->setVisible(m_showAnimations);
+    geomVBox->addWidget(m_animBox);
+
+    layoutVBox->addWidget(m_layoutElementBox);
+    layoutVBox->addStretch(1);
+    layoutScroll->setWidget(layoutContent);
+    m_tabs->addTab(layoutScroll, QStringLiteral("Yerleşim"));
+
+    // =========================================================================
+    // TAB 3: KATMANLAR
+    // =========================================================================
+    auto* layersPage = new QWidget(m_tabs);
+    auto* layersLayout = new QVBoxLayout(layersPage);
+    layersLayout->setContentsMargins(6, 8, 6, 8);
+    layersLayout->setSpacing(8);
+
+    layersLayout->addWidget(makeSectionHeading(QStringLiteral("SAYFA KATMANLARI"), layersPage));
+    m_layerList = new QListWidget(layersPage);
+    layersLayout->addWidget(m_layerList, 1);
 
     auto* zBtnRow = new QHBoxLayout();
-    auto* btnFront = new QPushButton(QStringLiteral("En Öne"), layerGroup);
-    auto* btnBack = new QPushButton(QStringLiteral("En Arkaya"), layerGroup);
-    auto* btnDel = new QPushButton(QStringLiteral("Sil"), layerGroup);
+    zBtnRow->setSpacing(6);
+    auto* btnFront = new QPushButton(QStringLiteral("En Öne"), layersPage);
+    auto* btnBack = new QPushButton(QStringLiteral("En Arkaya"), layersPage);
+    auto* btnDel = new QPushButton(QStringLiteral("Sil"), layersPage);
+    btnDel->setProperty("variant", QStringLiteral("danger"));
     zBtnRow->addWidget(btnFront);
     zBtnRow->addWidget(btnBack);
     zBtnRow->addWidget(btnDel);
-    layerLayout->addLayout(zBtnRow);
-    mainLayout->addWidget(layerGroup);
+    layersLayout->addLayout(zBtnRow);
 
+    m_tabs->addTab(layersPage, QStringLiteral("Katmanlar"));
+
+    // =========================================================================
+    // SIGNALS
+    // =========================================================================
     connect(btnFront, &QPushButton::clicked, this, [this]() { if (m_scene) m_scene->bringSelectedForward(true); });
     connect(btnBack, &QPushButton::clicked, this, [this]() { if (m_scene) m_scene->sendSelectedBackward(true); });
     connect(btnDel, &QPushButton::clicked, this, [this]() { if (m_scene) m_scene->deleteSelectedWithUndo(); });
@@ -57,121 +342,6 @@ InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, 
             ci->setSelected(true);
         }
     });
-
-    // 2. Konum & Boyut
-    auto* geomGroup = new QGroupBox(QStringLiteral("Konum, Boyut ve Görünüm"), content);
-    auto* geomForm = new QFormLayout(geomGroup);
-
-    auto makeCoordSpin = [&](double minV, double maxV) {
-        auto* sp = new QDoubleSpinBox(geomGroup);
-        sp->setRange(minV, maxV);
-        sp->setDecimals(0);
-        return sp;
-    };
-    m_spinX = makeCoordSpin(-2000.0, 5000.0);
-    m_spinY = makeCoordSpin(-2000.0, 5000.0);
-    m_spinW = makeCoordSpin(16.0, 5000.0);
-    m_spinH = makeCoordSpin(16.0, 5000.0);
-    m_spinRot = makeCoordSpin(-360.0, 360.0);
-    m_spinRot->setSuffix(QStringLiteral(" °"));
-
-    m_spinOpacity = new QSpinBox(geomGroup);
-    m_spinOpacity->setRange(5, 100);
-    m_spinOpacity->setSuffix(QStringLiteral(" %"));
-    m_spinOpacity->setValue(100);
-
-    m_chkLocked = new QCheckBox(QStringLiteral("Katmanı Kilitle (Taşınamaz)"), geomGroup);
-
-    auto* xyRow = new QHBoxLayout();
-    xyRow->addWidget(m_spinX);
-    xyRow->addWidget(m_spinY);
-    geomForm->addRow(QStringLiteral("Konum (X / Y):"), xyRow);
-
-    auto* whRow = new QHBoxLayout();
-    whRow->addWidget(m_spinW);
-    whRow->addWidget(m_spinH);
-    geomForm->addRow(QStringLiteral("Boyut (G / Y):"), whRow);
-
-    geomForm->addRow(QStringLiteral("Döndürme:"), m_spinRot);
-    geomForm->addRow(QStringLiteral("Opaklık:"), m_spinOpacity);
-    geomForm->addRow(m_chkLocked);
-    mainLayout->addWidget(geomGroup);
-
-    // 3. Metin ve Yazı Tipi
-    auto* textGroup = new QGroupBox(QStringLiteral("Metin ve Yazı Biçimi"), content);
-    auto* textLayout = new QVBoxLayout(textGroup);
-    m_txtContent = new QPlainTextEdit(textGroup);
-    m_txtContent->setPlaceholderText(QStringLiteral("Seçili nesnenin metni..."));
-    m_txtContent->setMaximumHeight(85);
-    textLayout->addWidget(m_txtContent);
-
-    auto* fontRow = new QHBoxLayout();
-    m_fontCombo = new QFontComboBox(textGroup);
-    m_spinFontSize = new QDoubleSpinBox(textGroup);
-    m_spinFontSize->setRange(6.0, 300.0);
-    m_spinFontSize->setDecimals(0);
-    m_spinFontSize->setValue(28.0);
-    fontRow->addWidget(m_fontCombo, 1);
-    fontRow->addWidget(m_spinFontSize);
-    textLayout->addLayout(fontRow);
-
-    auto* styleRow = new QHBoxLayout();
-    m_chkBold = new QCheckBox(QStringLiteral("Kalın"), textGroup);
-    m_chkItalic = new QCheckBox(QStringLiteral("İtalik"), textGroup);
-    m_chkUnderline = new QCheckBox(QStringLiteral("Altı Çizili"), textGroup);
-    m_chkShadow = new QCheckBox(QStringLiteral("Gölge"), textGroup);
-    styleRow->addWidget(m_chkBold);
-    styleRow->addWidget(m_chkItalic);
-    styleRow->addWidget(m_chkUnderline);
-    styleRow->addWidget(m_chkShadow);
-    textLayout->addLayout(styleRow);
-
-    auto* alignColorRow = new QHBoxLayout();
-    m_comboAlign = new QComboBox(textGroup);
-    m_comboAlign->addItems({QStringLiteral("Sola Yasla"), QStringLiteral("Ortala"), QStringLiteral("Sağa Yasla")});
-    m_btnTextColor = new QPushButton(QStringLiteral("Yazı Rengi"), textGroup);
-    alignColorRow->addWidget(m_comboAlign, 1);
-    alignColorRow->addWidget(m_btnTextColor);
-    textLayout->addLayout(alignColorRow);
-    mainLayout->addWidget(textGroup);
-
-    // 4. Dolgu ve Kenarlık
-    auto* fillGroup = new QGroupBox(QStringLiteral("Dolgu ve Kenarlık"), content);
-    auto* fillForm = new QFormLayout(fillGroup);
-    m_chkGradFill = new QCheckBox(QStringLiteral("Gradyan Dolgu Kullan"), fillGroup);
-    m_btnFill1 = new QPushButton(QStringLiteral("Dolgu Rengi 1"), fillGroup);
-    m_btnFill2 = new QPushButton(QStringLiteral("Dolgu Rengi 2"), fillGroup);
-    m_btnStrokeColor = new QPushButton(QStringLiteral("Kenarlık Rengi"), fillGroup);
-    m_spinStrokeWidth = new QDoubleSpinBox(fillGroup);
-    m_spinStrokeWidth->setRange(0.0, 40.0);
-    m_spinStrokeWidth->setDecimals(1);
-    m_spinCornerRadius = new QDoubleSpinBox(fillGroup);
-    m_spinCornerRadius->setRange(0.0, 200.0);
-    m_spinCornerRadius->setDecimals(0);
-
-    fillForm->addRow(m_chkGradFill);
-    auto* fillBtns = new QHBoxLayout();
-    fillBtns->addWidget(m_btnFill1);
-    fillBtns->addWidget(m_btnFill2);
-    fillForm->addRow(QStringLiteral("Dolgu:"), fillBtns);
-    fillForm->addRow(QStringLiteral("Kenarlık:"), m_btnStrokeColor);
-    fillForm->addRow(QStringLiteral("Çizgi Kalınlığı:"), m_spinStrokeWidth);
-    fillForm->addRow(QStringLiteral("Köşe Yuvarlama:"), m_spinCornerRadius);
-    mainLayout->addWidget(fillGroup);
-
-    // 5. Tablo Düzenleme Bölümü
-    m_tableBox = new QGroupBox(QStringLiteral("Tablo Satır / Sütun İşlemleri"), content);
-    auto* tblLayout = new QHBoxLayout(m_tableBox);
-    m_btnAddRow = new QPushButton(QStringLiteral("+ Satır"), m_tableBox);
-    m_btnDelRow = new QPushButton(QStringLiteral("- Satır"), m_tableBox);
-    m_btnAddCol = new QPushButton(QStringLiteral("+ Sütun"), m_tableBox);
-    m_btnDelCol = new QPushButton(QStringLiteral("- Sütun"), m_tableBox);
-    tblLayout->addWidget(m_btnAddRow);
-    tblLayout->addWidget(m_btnDelRow);
-    tblLayout->addWidget(m_btnAddCol);
-    tblLayout->addWidget(m_btnDelCol);
-    m_tableBox->setVisible(false);
-    mainLayout->addWidget(m_tableBox);
 
     connect(m_btnAddRow, &QPushButton::clicked, this, [this]() {
         if (!m_scene) return;
@@ -214,62 +384,6 @@ InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, 
         }
     });
 
-    // 6. Nesne Animasyonu (Slayt Editörü İçin)
-    m_animBox = new QGroupBox(QStringLiteral("Nesne Animasyonu (PowerPoint)"), content);
-    auto* animForm = new QFormLayout(m_animBox);
-    m_comboAnimType = new QComboBox(m_animBox);
-    m_comboAnimType->addItems({
-        QStringLiteral("Animasyon Yok"),
-        QStringLiteral("Anında Belirme (Appear)"),
-        QStringLiteral("Yumuşak Belirme (Fade In)"),
-        QStringLiteral("Soldan Kayarak Giriş"),
-        QStringLiteral("Alttan Yükselerek Giriş"),
-        QStringLiteral("Büyüyerek Giriş (Zoom In)")
-    });
-    m_comboAnimTrigger = new QComboBox(m_animBox);
-    m_comboAnimTrigger->addItems({
-        QStringLiteral("Tıklamayla Başlat"),
-        QStringLiteral("Öncekiyle Birlikte"),
-        QStringLiteral("Öncekinden Sonra")
-    });
-    m_spinAnimDuration = new QSpinBox(m_animBox);
-    m_spinAnimDuration->setRange(100, 5000);
-    m_spinAnimDuration->setSingleStep(100);
-    m_spinAnimDuration->setSuffix(QStringLiteral(" ms"));
-    m_spinAnimDuration->setValue(500);
-
-    animForm->addRow(QStringLiteral("Efekt:"), m_comboAnimType);
-    animForm->addRow(QStringLiteral("Tetikleme:"), m_comboAnimTrigger);
-    animForm->addRow(QStringLiteral("Süre:"), m_spinAnimDuration);
-    m_animBox->setVisible(m_showAnimations);
-    mainLayout->addWidget(m_animBox);
-
-    // 7. Sayfa / Slayt Arka Planı
-    auto* bgGroup = new QGroupBox(QStringLiteral("Sayfa / Slayt Arka Planı"), content);
-    auto* bgForm = new QFormLayout(bgGroup);
-    m_comboBgMode = new QComboBox(bgGroup);
-    m_comboBgMode->addItems({
-        QStringLiteral("Düz Renk"),
-        QStringLiteral("Doğrusal Gradyan"),
-        QStringLiteral("Dairesel Gradyan"),
-        QStringLiteral("Arka Plan Görseli")
-    });
-    m_btnBg1 = new QPushButton(QStringLiteral("Arka Plan 1"), bgGroup);
-    m_btnBg2 = new QPushButton(QStringLiteral("Arka Plan 2"), bgGroup);
-    m_btnBgImage = new QPushButton(QStringLiteral("Görsel Seç..."), bgGroup);
-
-    bgForm->addRow(QStringLiteral("Tür:"), m_comboBgMode);
-    auto* bgColorRow = new QHBoxLayout();
-    bgColorRow->addWidget(m_btnBg1);
-    bgColorRow->addWidget(m_btnBg2);
-    bgForm->addRow(QStringLiteral("Renkler:"), bgColorRow);
-    bgForm->addRow(QStringLiteral("Resim:"), m_btnBgImage);
-    mainLayout->addWidget(bgGroup);
-
-    mainLayout->addStretch(1);
-    scroll->setWidget(content);
-
-    // Wire signals
     auto wireSpinD = [this](QDoubleSpinBox* sp) {
         connect(sp, &QDoubleSpinBox::editingFinished, this, &InspectorWidget::applyChangesFromUi);
     };
@@ -336,10 +450,12 @@ InspectorWidget::InspectorWidget(CanvasScene* scene, bool showAnimationSection, 
 }
 
 void InspectorWidget::updateButtonColorSwatch(QPushButton* btn, const QColor& color) {
-    const QColor display = (color.alpha() == 0) ? QColor(80, 85, 95) : color;
+    const QColor display = (color.alpha() == 0) ? QColor(100, 116, 139) : color;
     const int luma = (display.red() * 299 + display.green() * 587 + display.blue() * 114) / 1000;
-    const QString fg = (luma > 140) ? QStringLiteral("#11151C") : QStringLiteral("#FFFFFF");
-    btn->setStyleSheet(QStringLiteral("background-color: %1; color: %2; font-weight: bold; padding: 4px 8px; border-radius: 4px;")
+    const QString fg = (luma > 145) ? QStringLiteral("#0F172A") : QStringLiteral("#FFFFFF");
+    btn->setStyleSheet(QStringLiteral(
+        "QPushButton { background-color: %1; color: %2; font-weight: 600; "
+        "border: 1px solid rgba(0, 0, 0, 0.16); border-radius: 6px; padding: 5px 8px; }")
                            .arg(display.name(), fg));
 }
 
@@ -352,8 +468,9 @@ void InspectorWidget::refreshLayerList() {
     for (int i = elems.size() - 1; i >= 0; --i) {
         const auto& el = elems[i];
         const QString title = el.name.isEmpty() ? elementTypeDisplayName(el.type) : el.name;
-        const QString label = QStringLiteral("[%1] %2%3")
-                                  .arg(elementTypeDisplayName(el.type), title, el.locked ? QStringLiteral(" (Kilitli)") : QString());
+        const QString label = QStringLiteral("%1  ·  %2%3")
+                                  .arg(elementTypeDisplayName(el.type), title,
+                                       el.locked ? QStringLiteral(" (Kilitli)") : QString());
         auto* item = new QListWidgetItem(label, m_layerList);
         item->setData(Qt::UserRole, el.id);
         if (el.id == m_boundElementId) {
@@ -371,6 +488,11 @@ void InspectorWidget::refreshLayerList() {
 
 void InspectorWidget::onPrimarySelectionChanged(const CanvasElementData* elem) {
     m_updatingUi = true;
+    const bool hasSel = (elem != nullptr);
+    m_selectionHint->setVisible(!hasSel);
+    m_styleElementBox->setVisible(hasSel);
+    m_layoutElementBox->setEnabled(hasSel);
+
     if (!elem) {
         m_boundElementId.clear();
         m_tableBox->setVisible(false);
@@ -476,9 +598,9 @@ void InspectorWidget::pickColorAndApply(int role) {
     CanvasElementData d = item->elementData();
     QColor initial = Qt::white;
     if (role == 0) initial = d.textColor;
-    else if (role == 1) initial = (d.fillColor.alpha() == 0) ? QColor(180, 24, 38) : d.fillColor;
+    else if (role == 1) initial = (d.fillColor.alpha() == 0) ? QColor(37, 99, 235) : d.fillColor;
     else if (role == 2) initial = d.fillColor2;
-    else if (role == 3) initial = (d.strokeColor.alpha() == 0) ? Qt::white : d.strokeColor;
+    else if (role == 3) initial = (d.strokeColor.alpha() == 0) ? QColor(15, 23, 42) : d.strokeColor;
 
     const QColor chosen = QColorDialog::getColor(initial, this, QStringLiteral("Renk Seç"), QColorDialog::ShowAlphaChannel);
     if (!chosen.isValid()) return;

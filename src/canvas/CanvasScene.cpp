@@ -1,5 +1,6 @@
 #include "canvas/CanvasScene.hpp"
 #include "canvas/CanvasCommands.hpp"
+#include "ui/ThemeManager.hpp"
 
 #include <QKeyEvent>
 #include <QPainter>
@@ -419,18 +420,21 @@ QColor CanvasScene::sampleRegionColor(const QRectF& targetRect) const {
 }
 
 void CanvasScene::drawBackground(QPainter* painter, const QRectF& rect) {
-    // Workspace surround
-    painter->fillRect(rect, QColor(30, 34, 42));
+    // Theme-aware workspace surround
+    const QColor surround = ThemeManager::canvasSurroundColor();
+    painter->fillRect(rect, surround);
 
     const QRectF page = pageRect();
-    // Drop shadow behind slide/poster page
-    painter->fillRect(page.translated(10.0, 12.0), QColor(0, 0, 0, 115));
+    // Soft layered drop shadow behind slide/poster page
+    painter->fillRect(page.translated(0.0, 10.0).adjusted(-4.0, 0.0, 4.0, 4.0), QColor(0, 0, 0, 22));
+    painter->fillRect(page.translated(0.0, 5.0).adjusted(-2.0, 0.0, 2.0, 2.0), QColor(0, 0, 0, 34));
 
     // Actual Slide / Poster Page
     CanvasRenderer::paintBackground(painter, page, m_background);
 
-    // Subtle page border
-    painter->setPen(QPen(QColor(255, 255, 255, 55), 1.5));
+    // Subtle crisp page border
+    const bool darkSurround = surround.lightness() < 128;
+    painter->setPen(QPen(darkSurround ? QColor(255, 255, 255, 34) : QColor(15, 23, 42, 28), 1.0));
     painter->setBrush(Qt::NoBrush);
     painter->drawRect(page);
 }

@@ -23,6 +23,7 @@ public:
     QVector<SlideData> exportSlides();
     int currentSlideIndex() const { return m_currentIndex; }
     void selectSlide(int index);
+    void refreshCanvasTheme();
 
     void openAnyFileDialog();
     void savePptxFileDialog();
@@ -49,7 +50,7 @@ private slots:
     void moveCurrentSlide(int delta);
 
     void insertTextBox();
-    void insertSelectedShape();
+    void insertShape(ShapeKind kind);
     void insertTable();
     void insertImageOrSvg();
     void insertMediaElement();
@@ -65,10 +66,10 @@ private:
     CanvasScene* m_scene = nullptr;
     CanvasView* m_view = nullptr;
     InspectorWidget* m_inspector = nullptr;
+    QWidget* m_notesCard = nullptr;
     QPlainTextEdit* m_notesEdit = nullptr;
 
     QComboBox* m_pagePresetCombo = nullptr;
-    QComboBox* m_shapePicker = nullptr;
     QComboBox* m_transitionPicker = nullptr;
     QPushButton* m_btnSmartPatch = nullptr;
 };

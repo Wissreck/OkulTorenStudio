@@ -1,16 +1,19 @@
 #include "ui/PhotoEditorPanel.hpp"
+#include "ui/ThemeManager.hpp"
 
 #include <QColorDialog>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
-#include <QGroupBox>
+#include <QFrame>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollArea>
 #include <QSplitter>
+#include <QTabWidget>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -41,7 +44,7 @@ QRectF PhotoPreviewCanvas::fittedImageRect() const {
     if (m_image.isNull() || m_image.width() <= 0 || m_image.height() <= 0) {
         return rect();
     }
-    const double pad = 16.0;
+    const double pad = 20.0;
     const QRectF avail = QRectF(rect()).adjusted(pad, pad, -pad, -pad);
     const double aspect = double(m_image.width()) / m_image.height();
     double w = avail.width();
@@ -58,31 +61,36 @@ QRectF PhotoPreviewCanvas::fittedImageRect() const {
 void PhotoPreviewCanvas::paintEvent(QPaintEvent* /*event*/) {
     QPainter p(this);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    p.fillRect(rect(), palette().window().color().darker(106));
+    const QColor surround = ThemeManager::canvasSurroundColor();
+    p.fillRect(rect(), surround);
 
     if (m_image.isNull()) {
-        p.setPen(palette().text().color());
+        const bool dark = surround.lightness() < 128;
+        p.setPen(dark ? QColor(148, 163, 184) : QColor(100, 116, 139));
         p.drawText(rect(), Qt::AlignCenter,
-                   QStringLiteral("Düzenlemek için yukarıdan 'Fotoğraf Aç' butonuna tıklayın\n(PNG, JPG, WebP, BMP)"));
+                   QStringLiteral("Düzenlemek için yukarıdan 'Fotoğraf Aç' butonuna tıklayın\nPNG, JPG, WebP veya BMP"));
         return;
     }
 
     const QRectF target = fittedImageRect();
 
-    // Draw subtle checkerboard behind image so removed backgrounds are clearly visible
+    // Soft shadow behind photo
+    p.fillRect(target.translated(0.0, 6.0).adjusted(-2.0, 0.0, 2.0, 2.0), QColor(0, 0, 0, 32));
+
+    // Checkerboard behind transparent areas
     p.save();
     p.setClipRect(target);
     const int sq = 12;
     for (int y = static_cast<int>(target.top()); y < static_cast<int>(target.bottom()); y += sq) {
         for (int x = static_cast<int>(target.left()); x < static_cast<int>(target.right()); x += sq) {
             const bool dark = (((x / sq) + (y / sq)) % 2) == 0;
-            p.fillRect(x, y, sq, sq, dark ? QColor(220, 224, 230) : QColor(248, 250, 252));
+            p.fillRect(x, y, sq, sq, dark ? QColor(224, 228, 234) : QColor(248, 250, 252));
         }
     }
     p.drawImage(target, m_image);
     p.restore();
 
-    p.setPen(QPen(QColor(148, 163, 184), 1.0));
+    p.setPen(QPen(QColor(148, 163, 184, 140), 1.0));
     p.drawRect(target);
 
     if (m_cropMode && m_draggingCrop) {
@@ -145,127 +153,202 @@ void PhotoPreviewCanvas::mouseReleaseEvent(QMouseEvent* event) {
 PhotoEditorPanel::PhotoEditorPanel(QWidget* parent)
     : QWidget(parent) {
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 8, 8, 8);
+    root->setContentsMargins(10, 8, 10, 10);
     root->setSpacing(8);
 
-    // Top compact toolbar
-    auto* topBar = new QHBoxLayout();
-    auto* btnOpen = new QPushButton(QStringLiteral("Fotoğraf Aç..."), this);
-    btnOpen->setStyleSheet(QStringLiteral("background-color: #2563EB; color: white; font-weight: 600;"));
-    auto* btnSave = new QPushButton(QStringLiteral("Kaydet (PNG / JPG)..."), this);
-    auto* btnSendToDesign = new QPushButton(QStringLiteral("Aktif Tasarıma Ekle"), this);
-    btnSendToDesign->setStyleSheet(QStringLiteral("background-color: #16A34A; color: white; font-weight: 600;"));
+    // 1. Sade Tek Satır Üst Araç Çubuğu
+    auto* topBar = new QFrame(this);
+    topBar->setProperty("toolbar", true);
+    auto* topLayout = new QHBoxLayout(topBar);
+    topLayout->setContentsMargins(10, 7, 10, 7);
+    topLayout->setSpacing(6);
 
-    auto* btnUndo = new QPushButton(QStringLiteral("Geri Al"), this);
-    auto* btnRotL = new QPushButton(QStringLiteral("Sola 90°"), this);
-    auto* btnRotR = new QPushButton(QStringLiteral("Sağa 90°"), this);
-    auto* btnFlipH = new QPushButton(QStringLiteral("Yatay Çevir"), this);
-    auto* btnFlipV = new QPushButton(QStringLiteral("Dikey Çevir"), this);
-    m_btnCrop = new QPushButton(QStringLiteral("Kırp (Sürükle)"), this);
+    auto* btnOpen = new QPushButton(QStringLiteral("Fotoğraf Aç"), topBar);
+    btnOpen->setProperty("variant", QStringLiteral("primary"));
+    auto* btnSave = new QPushButton(QStringLiteral("Kaydet"), topBar);
+    auto* btnSendToDesign = new QPushButton(QStringLiteral("Aktif Tasarıma Ekle"), topBar);
+    btnSendToDesign->setProperty("variant", QStringLiteral("success"));
+
+    auto* btnUndo = new QPushButton(QStringLiteral("Geri Al"), topBar);
+    btnUndo->setProperty("variant", QStringLiteral("ghost"));
+
+    m_btnCrop = new QPushButton(QStringLiteral("Kırp"), topBar);
     m_btnCrop->setCheckable(true);
+    m_btnCrop->setToolTip(QStringLiteral("Kırpmak için fotoğraf üzerinde sürükleyin"));
 
-    m_infoLabel = new QLabel(QStringLiteral("Görsel yok"), this);
+    auto* btnTransform = new QToolButton(topBar);
+    btnTransform->setText(QStringLiteral("Döndür / Çevir ▾"));
+    btnTransform->setPopupMode(QToolButton::InstantPopup);
+    auto* transformMenu = new QMenu(btnTransform);
+    auto* actRotL = transformMenu->addAction(QStringLiteral("Sola 90° Döndür"));
+    auto* actRotR = transformMenu->addAction(QStringLiteral("Sağa 90° Döndür"));
+    transformMenu->addSeparator();
+    auto* actFlipH = transformMenu->addAction(QStringLiteral("Yatay Çevir"));
+    auto* actFlipV = transformMenu->addAction(QStringLiteral("Dikey Çevir"));
+    btnTransform->setMenu(transformMenu);
 
-    topBar->addWidget(btnOpen);
-    topBar->addWidget(btnSave);
-    topBar->addWidget(btnSendToDesign);
-    topBar->addSpacing(8);
-    topBar->addWidget(btnUndo);
-    topBar->addWidget(btnRotL);
-    topBar->addWidget(btnRotR);
-    topBar->addWidget(btnFlipH);
-    topBar->addWidget(btnFlipV);
-    topBar->addWidget(m_btnCrop);
-    topBar->addStretch(1);
-    topBar->addWidget(m_infoLabel);
-    root->addLayout(topBar);
+    m_infoLabel = new QLabel(QStringLiteral("Görsel yok"), topBar);
+    m_infoLabel->setProperty("muted", true);
 
+    topLayout->addWidget(btnOpen);
+    topLayout->addWidget(btnSave);
+    topLayout->addWidget(btnSendToDesign);
+    topLayout->addSpacing(8);
+    topLayout->addWidget(btnUndo);
+    topLayout->addWidget(m_btnCrop);
+    topLayout->addWidget(btnTransform);
+    topLayout->addStretch(1);
+    topLayout->addWidget(m_infoLabel);
+    root->addWidget(topBar);
+
+    // 2. Çalışma Alanı: Önizleme | 2 Sekmeli Kart
     auto* split = new QSplitter(Qt::Horizontal, this);
     root->addWidget(split, 1);
 
-    m_canvas = new PhotoPreviewCanvas(split);
+    auto* canvasCard = new QFrame(split);
+    canvasCard->setProperty("card", true);
+    auto* canvasLay = new QVBoxLayout(canvasCard);
+    canvasLay->setContentsMargins(6, 6, 6, 6);
+    m_canvas = new PhotoPreviewCanvas(canvasCard);
+    canvasLay->addWidget(m_canvas);
 
-    auto* scroll = new QScrollArea(split);
-    scroll->setWidgetResizable(true);
-    scroll->setMinimumWidth(300);
-    scroll->setMaximumWidth(350);
+    auto* sideCard = new QFrame(split);
+    sideCard->setProperty("card", true);
+    sideCard->setMinimumWidth(295);
+    sideCard->setMaximumWidth(350);
+    auto* sideCardLay = new QVBoxLayout(sideCard);
+    sideCardLay->setContentsMargins(8, 8, 8, 8);
 
-    auto* side = new QWidget(scroll);
-    auto* sideV = new QVBoxLayout(side);
-    sideV->setSpacing(10);
+    auto* tabs = new QTabWidget(sideCard);
+    tabs->setDocumentMode(true);
+    sideCardLay->addWidget(tabs, 1);
 
-    // 1. Filters & Adjustments
-    auto* adjGroup = new QGroupBox(QStringLiteral("Renk, Işık ve Filtreler"), side);
-    auto* adjForm = new QFormLayout(adjGroup);
+    // Sekme 1: Renk ve Filtre
+    auto* adjScroll = new QScrollArea(tabs);
+    adjScroll->setWidgetResizable(true);
+    adjScroll->setFrameShape(QFrame::NoFrame);
+    auto* adjPage = new QWidget(adjScroll);
+    auto* adjV = new QVBoxLayout(adjPage);
+    adjV->setContentsMargins(6, 10, 6, 10);
+    adjV->setSpacing(10);
 
-    m_filterCombo = new QComboBox(adjGroup);
+    auto* lblFilter = new QLabel(QStringLiteral("FİLTRE"), adjPage);
+    lblFilter->setProperty("sectionTitle", true);
+    adjV->addWidget(lblFilter);
+
+    m_filterCombo = new QComboBox(adjPage);
     m_filterCombo->addItems({
         QStringLiteral("Doğal (Filtre Yok)"),
         QStringLiteral("Siyah - Beyaz"),
-        QStringLiteral("Sepya (Nostaljik)"),
+        QStringLiteral("Sepya"),
         QStringLiteral("Canlı Renkler"),
         QStringLiteral("Soğuk Ton"),
         QStringLiteral("Sıcak Ton"),
         QStringLiteral("Yüksek Kontrast")
     });
-    adjForm->addRow(QStringLiteral("Filtre:"), m_filterCombo);
+    adjV->addWidget(m_filterCombo);
 
-    auto makeSlider = [&](int minV, int maxV, int initV) {
-        auto* sl = new QSlider(Qt::Horizontal, adjGroup);
+    auto* lblLight = new QLabel(QStringLiteral("IŞIK VE RENK AYARLARI"), adjPage);
+    lblLight->setProperty("sectionTitle", true);
+    adjV->addWidget(lblLight);
+
+    auto addSliderRow = [&](const QString& title, int minV, int maxV, int initV) {
+        auto* rowHdr = new QHBoxLayout();
+        auto* lbl = new QLabel(title, adjPage);
+        auto* valLbl = new QLabel(QString::number(initV), adjPage);
+        valLbl->setProperty("muted", true);
+        rowHdr->addWidget(lbl);
+        rowHdr->addStretch(1);
+        rowHdr->addWidget(valLbl);
+        adjV->addLayout(rowHdr);
+
+        auto* sl = new QSlider(Qt::Horizontal, adjPage);
         sl->setRange(minV, maxV);
         sl->setValue(initV);
-        connect(sl, &QSlider::valueChanged, this, &PhotoEditorPanel::recomputePreview);
+        connect(sl, &QSlider::valueChanged, this, [this, valLbl](int v) {
+            valLbl->setText(QString::number(v));
+            recomputePreview();
+        });
+        adjV->addWidget(sl);
         return sl;
     };
 
-    m_slBrightness = makeSlider(-80, 80, 0);
-    m_slContrast   = makeSlider(-70, 70, 0);
-    m_slSaturation = makeSlider(-100, 100, 0);
-    m_slWarmth     = makeSlider(-80, 80, 0);
-    m_slSharpness  = makeSlider(0, 100, 0);
-    m_slBlur       = makeSlider(0, 12, 0);
-    m_slVignette   = makeSlider(0, 100, 0);
+    m_slBrightness = addSliderRow(QStringLiteral("Parlaklık"), -80, 80, 0);
+    m_slContrast   = addSliderRow(QStringLiteral("Kontrast"), -70, 70, 0);
+    m_slSaturation = addSliderRow(QStringLiteral("Doygunluk"), -100, 100, 0);
+    m_slWarmth     = addSliderRow(QStringLiteral("Sıcaklık"), -80, 80, 0);
+    m_slSharpness  = addSliderRow(QStringLiteral("Keskinlik"), 0, 100, 0);
+    m_slBlur       = addSliderRow(QStringLiteral("Bulanıklık"), 0, 12, 0);
+    m_slVignette   = addSliderRow(QStringLiteral("Vinyet"), 0, 100, 0);
 
-    adjForm->addRow(QStringLiteral("Parlaklık:"), m_slBrightness);
-    adjForm->addRow(QStringLiteral("Kontrast:"), m_slContrast);
-    adjForm->addRow(QStringLiteral("Doygunluk:"), m_slSaturation);
-    adjForm->addRow(QStringLiteral("Sıcaklık:"), m_slWarmth);
-    adjForm->addRow(QStringLiteral("Keskinlik:"), m_slSharpness);
-    adjForm->addRow(QStringLiteral("Bulanıklık:"), m_slBlur);
-    adjForm->addRow(QStringLiteral("Vinyet:"), m_slVignette);
-
-    auto* btnResetAdj = new QPushButton(QStringLiteral("Ayarları Sıfırla"), adjGroup);
-    auto* btnBakeAdj = new QPushButton(QStringLiteral("Değişiklikleri Uygula"), adjGroup);
     auto* adjBtns = new QHBoxLayout();
-    adjBtns->addWidget(btnResetAdj);
-    adjBtns->addWidget(btnBakeAdj);
-    adjForm->addRow(adjBtns);
-    sideV->addWidget(adjGroup);
+    adjBtns->setSpacing(6);
+    auto* btnResetAdj = new QPushButton(QStringLiteral("Sıfırla"), adjPage);
+    btnResetAdj->setProperty("variant", QStringLiteral("ghost"));
+    auto* btnBakeAdj = new QPushButton(QStringLiteral("Uygula"), adjPage);
+    btnBakeAdj->setProperty("variant", QStringLiteral("primary"));
+    adjBtns->addWidget(btnResetAdj, 1);
+    adjBtns->addWidget(btnBakeAdj, 1);
+    adjV->addSpacing(6);
+    adjV->addLayout(adjBtns);
+    adjV->addStretch(1);
 
-    // 2. Magic Background Remover
-    auto* bgGroup = new QGroupBox(QStringLiteral("Tek Tıkla Arka Plan Silme (Şeffaf PNG)"), side);
-    auto* bgForm = new QFormLayout(bgGroup);
-    m_btnKeyColor = new QPushButton(QStringLiteral("Hedef Renk Seç (Alt+Tık)"), bgGroup);
-    m_slBgTolerance = new QSlider(Qt::Horizontal, bgGroup);
+    adjScroll->setWidget(adjPage);
+    tabs->addTab(adjScroll, QStringLiteral("Renk ve Filtre"));
+
+    // Sekme 2: Arka Plan Sil
+    auto* bgPage = new QWidget(tabs);
+    auto* bgV = new QVBoxLayout(bgPage);
+    bgV->setContentsMargins(6, 10, 6, 10);
+    bgV->setSpacing(10);
+
+    auto* lblBg = new QLabel(QStringLiteral("ŞEFFAF PNG ARKA PLAN SİLME"), bgPage);
+    lblBg->setProperty("sectionTitle", true);
+    bgV->addWidget(lblBg);
+
+    auto* lblBgHint = new QLabel(
+        QStringLiteral("Silinecek rengi aşağıdan seçin veya fotoğraf üzerinde Alt+Tık ile örnekleyin."), bgPage);
+    lblBgHint->setProperty("muted", true);
+    lblBgHint->setWordWrap(true);
+    bgV->addWidget(lblBgHint);
+
+    m_btnKeyColor = new QPushButton(QStringLiteral("Hedef Renk Seç"), bgPage);
+    bgV->addWidget(m_btnKeyColor);
+
+    auto* tolHdr = new QHBoxLayout();
+    auto* tolTitle = new QLabel(QStringLiteral("Hassasiyet"), bgPage);
+    auto* tolVal = new QLabel(QStringLiteral("38"), bgPage);
+    tolVal->setProperty("muted", true);
+    tolHdr->addWidget(tolTitle);
+    tolHdr->addStretch(1);
+    tolHdr->addWidget(tolVal);
+    bgV->addLayout(tolHdr);
+
+    m_slBgTolerance = new QSlider(Qt::Horizontal, bgPage);
     m_slBgTolerance->setRange(8, 120);
     m_slBgTolerance->setValue(38);
-    m_chkContiguousBg = new QCheckBox(QStringLiteral("Sadece dış kenarlardan sil (İçeriyi koru)"), bgGroup);
+    connect(m_slBgTolerance, &QSlider::valueChanged, this, [tolVal](int v) {
+        tolVal->setText(QString::number(v));
+    });
+    bgV->addWidget(m_slBgTolerance);
+
+    m_chkContiguousBg = new QCheckBox(QStringLiteral("Sadece dış kenarlardan sil"), bgPage);
     m_chkContiguousBg->setChecked(true);
-    auto* btnRemoveBg = new QPushButton(QStringLiteral("Arka Planı Sil"), bgGroup);
-    btnRemoveBg->setStyleSheet(QStringLiteral("background-color: #0284C7; color: white; font-weight: 600;"));
+    bgV->addWidget(m_chkContiguousBg);
 
-    bgForm->addRow(QStringLiteral("Silinecek Renk:"), m_btnKeyColor);
-    bgForm->addRow(QStringLiteral("Hassasiyet:"), m_slBgTolerance);
-    bgForm->addRow(m_chkContiguousBg);
-    bgForm->addRow(btnRemoveBg);
-    sideV->addWidget(bgGroup);
-    sideV->addStretch(1);
+    auto* btnRemoveBg = new QPushButton(QStringLiteral("Arka Planı Sil"), bgPage);
+    btnRemoveBg->setProperty("variant", QStringLiteral("primary"));
+    bgV->addWidget(btnRemoveBg);
+    bgV->addStretch(1);
 
-    scroll->setWidget(side);
+    tabs->addTab(bgPage, QStringLiteral("Arka Plan Sil"));
+
     split->setStretchFactor(0, 1);
     split->setStretchFactor(1, 0);
 
-    // Wire signals
+    // =========================================================================
+    // BAĞLANTILAR
+    // =========================================================================
     connect(btnOpen, &QPushButton::clicked, this, &PhotoEditorPanel::openImageDialog);
     connect(btnSave, &QPushButton::clicked, this, &PhotoEditorPanel::saveImageDialog);
     connect(btnSendToDesign, &QPushButton::clicked, this, [this]() {
@@ -286,25 +369,25 @@ PhotoEditorPanel::PhotoEditorPanel(QWidget* parent)
         resetAdjustments();
     });
 
-    connect(btnRotL, &QPushButton::clicked, this, [this]() {
+    connect(actRotL, &QAction::triggered, this, [this]() {
         if (m_baseImage.isNull()) return;
         pushUndoSnapshot();
         m_baseImage = ImageProcessor::rotate90(m_baseImage, false);
         recomputePreview();
     });
-    connect(btnRotR, &QPushButton::clicked, this, [this]() {
+    connect(actRotR, &QAction::triggered, this, [this]() {
         if (m_baseImage.isNull()) return;
         pushUndoSnapshot();
         m_baseImage = ImageProcessor::rotate90(m_baseImage, true);
         recomputePreview();
     });
-    connect(btnFlipH, &QPushButton::clicked, this, [this]() {
+    connect(actFlipH, &QAction::triggered, this, [this]() {
         if (m_baseImage.isNull()) return;
         pushUndoSnapshot();
         m_baseImage = ImageProcessor::flip(m_baseImage, true, false);
         recomputePreview();
     });
-    connect(btnFlipV, &QPushButton::clicked, this, [this]() {
+    connect(actFlipV, &QAction::triggered, this, [this]() {
         if (m_baseImage.isNull()) return;
         pushUndoSnapshot();
         m_baseImage = ImageProcessor::flip(m_baseImage, false, true);
@@ -320,15 +403,24 @@ PhotoEditorPanel::PhotoEditorPanel(QWidget* parent)
         recomputePreview();
     });
 
-    connect(m_canvas, &PhotoPreviewCanvas::colorPicked, this, [this](const QColor& c) {
+    auto applySwatch = [this](const QColor& c) {
+        const int luma = (c.red() * 299 + c.green() * 587 + c.blue() * 114) / 1000;
+        const QString fg = (luma > 145) ? QStringLiteral("#0F172A") : QStringLiteral("#FFFFFF");
+        m_btnKeyColor->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: %1; color: %2; font-weight: 600; "
+            "border: 1px solid rgba(0,0,0,0.18); border-radius: 7px; padding: 6px 10px; }")
+                                         .arg(c.name(), fg));
+    };
+
+    connect(m_canvas, &PhotoPreviewCanvas::colorPicked, this, [this, applySwatch](const QColor& c) {
         m_keyColor = c;
-        m_btnKeyColor->setStyleSheet(QStringLiteral("background-color: %1;").arg(c.name()));
+        applySwatch(c);
     });
-    connect(m_btnKeyColor, &QPushButton::clicked, this, [this]() {
+    connect(m_btnKeyColor, &QPushButton::clicked, this, [this, applySwatch]() {
         const QColor c = QColorDialog::getColor(m_keyColor, this, QStringLiteral("Silinecek Arka Plan Rengi"));
         if (c.isValid()) {
             m_keyColor = c;
-            m_btnKeyColor->setStyleSheet(QStringLiteral("background-color: %1;").arg(c.name()));
+            applySwatch(c);
         }
     });
     connect(btnRemoveBg, &QPushButton::clicked, this, [this]() {
@@ -347,7 +439,12 @@ bool PhotoEditorPanel::loadImageFromFile(const QString& filePath) {
     m_currentFileName = QFileInfo(filePath).baseName();
     m_baseImage = loaded.convertToFormat(QImage::Format_ARGB32);
     m_keyColor = ImageProcessor::detectCornerKeyColor(m_baseImage);
-    m_btnKeyColor->setStyleSheet(QStringLiteral("background-color: %1;").arg(m_keyColor.name()));
+    const int luma = (m_keyColor.red() * 299 + m_keyColor.green() * 587 + m_keyColor.blue() * 114) / 1000;
+    const QString fg = (luma > 145) ? QStringLiteral("#0F172A") : QStringLiteral("#FFFFFF");
+    m_btnKeyColor->setStyleSheet(QStringLiteral(
+        "QPushButton { background-color: %1; color: %2; font-weight: 600; "
+        "border: 1px solid rgba(0,0,0,0.18); border-radius: 7px; padding: 6px 10px; }")
+                                     .arg(m_keyColor.name(), fg));
     resetAdjustments();
     return true;
 }

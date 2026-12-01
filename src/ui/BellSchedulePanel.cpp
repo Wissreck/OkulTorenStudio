@@ -4,7 +4,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QGroupBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
@@ -21,45 +21,67 @@ BellSchedulePanel::BellSchedulePanel(
     BellScheduleEngine* bellEngine,
     QWidget* parent)
     : QWidget(parent), m_audio(audioEngine), m_bellEngine(bellEngine) {
-    auto* root = new QHBoxLayout(this);
-    root->setContentsMargins(10, 10, 10, 10);
-    root->setSpacing(10);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(10, 8, 10, 10);
+    root->setSpacing(8);
 
+    // =========================================================================
+    // 1. SADE TEK SATIR ÜST BAR
+    // =========================================================================
+    auto* topBar = new QFrame(this);
+    topBar->setProperty("toolbar", true);
+    auto* topLay = new QHBoxLayout(topBar);
+    topLay->setContentsMargins(10, 7, 10, 7);
+    topLay->setSpacing(8);
+
+    auto* lblPlan = new QLabel(QStringLiteral("Plan:"), topBar);
+    lblPlan->setProperty("muted", true);
+    m_planNameEdit = new QLineEdit(QStringLiteral("Okul Zil Programı"), topBar);
+    m_planNameEdit->setMinimumWidth(200);
+    m_planNameEdit->setMaximumWidth(300);
+
+    m_chkPlanActive = new QCheckBox(QStringLiteral("Zil Planı Aktif"), topBar);
+    m_chkPlanActive->setStyleSheet(QStringLiteral("font-weight: 700; color: #16A34A;"));
+
+    auto* btnLoadPlan = new QPushButton(QStringLiteral("Plan Aç"), topBar);
+    auto* btnSavePlan = new QPushButton(QStringLiteral("Planı Kaydet"), topBar);
+    btnSavePlan->setProperty("variant", QStringLiteral("primary"));
+
+    topLay->addWidget(lblPlan);
+    topLay->addWidget(m_planNameEdit);
+    topLay->addSpacing(6);
+    topLay->addWidget(m_chkPlanActive);
+    topLay->addStretch(1);
+    topLay->addWidget(btnLoadPlan);
+    topLay->addWidget(btnSavePlan);
+    root->addWidget(topBar);
+
+    // =========================================================================
+    // 2. ANA İÇERİK: SOL ZİL PLANI | SAĞ SAAT VE SES OYNATICI
+    // =========================================================================
     auto* split = new QSplitter(Qt::Horizontal, this);
-    root->addWidget(split);
+    root->addWidget(split, 1);
 
-    // =========================================================================
-    // LEFT: Manual Lesson & Bell Schedule Table (7 / 8 / 10+ Periods)
-    // =========================================================================
     auto* leftPane = new QWidget(split);
     auto* leftV = new QVBoxLayout(leftPane);
     leftV->setContentsMargins(0, 0, 0, 0);
     leftV->setSpacing(8);
 
-    // Plan header + quick period count buttons
-    auto* topCard = new QGroupBox(QStringLiteral("Ders Programı ve Zil Ayarları"), leftPane);
-    auto* topV = new QVBoxLayout(topCard);
+    // Kart 1: Günler & Genel Zil Sesleri
+    auto* settingsCard = new QFrame(leftPane);
+    settingsCard->setProperty("card", true);
+    auto* setV = new QVBoxLayout(settingsCard);
+    setV->setContentsMargins(12, 10, 12, 10);
+    setV->setSpacing(8);
 
-    auto* row1 = new QHBoxLayout();
-    m_planNameEdit = new QLineEdit(QStringLiteral("Okul Zil Programı"), topCard);
-    m_chkPlanActive = new QCheckBox(QStringLiteral("Zil Planı Aktif"), topCard);
-    m_chkPlanActive->setStyleSheet(QStringLiteral("font-weight: 700; color: #16A34A;"));
+    auto* lblDays = new QLabel(QStringLiteral("GÜNLER VE GENEL ZİL SESLERİ"), settingsCard);
+    lblDays->setProperty("sectionTitle", true);
+    setV->addWidget(lblDays);
 
-    auto* btnSavePlan = new QPushButton(QStringLiteral("Planı Kaydet (.zil)"), topCard);
-    auto* btnLoadPlan = new QPushButton(QStringLiteral("Plan Aç..."), topCard);
-
-    row1->addWidget(new QLabel(QStringLiteral("Plan Adı:"), topCard));
-    row1->addWidget(m_planNameEdit, 1);
-    row1->addWidget(m_chkPlanActive);
-    row1->addWidget(btnSavePlan);
-    row1->addWidget(btnLoadPlan);
-    topV->addLayout(row1);
-
-    // Day selection row
     auto* daysRow = new QHBoxLayout();
-    m_chkEveryDay = new QCheckBox(QStringLiteral("Her Gün"), topCard);
+    daysRow->setSpacing(10);
+    m_chkEveryDay = new QCheckBox(QStringLiteral("Her Gün"), settingsCard);
     m_chkEveryDay->setStyleSheet(QStringLiteral("font-weight: 600;"));
-    daysRow->addWidget(new QLabel(QStringLiteral("Çalacağı Günler:"), topCard));
     daysRow->addWidget(m_chkEveryDay);
 
     const QStringList dayLabels = {
@@ -67,50 +89,65 @@ BellSchedulePanel::BellSchedulePanel(
         QStringLiteral("Per"), QStringLiteral("Cum"), QStringLiteral("Cmt"), QStringLiteral("Paz")
     };
     for (int i = 0; i < 7; ++i) {
-        m_dayChecks[static_cast<size_t>(i)] = new QCheckBox(dayLabels[i], topCard);
+        m_dayChecks[static_cast<size_t>(i)] = new QCheckBox(dayLabels[i], settingsCard);
         daysRow->addWidget(m_dayChecks[static_cast<size_t>(i)]);
         connect(m_dayChecks[static_cast<size_t>(i)], &QCheckBox::toggled, this, &BellSchedulePanel::syncPlanFromUi);
     }
     daysRow->addStretch(1);
-    topV->addLayout(daysRow);
+    setV->addLayout(daysRow);
 
-    // Global Entry & Exit Bell Sounds
-    auto* bellSoundForm = new QFormLayout();
+    auto* soundForm = new QFormLayout();
+    soundForm->setSpacing(6);
+
     auto* entryRow = new QHBoxLayout();
-    m_entryBellEdit = new QLineEdit(topCard);
-    m_entryBellEdit->setPlaceholderText(QStringLiteral("Ders giriş zili ses dosyası seçin (MP3 / WAV / OGG)..."));
-    auto* btnPickEntry = new QPushButton(QStringLiteral("Seç..."), topCard);
-    auto* btnTestEntry = new QPushButton(QStringLiteral("Dene"), topCard);
+    entryRow->setSpacing(6);
+    m_entryBellEdit = new QLineEdit(settingsCard);
+    m_entryBellEdit->setPlaceholderText(QStringLiteral("Giriş zili ses dosyası (MP3 / WAV / OGG)..."));
+    auto* btnPickEntry = new QPushButton(QStringLiteral("Seç"), settingsCard);
+    auto* btnTestEntry = new QPushButton(QStringLiteral("Dene"), settingsCard);
+    btnTestEntry->setProperty("variant", QStringLiteral("ghost"));
     entryRow->addWidget(m_entryBellEdit, 1);
     entryRow->addWidget(btnPickEntry);
     entryRow->addWidget(btnTestEntry);
 
     auto* exitRow = new QHBoxLayout();
-    m_exitBellEdit = new QLineEdit(topCard);
-    m_exitBellEdit->setPlaceholderText(QStringLiteral("Teneffüs / çıkış zili ses dosyası seçin (MP3 / WAV / OGG)..."));
-    auto* btnPickExit = new QPushButton(QStringLiteral("Seç..."), topCard);
-    auto* btnTestExit = new QPushButton(QStringLiteral("Dene"), topCard);
+    exitRow->setSpacing(6);
+    m_exitBellEdit = new QLineEdit(settingsCard);
+    m_exitBellEdit->setPlaceholderText(QStringLiteral("Çıkış / teneffüs zili ses dosyası (MP3 / WAV / OGG)..."));
+    auto* btnPickExit = new QPushButton(QStringLiteral("Seç"), settingsCard);
+    auto* btnTestExit = new QPushButton(QStringLiteral("Dene"), settingsCard);
+    btnTestExit->setProperty("variant", QStringLiteral("ghost"));
     exitRow->addWidget(m_exitBellEdit, 1);
     exitRow->addWidget(btnPickExit);
     exitRow->addWidget(btnTestExit);
 
-    bellSoundForm->addRow(QStringLiteral("Genel Giriş Zili:"), entryRow);
-    bellSoundForm->addRow(QStringLiteral("Genel Çıkış Zili:"), exitRow);
-    topV->addLayout(bellSoundForm);
-    leftV->addWidget(topCard);
+    soundForm->addRow(QStringLiteral("Giriş Zili:"), entryRow);
+    soundForm->addRow(QStringLiteral("Çıkış Zili:"), exitRow);
+    setV->addLayout(soundForm);
+    leftV->addWidget(settingsCard);
 
-    // Period count presets + table
-    auto* tableCard = new QGroupBox(QStringLiteral("Ders Saatleri (Giriş ve Çıkış Saatlerini Elle Düzenleyin)"), leftPane);
+    // Kart 2: Ders Saatleri Tablosu
+    auto* tableCard = new QFrame(leftPane);
+    tableCard->setProperty("card", true);
     auto* tblV = new QVBoxLayout(tableCard);
+    tblV->setContentsMargins(12, 10, 12, 10);
+    tblV->setSpacing(8);
 
     auto* countRow = new QHBoxLayout();
+    countRow->setSpacing(6);
+    auto* lblPeriods = new QLabel(QStringLiteral("DERS SAATLERİ"), tableCard);
+    lblPeriods->setProperty("sectionTitle", true);
     auto* btn7 = new QPushButton(QStringLiteral("7 Ders"), tableCard);
     auto* btn8 = new QPushButton(QStringLiteral("8 Ders"), tableCard);
     auto* btn10 = new QPushButton(QStringLiteral("10 Ders"), tableCard);
     auto* btn12 = new QPushButton(QStringLiteral("12 Ders"), tableCard);
-    auto* btnAddRow = new QPushButton(QStringLiteral("+ Ders Ekle"), tableCard);
-    auto* btnDelRow = new QPushButton(QStringLiteral("Seçili Dersi Sil"), tableCard);
-    countRow->addWidget(new QLabel(QStringLiteral("Hızlı Ders Sayısı:"), tableCard));
+    auto* btnAddRow = new QPushButton(QStringLiteral("+ Ders"), tableCard);
+    btnAddRow->setProperty("variant", QStringLiteral("primary"));
+    auto* btnDelRow = new QPushButton(QStringLiteral("Sil"), tableCard);
+    btnDelRow->setProperty("variant", QStringLiteral("danger"));
+
+    countRow->addWidget(lblPeriods);
+    countRow->addSpacing(8);
     countRow->addWidget(btn7);
     countRow->addWidget(btn8);
     countRow->addWidget(btn10);
@@ -124,107 +161,134 @@ BellSchedulePanel::BellSchedulePanel(
     m_table->setHorizontalHeaderLabels({
         QStringLiteral("Aktif"),
         QStringLiteral("Ders Adı"),
-        QStringLiteral("Giriş Saati"),
-        QStringLiteral("Çıkış Saati"),
+        QStringLiteral("Giriş"),
+        QStringLiteral("Çıkış"),
         QStringLiteral("Özel Giriş Zili"),
         QStringLiteral("Özel Çıkış Zili")
     });
+    m_table->verticalHeader()->setVisible(false);
+    m_table->verticalHeader()->setDefaultSectionSize(36);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_table->setColumnWidth(0, 56);
-    m_table->setColumnWidth(2, 110);
-    m_table->setColumnWidth(3, 110);
-    m_table->setColumnWidth(4, 150);
-    m_table->setColumnWidth(5, 150);
+    m_table->setColumnWidth(0, 52);
+    m_table->setColumnWidth(2, 95);
+    m_table->setColumnWidth(3, 95);
+    m_table->setColumnWidth(4, 138);
+    m_table->setColumnWidth(5, 138);
     tblV->addWidget(m_table, 1);
     leftV->addWidget(tableCard, 1);
 
     // =========================================================================
-    // RIGHT: Live Clock Status + Imported Audio & Saygı Duruşu Player
+    // SAĞ: CANLI SAAT + İÇE AKTARILAN SAYGI DURUŞU & SES OYNATICI
     // =========================================================================
     auto* rightPane = new QWidget(split);
-    rightPane->setMinimumWidth(340);
-    rightPane->setMaximumWidth(420);
+    rightPane->setMinimumWidth(325);
+    rightPane->setMaximumWidth(390);
     auto* rightV = new QVBoxLayout(rightPane);
     rightV->setContentsMargins(0, 0, 0, 0);
-    rightV->setSpacing(10);
+    rightV->setSpacing(8);
 
-    auto* clockGroup = new QGroupBox(QStringLiteral("Canlı Saat ve Sıradaki Zil"), rightPane);
-    auto* clockV = new QVBoxLayout(clockGroup);
-    m_clockLabel = new QLabel(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), clockGroup);
+    // Saat Kartı
+    auto* clockCard = new QFrame(rightPane);
+    clockCard->setProperty("card", true);
+    auto* clockV = new QVBoxLayout(clockCard);
+    clockV->setContentsMargins(14, 12, 14, 12);
+    clockV->setSpacing(4);
+
+    auto* lblClockHdr = new QLabel(QStringLiteral("CANLI SAAT"), clockCard);
+    lblClockHdr->setProperty("sectionTitle", true);
+    lblClockHdr->setAlignment(Qt::AlignCenter);
+    m_clockLabel = new QLabel(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), clockCard);
     m_clockLabel->setAlignment(Qt::AlignCenter);
-    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 34px; font-weight: 700; padding: 8px; border-radius: 6px;"));
-    m_nextBellLabel = new QLabel(QStringLiteral("Zil planı pasif"), clockGroup);
+    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 36px; font-weight: 700; letter-spacing: 2px; padding: 4px;"));
+    m_nextBellLabel = new QLabel(QStringLiteral("Zil planı pasif"), clockCard);
+    m_nextBellLabel->setProperty("muted", true);
     m_nextBellLabel->setWordWrap(true);
+    m_nextBellLabel->setMinimumHeight(36);
     m_nextBellLabel->setAlignment(Qt::AlignCenter);
+
+    clockV->addWidget(lblClockHdr);
     clockV->addWidget(m_clockLabel);
     clockV->addWidget(m_nextBellLabel);
-    rightV->addWidget(clockGroup);
+    rightV->addWidget(clockCard);
 
-    // Imported-Audio Saygı Duruşu & İstiklal Marşı Player (no hardcoded tones!)
-    auto* audioGroup = new QGroupBox(QStringLiteral("İçe Aktarılan Saygı Duruşu ve Ses Oynatıcı"), rightPane);
-    auto* audioV = new QVBoxLayout(audioGroup);
+    // Saygı Duruşu & Ses Oynatıcı Kartı
+    auto* audioCard = new QFrame(rightPane);
+    audioCard->setProperty("card", true);
+    auto* audioV = new QVBoxLayout(audioCard);
+    audioV->setContentsMargins(14, 12, 14, 12);
+    audioV->setSpacing(8);
+
+    auto* lblAudioHdr = new QLabel(QStringLiteral("SAYGI DURUŞU VE SES OYNATICI"), audioCard);
+    lblAudioHdr->setProperty("sectionTitle", true);
+    audioV->addWidget(lblAudioHdr);
 
     auto* silAudioRow = new QHBoxLayout();
-    m_silenceAudioEdit = new QLineEdit(audioGroup);
-    m_silenceAudioEdit->setPlaceholderText(QStringLiteral("Saygı duruşu / siren ses dosyası (isteğe bağlı)..."));
-    auto* btnPickSil = new QPushButton(QStringLiteral("Seç..."), audioGroup);
+    silAudioRow->setSpacing(6);
+    m_silenceAudioEdit = new QLineEdit(audioCard);
+    m_silenceAudioEdit->setPlaceholderText(QStringLiteral("Saygı duruşu / siren dosyası (isteğe bağlı)"));
+    auto* btnPickSil = new QPushButton(QStringLiteral("Seç"), audioCard);
     silAudioRow->addWidget(m_silenceAudioEdit, 1);
     silAudioRow->addWidget(btnPickSil);
 
     auto* antAudioRow = new QHBoxLayout();
-    m_anthemAudioEdit = new QLineEdit(audioGroup);
-    m_anthemAudioEdit->setPlaceholderText(QStringLiteral("İstiklal Marşı / ses dosyası seçin..."));
-    auto* btnPickAnt = new QPushButton(QStringLiteral("Seç..."), audioGroup);
+    antAudioRow->setSpacing(6);
+    m_anthemAudioEdit = new QLineEdit(audioCard);
+    m_anthemAudioEdit->setPlaceholderText(QStringLiteral("İstiklal Marşı / ses dosyası seçin"));
+    auto* btnPickAnt = new QPushButton(QStringLiteral("Seç"), audioCard);
     antAudioRow->addWidget(m_anthemAudioEdit, 1);
     antAudioRow->addWidget(btnPickAnt);
 
     auto* durRow = new QHBoxLayout();
-    m_silenceSecSpin = new QSpinBox(audioGroup);
+    durRow->setSpacing(8);
+    m_silenceSecSpin = new QSpinBox(audioCard);
     m_silenceSecSpin->setRange(5, 600);
     m_silenceSecSpin->setValue(60);
     m_silenceSecSpin->setSuffix(QStringLiteral(" sn"));
-    m_chkAnthemAfterSilence = new QCheckBox(QStringLiteral("Bitince İstiklal Marşı'nı çal"), audioGroup);
+    m_chkAnthemAfterSilence = new QCheckBox(QStringLiteral("Bitince Marşı Çal"), audioCard);
     m_chkAnthemAfterSilence->setChecked(true);
-    durRow->addWidget(new QLabel(QStringLiteral("Süre:"), audioGroup));
+    durRow->addWidget(new QLabel(QStringLiteral("Süre:"), audioCard));
     durRow->addWidget(m_silenceSecSpin);
     durRow->addWidget(m_chkAnthemAfterSilence, 1);
 
-    m_silenceStatusLabel = new QLabel(QStringLiteral("HAZIR"), audioGroup);
+    m_silenceStatusLabel = new QLabel(QStringLiteral("HAZIR"), audioCard);
     m_silenceStatusLabel->setAlignment(Qt::AlignCenter);
-    m_silenceStatusLabel->setStyleSheet(QStringLiteral("font-size: 20px; font-weight: 700; padding: 6px;"));
-    m_silenceProgress = new QProgressBar(audioGroup);
+    m_silenceStatusLabel->setStyleSheet(QStringLiteral("font-size: 18px; font-weight: 700; padding: 4px;"));
+    m_silenceProgress = new QProgressBar(audioCard);
     m_silenceProgress->setValue(0);
+    m_silenceProgress->setTextVisible(false);
 
-    auto* actionRow1 = new QHBoxLayout();
-    auto* btnStartSil = new QPushButton(QStringLiteral("Saygı Duruşu Başlat"), audioGroup);
-    btnStartSil->setStyleSheet(QStringLiteral("background-color: #DC2626; color: white; font-weight: 600;"));
-    auto* btnPlayAnt = new QPushButton(QStringLiteral("Marşı / Sesi Çal"), audioGroup);
-    btnPlayAnt->setStyleSheet(QStringLiteral("background-color: #2563EB; color: white; font-weight: 600;"));
-    auto* btnStopAudio = new QPushButton(QStringLiteral("Sesi Durdur"), audioGroup);
-    actionRow1->addWidget(btnStartSil, 1);
-    actionRow1->addWidget(btnPlayAnt, 1);
+    auto* actionRow = new QHBoxLayout();
+    actionRow->setSpacing(6);
+    auto* btnStartSil = new QPushButton(QStringLiteral("Saygı Duruşu"), audioCard);
+    btnStartSil->setProperty("variant", QStringLiteral("danger"));
+    auto* btnPlayAnt = new QPushButton(QStringLiteral("Marşı Çal"), audioCard);
+    btnPlayAnt->setProperty("variant", QStringLiteral("primary"));
+    actionRow->addWidget(btnStartSil, 1);
+    actionRow->addWidget(btnPlayAnt, 1);
 
-    m_audioStatusLabel = new QLabel(QStringLiteral("Ses durumu: Hazır"), audioGroup);
+    auto* btnStopAudio = new QPushButton(QStringLiteral("Sesi Durdur"), audioCard);
+    btnStopAudio->setProperty("variant", QStringLiteral("ghost"));
+
+    m_audioStatusLabel = new QLabel(QStringLiteral("Durum: Hazır"), audioCard);
+    m_audioStatusLabel->setProperty("muted", true);
     m_audioStatusLabel->setWordWrap(true);
 
-    audioV->addWidget(new QLabel(QStringLiteral("Saygı Duruşu / Siren Dosyası:"), audioGroup));
     audioV->addLayout(silAudioRow);
-    audioV->addWidget(new QLabel(QStringLiteral("İstiklal Marşı / Ana Ses Dosyası:"), audioGroup));
     audioV->addLayout(antAudioRow);
     audioV->addLayout(durRow);
     audioV->addWidget(m_silenceStatusLabel);
     audioV->addWidget(m_silenceProgress);
-    audioV->addLayout(actionRow1);
+    audioV->addLayout(actionRow);
     audioV->addWidget(btnStopAudio);
     audioV->addWidget(m_audioStatusLabel);
-    rightV->addWidget(audioGroup);
+    rightV->addWidget(audioCard);
     rightV->addStretch(1);
 
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 1);
 
     // =========================================================================
-    // Connections
+    // BAĞLANTILAR
     // =========================================================================
     connect(m_planNameEdit, &QLineEdit::editingFinished, this, &BellSchedulePanel::syncPlanFromUi);
     connect(m_chkPlanActive, &QCheckBox::toggled, this, &BellSchedulePanel::syncPlanFromUi);
@@ -267,8 +331,8 @@ BellSchedulePanel::BellSchedulePanel(
     connect(btnSavePlan, &QPushButton::clicked, this, [this]() {
         syncPlanFromUi();
         QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Zil Planını Kaydet"),
-                                                  QStringLiteral("OkulZilPlani.zil"),
-                                                  QStringLiteral("Zil Planı (*.zil)"));
+                                                    QStringLiteral("OkulZilPlani.zil"),
+                                                    QStringLiteral("Zil Planı (*.zil)"));
         if (path.isEmpty()) return;
         if (!path.endsWith(QStringLiteral(".zil"), Qt::CaseInsensitive)) path += QStringLiteral(".zil");
         QString err;
@@ -290,7 +354,6 @@ BellSchedulePanel::BellSchedulePanel(
         }
     });
 
-    // Imported audio Silence & Anthem controls
     connect(btnPickSil, &QPushButton::clicked, this, [this]() {
         const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Saygı Duruşu / Siren Sesi Seç"), QString(),
                                                        QStringLiteral("Ses Dosyaları (*.mp3 *.wav *.ogg *.flac *.m4a)"));
@@ -319,7 +382,7 @@ BellSchedulePanel::BellSchedulePanel(
 
     if (m_audio) {
         connect(m_audio, &AudioEngine::statusChanged, this, [this](const QString& st, bool) {
-            m_audioStatusLabel->setText(QStringLiteral("Ses durumu: ") + st);
+            m_audioStatusLabel->setText(QStringLiteral("Durum: ") + st);
         });
         connect(m_audio, &AudioEngine::silenceTick, this, [this](int rem, int total) {
             m_silenceStatusLabel->setText(QStringLiteral("SAYGI DURUŞU  %1:%2")
@@ -454,6 +517,7 @@ void BellSchedulePanel::rebuildLessonsTable() {
             const QString curPath = isEntry ? slot.customEntryBellPath : slot.customExitBellPath;
             const QString label = curPath.isEmpty() ? QStringLiteral("Genel Zil") : QFileInfo(curPath).fileName();
             auto* btn = new QPushButton(label, m_table);
+            btn->setProperty("variant", QStringLiteral("ghost"));
             connect(btn, &QPushButton::clicked, this, [this, r, isEntry, btn]() {
                 if (r >= m_plan.lessons.size()) return;
                 const QString p = QFileDialog::getOpenFileName(

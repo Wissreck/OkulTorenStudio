@@ -9,14 +9,16 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QGroupBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QSplitter>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -26,70 +28,46 @@ namespace OkulToren {
 SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     : QWidget(parent) {
     auto* rootLayout = new QVBoxLayout(this);
-    rootLayout->setContentsMargins(8, 8, 8, 8);
-    rootLayout->setSpacing(6);
+    rootLayout->setContentsMargins(10, 8, 10, 10);
+    rootLayout->setSpacing(8);
 
-    // Clean 2-row Ribbon
-    auto* ribbonFrame = new QGroupBox(this);
-    auto* ribbonV = new QVBoxLayout(ribbonFrame);
-    ribbonV->setContentsMargins(8, 6, 8, 6);
-    ribbonV->setSpacing(6);
+    // =========================================================================
+    // 1. TEK SATIR SADE ÜST ARAÇ ÇUBUĞU
+    // =========================================================================
+    auto* topBar = new QFrame(this);
+    topBar->setProperty("toolbar", true);
+    auto* topLayout = new QHBoxLayout(topBar);
+    topLayout->setContentsMargins(10, 7, 10, 7);
+    topLayout->setSpacing(6);
 
-    auto* row1 = new QHBoxLayout();
-    auto* btnOpenDoc = new QPushButton(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."), ribbonFrame);
-    btnOpenDoc->setStyleSheet(QStringLiteral("background-color: #2563EB; color: white; font-weight: 600;"));
-    auto* btnSavePptx = new QPushButton(QStringLiteral("PPTX Kaydet"), ribbonFrame);
-    auto* btnExportPdf = new QPushButton(QStringLiteral("PDF Kaydet"), ribbonFrame);
-    auto* btnExportPng = new QPushButton(QStringLiteral("PNG İndir"), ribbonFrame);
-    auto* btnExportSvg = new QPushButton(QStringLiteral("SVG Kaydet"), ribbonFrame);
+    auto* btnOpenDoc = new QPushButton(QStringLiteral("Dosya Aç"), topBar);
+    btnOpenDoc->setProperty("variant", QStringLiteral("primary"));
+    btnOpenDoc->setToolTip(QStringLiteral("PPTX, PPT, ODP, PDF, SVG veya görsel aç"));
 
-    m_pagePresetCombo = new QComboBox(ribbonFrame);
+    auto* btnExport = new QToolButton(topBar);
+    btnExport->setText(QStringLiteral("Dışa Aktar ▾"));
+    btnExport->setPopupMode(QToolButton::InstantPopup);
+    auto* exportMenu = new QMenu(btnExport);
+    exportMenu->addAction(QStringLiteral("PowerPoint Sunumu (.pptx)"), this, &SlideEditorPanel::savePptxFileDialog);
+    exportMenu->addAction(QStringLiteral("PDF Belgesi (.pdf)"), this, &SlideEditorPanel::exportPdfFileDialog);
+    exportMenu->addSeparator();
+    exportMenu->addAction(QStringLiteral("Aktif Sayfa PNG / JPG"), this, &SlideEditorPanel::exportPngFileDialog);
+    exportMenu->addAction(QStringLiteral("Aktif Sayfa SVG Vektör"), this, &SlideEditorPanel::exportSvgFileDialog);
+    btnExport->setMenu(exportMenu);
+
+    auto* btnUndo = new QPushButton(QStringLiteral("Geri Al"), topBar);
+    btnUndo->setProperty("variant", QStringLiteral("ghost"));
+    auto* btnRedo = new QPushButton(QStringLiteral("Yinele"), topBar);
+    btnRedo->setProperty("variant", QStringLiteral("ghost"));
+
+    m_pagePresetCombo = new QComboBox(topBar);
     for (int i = 0; i <= static_cast<int>(PagePreset::Social_Square); ++i) {
         m_pagePresetCombo->addItem(pagePresetDisplayName(static_cast<PagePreset>(i)), i);
     }
     m_pagePresetCombo->setCurrentIndex(static_cast<int>(initialPreset));
+    m_pagePresetCombo->setMaximumWidth(175);
 
-    auto* btnAddSlide = new QPushButton(QStringLiteral("+ Sayfa"), ribbonFrame);
-    auto* btnDupSlide = new QPushButton(QStringLiteral("Çoğalt"), ribbonFrame);
-    auto* btnDelSlide = new QPushButton(QStringLiteral("Sil"), ribbonFrame);
-
-    auto* btnStartShow = new QPushButton(QStringLiteral("Sunumu Başlat (F5)"), ribbonFrame);
-    btnStartShow->setStyleSheet(QStringLiteral("background-color: #16A34A; color: white; font-weight: 600; padding: 5px 12px;"));
-
-    row1->addWidget(btnOpenDoc);
-    row1->addWidget(btnSavePptx);
-    row1->addWidget(btnExportPdf);
-    row1->addWidget(btnExportPng);
-    row1->addWidget(btnExportSvg);
-    row1->addSpacing(8);
-    row1->addWidget(m_pagePresetCombo);
-    row1->addWidget(btnAddSlide);
-    row1->addWidget(btnDupSlide);
-    row1->addWidget(btnDelSlide);
-    row1->addStretch(1);
-    row1->addWidget(btnStartShow);
-    ribbonV->addLayout(row1);
-
-    auto* row2 = new QHBoxLayout();
-    auto* btnUndo = new QPushButton(QStringLiteral("Geri Al"), ribbonFrame);
-    auto* btnRedo = new QPushButton(QStringLiteral("Yinele"), ribbonFrame);
-    auto* btnAddText = new QPushButton(QStringLiteral("+ Metin"), ribbonFrame);
-
-    m_shapePicker = new QComboBox(ribbonFrame);
-    for (int i = 0; i <= static_cast<int>(ShapeKind::BadgeRosette); ++i) {
-        m_shapePicker->addItem(shapeKindDisplayName(static_cast<ShapeKind>(i)), i);
-    }
-    m_shapePicker->setCurrentIndex(static_cast<int>(ShapeKind::RoundedRect));
-    auto* btnAddShape = new QPushButton(QStringLiteral("+ Şekil"), ribbonFrame);
-
-    auto* btnAddTable = new QPushButton(QStringLiteral("+ Tablo"), ribbonFrame);
-    auto* btnAddImg = new QPushButton(QStringLiteral("+ Görsel / SVG"), ribbonFrame);
-    auto* btnAddMedia = new QPushButton(QStringLiteral("+ Video / Ses"), ribbonFrame);
-
-    m_btnSmartPatch = new QPushButton(QStringLiteral("Yazı Sil / Değiştir"), ribbonFrame);
-    m_btnSmartPatch->setCheckable(true);
-
-    m_transitionPicker = new QComboBox(ribbonFrame);
+    m_transitionPicker = new QComboBox(topBar);
     m_transitionPicker->addItems({
         QStringLiteral("Geçiş: Yok"),
         QStringLiteral("Geçiş: Yumuşak"),
@@ -98,85 +76,196 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         QStringLiteral("Geçiş: Sağa Silme"),
         QStringLiteral("Geçiş: Yakınlaşma")
     });
+    m_transitionPicker->setMaximumWidth(155);
 
-    auto* btnGroup = new QPushButton(QStringLiteral("Grupla"), ribbonFrame);
-    auto* btnUngroup = new QPushButton(QStringLiteral("Çöz"), ribbonFrame);
-    auto* btnCenterH = new QPushButton(QStringLiteral("Ortala"), ribbonFrame);
-    auto* btnFit = new QPushButton(QStringLiteral("Sığdır"), ribbonFrame);
+    auto* btnFit = new QPushButton(QStringLiteral("Sığdır"), topBar);
+    btnFit->setProperty("variant", QStringLiteral("ghost"));
 
-    row2->addWidget(btnUndo);
-    row2->addWidget(btnRedo);
-    row2->addSpacing(6);
-    row2->addWidget(btnAddText);
-    row2->addWidget(m_shapePicker);
-    row2->addWidget(btnAddShape);
-    row2->addWidget(btnAddTable);
-    row2->addWidget(btnAddImg);
-    row2->addWidget(btnAddMedia);
-    row2->addWidget(m_btnSmartPatch);
-    row2->addWidget(m_transitionPicker);
-    row2->addStretch(1);
-    row2->addWidget(btnGroup);
-    row2->addWidget(btnUngroup);
-    row2->addWidget(btnCenterH);
-    row2->addWidget(btnFit);
-    ribbonV->addLayout(row2);
+    auto* btnNotes = new QPushButton(QStringLiteral("Notlar"), topBar);
+    btnNotes->setProperty("variant", QStringLiteral("ghost"));
+    btnNotes->setCheckable(true);
 
-    rootLayout->addWidget(ribbonFrame);
+    auto* btnStartShow = new QPushButton(QStringLiteral("▶ Sunumu Başlat (F5)"), topBar);
+    btnStartShow->setProperty("variant", QStringLiteral("success"));
 
-    // 3-Pane Workspace: Page Thumbnails | Canvas + Notes | Inspector
+    topLayout->addWidget(btnOpenDoc);
+    topLayout->addWidget(btnExport);
+    topLayout->addSpacing(6);
+    topLayout->addWidget(btnUndo);
+    topLayout->addWidget(btnRedo);
+    topLayout->addSpacing(6);
+    topLayout->addWidget(m_pagePresetCombo);
+    topLayout->addWidget(m_transitionPicker);
+    topLayout->addWidget(btnFit);
+    topLayout->addWidget(btnNotes);
+    topLayout->addStretch(1);
+    topLayout->addWidget(btnStartShow);
+    rootLayout->addWidget(topBar);
+
+    // =========================================================================
+    // 2. ÇALIŞMA ALANI: SOL ARAÇ ŞERİDİ | SAYFALAR | TUVAL | DENETÇİ
+    // =========================================================================
+    auto* workRow = new QHBoxLayout();
+    workRow->setSpacing(8);
+    rootLayout->addLayout(workRow, 1);
+
+    // 2A. Canva Tarzı Dikey Araç Şeridi
+    auto* toolRail = new QFrame(this);
+    toolRail->setProperty("card", true);
+    toolRail->setFixedWidth(92);
+    auto* railLayout = new QVBoxLayout(toolRail);
+    railLayout->setContentsMargins(6, 8, 6, 8);
+    railLayout->setSpacing(4);
+
+    auto* lblInsert = new QLabel(QStringLiteral("EKLE"), toolRail);
+    lblInsert->setProperty("sectionTitle", true);
+    lblInsert->setAlignment(Qt::AlignCenter);
+    railLayout->addWidget(lblInsert);
+
+    auto makeRailBtn = [&](const QString& text, const QString& tip) {
+        auto* b = new QPushButton(text, toolRail);
+        b->setProperty("rail", true);
+        b->setToolTip(tip);
+        railLayout->addWidget(b);
+        return b;
+    };
+
+    auto* btnAddText = makeRailBtn(QStringLiteral("T  Metin"), QStringLiteral("Metin kutusu ekle"));
+
+    auto* btnAddShape = new QToolButton(toolRail);
+    btnAddShape->setText(QStringLiteral("◆  Şekil ▾"));
+    btnAddShape->setProperty("rail", true);
+    btnAddShape->setPopupMode(QToolButton::InstantPopup);
+    btnAddShape->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto* shapeMenu = new QMenu(btnAddShape);
+    for (int i = 0; i <= static_cast<int>(ShapeKind::BadgeRosette); ++i) {
+        const auto kind = static_cast<ShapeKind>(i);
+        shapeMenu->addAction(shapeKindDisplayName(kind), this, [this, kind]() {
+            insertShape(kind);
+        });
+    }
+    btnAddShape->setMenu(shapeMenu);
+    railLayout->addWidget(btnAddShape);
+
+    auto* btnAddTable = makeRailBtn(QStringLiteral("⊞  Tablo"), QStringLiteral("Tablo ekle"));
+    auto* btnAddImg = makeRailBtn(QStringLiteral("▣  Görsel"), QStringLiteral("Görsel veya SVG ekle"));
+    auto* btnAddMedia = makeRailBtn(QStringLiteral("▶  Medya"), QStringLiteral("Video veya ses dosyası ekle"));
+
+    m_btnSmartPatch = makeRailBtn(QStringLiteral("✎  Yazı Sil"), QStringLiteral("PDF/Görsel üzerindeki yazıyı temizle ve değiştir"));
+    m_btnSmartPatch->setCheckable(true);
+
+    auto* sep = new QFrame(toolRail);
+    sep->setFrameShape(QFrame::HLine);
+    sep->setFixedHeight(1);
+    sep->setStyleSheet(QStringLiteral("background-color: rgba(128, 128, 128, 0.22); border: none;"));
+    railLayout->addSpacing(4);
+    railLayout->addWidget(sep);
+    railLayout->addSpacing(4);
+
+    auto* lblArrange = new QLabel(QStringLiteral("DÜZEN"), toolRail);
+    lblArrange->setProperty("sectionTitle", true);
+    lblArrange->setAlignment(Qt::AlignCenter);
+    railLayout->addWidget(lblArrange);
+
+    auto* btnGroup = makeRailBtn(QStringLiteral("Grupla"), QStringLiteral("Seçili öğeleri grupla (Ctrl+G)"));
+    auto* btnUngroup = makeRailBtn(QStringLiteral("Çöz"), QStringLiteral("Grubu çöz (Ctrl+Shift+G)"));
+    auto* btnCenterH = makeRailBtn(QStringLiteral("Ortala"), QStringLiteral("Yatay ortala"));
+
+    railLayout->addStretch(1);
+    workRow->addWidget(toolRail);
+
+    // 2B. Ana Bölücü: Sayfalar | Tuval | Denetçi
     auto* hSplit = new QSplitter(Qt::Horizontal, this);
-    rootLayout->addWidget(hSplit, 1);
+    workRow->addWidget(hSplit, 1);
 
-    auto* leftThumbPane = new QWidget(hSplit);
-    leftThumbPane->setMinimumWidth(185);
-    leftThumbPane->setMaximumWidth(240);
-    auto* leftV = new QVBoxLayout(leftThumbPane);
-    leftV->setContentsMargins(0, 0, 0, 0);
+    // Sol Sayfa Kartı
+    auto* pagesCard = new QFrame(hSplit);
+    pagesCard->setProperty("card", true);
+    pagesCard->setMinimumWidth(168);
+    pagesCard->setMaximumWidth(220);
+    auto* pagesLayout = new QVBoxLayout(pagesCard);
+    pagesLayout->setContentsMargins(8, 8, 8, 8);
+    pagesLayout->setSpacing(6);
 
-    m_slideList = new QListWidget(leftThumbPane);
-    m_slideList->setIconSize(QSize(156, 92));
+    auto* pagesHdr = new QHBoxLayout();
+    auto* lblPages = new QLabel(QStringLiteral("SAYFALAR"), pagesCard);
+    lblPages->setProperty("sectionTitle", true);
+    auto* btnAddSlide = new QPushButton(QStringLiteral("+ Yeni"), pagesCard);
+    btnAddSlide->setProperty("variant", QStringLiteral("primary"));
+    pagesHdr->addWidget(lblPages);
+    pagesHdr->addStretch(1);
+    pagesHdr->addWidget(btnAddSlide);
+    pagesLayout->addLayout(pagesHdr);
+
+    m_slideList = new QListWidget(pagesCard);
+    m_slideList->setViewMode(QListView::IconMode);
+    m_slideList->setFlow(QListView::TopToBottom);
+    m_slideList->setWrapping(false);
+    m_slideList->setResizeMode(QListView::Adjust);
+    m_slideList->setMovement(QListView::Static);
+    m_slideList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_slideList->setIconSize(QSize(156, 90));
+    m_slideList->setGridSize(QSize(172, 118));
     m_slideList->setSpacing(6);
-    leftV->addWidget(m_slideList, 1);
+    pagesLayout->addWidget(m_slideList, 1);
 
-    auto* moveRow = new QHBoxLayout();
-    auto* btnSlideUp = new QPushButton(QStringLiteral("Yukarı"), leftThumbPane);
-    auto* btnSlideDown = new QPushButton(QStringLiteral("Aşağı"), leftThumbPane);
-    moveRow->addWidget(btnSlideUp);
-    moveRow->addWidget(btnSlideDown);
-    leftV->addLayout(moveRow);
+    auto* pageActions1 = new QHBoxLayout();
+    pageActions1->setSpacing(4);
+    auto* btnDupSlide = new QPushButton(QStringLiteral("Çoğalt"), pagesCard);
+    auto* btnDelSlide = new QPushButton(QStringLiteral("Sil"), pagesCard);
+    btnDelSlide->setProperty("variant", QStringLiteral("danger"));
+    pageActions1->addWidget(btnDupSlide);
+    pageActions1->addWidget(btnDelSlide);
+    pagesLayout->addLayout(pageActions1);
 
-    auto* centerSplit = new QSplitter(Qt::Vertical, hSplit);
+    auto* pageActions2 = new QHBoxLayout();
+    pageActions2->setSpacing(4);
+    auto* btnSlideUp = new QPushButton(QStringLiteral("↑ Yukarı"), pagesCard);
+    btnSlideUp->setProperty("variant", QStringLiteral("ghost"));
+    auto* btnSlideDown = new QPushButton(QStringLiteral("↓ Aşağı"), pagesCard);
+    btnSlideDown->setProperty("variant", QStringLiteral("ghost"));
+    pageActions2->addWidget(btnSlideUp);
+    pageActions2->addWidget(btnSlideDown);
+    pagesLayout->addLayout(pageActions2);
+
+    // Orta Alan: Tuval + Gizlenebilir Notlar
+    auto* centerWidget = new QWidget(hSplit);
+    auto* centerLayout = new QVBoxLayout(centerWidget);
+    centerLayout->setContentsMargins(0, 0, 0, 0);
+    centerLayout->setSpacing(8);
+
     m_scene = new CanvasScene(this);
-    m_view = new CanvasView(m_scene, centerSplit);
-    centerSplit->addWidget(m_view);
+    m_view = new CanvasView(m_scene, centerWidget);
+    centerLayout->addWidget(m_view, 1);
 
-    auto* notesGroup = new QGroupBox(QStringLiteral("Konuşmacı Notları (Sunucu Ekranında Görünür)"), centerSplit);
-    auto* notesLayout = new QVBoxLayout(notesGroup);
-    notesLayout->setContentsMargins(6, 4, 6, 6);
-    m_notesEdit = new QPlainTextEdit(notesGroup);
-    m_notesEdit->setPlaceholderText(QStringLiteral("Bu sayfa / slayt için konuşmacı notu ekleyin..."));
-    m_notesEdit->setMaximumHeight(80);
+    m_notesCard = new QFrame(centerWidget);
+    m_notesCard->setProperty("card", true);
+    auto* notesLayout = new QVBoxLayout(m_notesCard);
+    notesLayout->setContentsMargins(10, 8, 10, 8);
+    notesLayout->setSpacing(4);
+    auto* notesLbl = new QLabel(QStringLiteral("KONUŞMACI NOTLARI"), m_notesCard);
+    notesLbl->setProperty("sectionTitle", true);
+    m_notesEdit = new QPlainTextEdit(m_notesCard);
+    m_notesEdit->setPlaceholderText(QStringLiteral("Sunucu ekranında görünecek notlarınızı buraya yazın..."));
+    m_notesEdit->setMaximumHeight(76);
+    notesLayout->addWidget(notesLbl);
     notesLayout->addWidget(m_notesEdit);
-    centerSplit->addWidget(notesGroup);
-    centerSplit->setStretchFactor(0, 6);
-    centerSplit->setStretchFactor(1, 1);
+    m_notesCard->setVisible(false); // Tuval ferah kalsın diye varsayılan gizli
+    centerLayout->addWidget(m_notesCard);
 
+    // Sağ Denetçi Kartı
     m_inspector = new InspectorWidget(m_scene, true, hSplit);
-    m_inspector->setMinimumWidth(300);
-    m_inspector->setMaximumWidth(360);
+    m_inspector->setMinimumWidth(275);
+    m_inspector->setMaximumWidth(330);
 
     hSplit->setStretchFactor(0, 0);
     hSplit->setStretchFactor(1, 1);
     hSplit->setStretchFactor(2, 0);
 
-    // Connections
+    // =========================================================================
+    // BAĞLANTILAR
+    // =========================================================================
     connect(btnOpenDoc, &QPushButton::clicked, this, &SlideEditorPanel::openAnyFileDialog);
-    connect(btnSavePptx, &QPushButton::clicked, this, &SlideEditorPanel::savePptxFileDialog);
-    connect(btnExportPdf, &QPushButton::clicked, this, &SlideEditorPanel::exportPdfFileDialog);
-    connect(btnExportPng, &QPushButton::clicked, this, &SlideEditorPanel::exportPngFileDialog);
-    connect(btnExportSvg, &QPushButton::clicked, this, &SlideEditorPanel::exportSvgFileDialog);
-
     connect(m_pagePresetCombo, &QComboBox::currentIndexChanged, this, &SlideEditorPanel::onPagePresetChanged);
     connect(btnAddSlide, &QPushButton::clicked, this, &SlideEditorPanel::addNewSlide);
     connect(btnDupSlide, &QPushButton::clicked, this, &SlideEditorPanel::duplicateCurrentSlide);
@@ -188,7 +277,6 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     connect(btnRedo, &QPushButton::clicked, m_scene->undoStack(), &QUndoStack::redo);
 
     connect(btnAddText, &QPushButton::clicked, this, &SlideEditorPanel::insertTextBox);
-    connect(btnAddShape, &QPushButton::clicked, this, &SlideEditorPanel::insertSelectedShape);
     connect(btnAddTable, &QPushButton::clicked, this, &SlideEditorPanel::insertTable);
     connect(btnAddImg, &QPushButton::clicked, this, &SlideEditorPanel::insertImageOrSvg);
     connect(btnAddMedia, &QPushButton::clicked, this, &SlideEditorPanel::insertMediaElement);
@@ -202,6 +290,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     connect(btnUngroup, &QPushButton::clicked, m_scene, &CanvasScene::ungroupSelectedWithUndo);
     connect(btnCenterH, &QPushButton::clicked, this, [this]() { m_scene->alignSelected(CanvasScene::AlignMode::HCenter); });
     connect(btnFit, &QPushButton::clicked, m_view, &CanvasView::fitPageInView);
+    connect(btnNotes, &QPushButton::toggled, m_notesCard, &QWidget::setVisible);
 
     connect(btnStartShow, &QPushButton::clicked, this, [this]() {
         syncActiveSceneToSlideModel();
@@ -232,6 +321,11 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     });
 
     setSlides({SlideData::createBlank(QStringLiteral("Sayfa 1"), initialPreset)});
+}
+
+void SlideEditorPanel::refreshCanvasTheme() {
+    if (m_scene) m_scene->update();
+    if (m_view && m_view->viewport()) m_view->viewport()->update();
 }
 
 void SlideEditorPanel::setSlides(const QVector<SlideData>& slides) {
@@ -382,11 +476,11 @@ void SlideEditorPanel::insertTextBox() {
     m_scene->addElementWithUndo(el);
 }
 
-void SlideEditorPanel::insertSelectedShape() {
+void SlideEditorPanel::insertShape(ShapeKind kind) {
     CanvasElementData el;
     el.id = CanvasElementData::createId();
-    el.shapeKind = static_cast<ShapeKind>(m_shapePicker->currentData().toInt());
-    el.name = shapeKindDisplayName(el.shapeKind);
+    el.shapeKind = kind;
+    el.name = shapeKindDisplayName(kind);
     el.type = ElementType::Shape;
     el.rect = QRectF(m_scene->pageSize().width() * 0.35, m_scene->pageSize().height() * 0.3, 360, 260);
     el.fillColor = QColor(37, 99, 235, 225);
@@ -544,7 +638,7 @@ void SlideEditorPanel::openAnyFileDialog() {
     const QString path = QFileDialog::getOpenFileName(
         this, QStringLiteral("Sunum, PDF, SVG veya Görsel Aç"), QString(),
         QStringLiteral("Tüm Desteklenenler (*.pptx *.ppt *.odp *.pdf *.svg *.odg *.png *.jpg *.jpeg *.webp *.bmp);;"
-                       "PowerPoint & Impress (*.pptx *.ppt *.odp);;"
+                       "PowerPoint ve Impress (*.pptx *.ppt *.odp);;"
                        "PDF Belgesi (*.pdf);;"
                        "SVG Vektör / Çizim (*.svg *.odg);;"
                        "Görseller (*.png *.jpg *.jpeg *.webp *.bmp)"));

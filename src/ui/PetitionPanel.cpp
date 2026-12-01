@@ -1,11 +1,13 @@
 #include "ui/PetitionPanel.hpp"
 #include "models/DocumentModels.hpp"
+#include "ui/ThemeManager.hpp"
 
 #include <QDate>
 #include <QFileDialog>
-#include <QGroupBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPrintDialog>
@@ -13,6 +15,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSplitter>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -24,7 +27,7 @@ namespace OkulToren {
 
 PetitionPreviewWidget::PetitionPreviewWidget(QWidget* parent)
     : QWidget(parent) {
-    setMinimumSize(340, 460);
+    setMinimumSize(320, 420);
 }
 
 void PetitionPreviewWidget::setResolvedPetition(const PetitionTemplate& petition) {
@@ -35,7 +38,7 @@ void PetitionPreviewWidget::setResolvedPetition(const PetitionTemplate& petition
 void PetitionPreviewWidget::paintEvent(QPaintEvent* /*event*/) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.fillRect(rect(), palette().window().color().darker(108));
+    p.fillRect(rect(), ThemeManager::canvasSurroundColor());
 
     const double pad = 16.0;
     const QRectF avail = QRectF(rect()).adjusted(pad, pad, -pad, -pad);
@@ -50,10 +53,10 @@ void PetitionPreviewWidget::paintEvent(QPaintEvent* /*event*/) {
                           avail.y() + (avail.height() - h) * 0.5,
                           w, h);
 
-    // Subtle page shadow
-    p.fillRect(pageRect.translated(5.0, 6.0), QColor(0, 0, 0, 65));
+    // Soft shadow
+    p.fillRect(pageRect.translated(0.0, 6.0).adjusted(-2.0, 0.0, 2.0, 2.0), QColor(0, 0, 0, 32));
     PetitionStorage::paintFormalA4Petition(&p, pageRect, m_petition);
-    p.setPen(QPen(QColor(148, 163, 184), 1.0));
+    p.setPen(QPen(QColor(148, 163, 184, 150), 1.0));
     p.drawRect(pageRect);
 }
 
@@ -63,149 +66,198 @@ void PetitionPreviewWidget::paintEvent(QPaintEvent* /*event*/) {
 
 PetitionPanel::PetitionPanel(QWidget* parent)
     : QWidget(parent) {
-    // Default current date for {{TARIH}}
     m_placeholderValues.insert(QStringLiteral("TARIH"), QDate::currentDate().toString(QStringLiteral("dd.MM.yyyy")));
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 8, 8, 8);
+    root->setContentsMargins(10, 8, 10, 10);
     root->setSpacing(8);
 
-    // Top bar
-    auto* topGroup = new QGroupBox(this);
-    auto* topH = new QHBoxLayout(topGroup);
-    topH->setContentsMargins(8, 6, 8, 6);
+    // 1. Sade Tek Satır Üst Araç Çubuğu
+    auto* topBar = new QFrame(this);
+    topBar->setProperty("toolbar", true);
+    auto* topH = new QHBoxLayout(topBar);
+    topH->setContentsMargins(10, 7, 10, 7);
+    topH->setSpacing(6);
 
-    auto* btnNew = new QPushButton(QStringLiteral("+ Yeni Dilekçe Taslağı"), topGroup);
-    m_templateNameEdit = new QLineEdit(QStringLiteral("Görev / İzin Dilekçesi Taslağı"), topGroup);
+    auto* btnNew = new QPushButton(QStringLiteral("+ Yeni"), topBar);
+    auto* lblName = new QLabel(QStringLiteral("Taslak:"), topBar);
+    lblName->setProperty("muted", true);
+    m_templateNameEdit = new QLineEdit(QStringLiteral("Görev / İzin Dilekçesi Taslağı"), topBar);
     m_templateNameEdit->setPlaceholderText(QStringLiteral("Kaydedilecek taslak adı..."));
-    auto* btnSaveNamed = new QPushButton(QStringLiteral("💾 Bu İsimle Taslaklara Kaydet"), topGroup);
-    btnSaveNamed->setStyleSheet(QStringLiteral("background-color: #2563EB; color: white; font-weight: 600; padding: 5px 12px;"));
-    auto* btnDelSaved = new QPushButton(QStringLiteral("Taslağı Sil"), topGroup);
 
-    auto* btnPdf = new QPushButton(QStringLiteral("📄 PDF Kaydet (A4)"), topGroup);
-    btnPdf->setStyleSheet(QStringLiteral("background-color: #0284C7; color: white; font-weight: 600;"));
-    auto* btnPrint = new QPushButton(QStringLiteral("🖨 Yazdır..."), topGroup);
-    btnPrint->setStyleSheet(QStringLiteral("background-color: #16A34A; color: white; font-weight: 700; padding: 5px 14px;"));
+    auto* btnSaveNamed = new QPushButton(QStringLiteral("Taslağı Kaydet"), topBar);
+    btnSaveNamed->setProperty("variant", QStringLiteral("primary"));
+    auto* btnDelSaved = new QPushButton(QStringLiteral("Sil"), topBar);
+    btnDelSaved->setProperty("variant", QStringLiteral("danger"));
+
+    auto* btnPdf = new QPushButton(QStringLiteral("PDF Kaydet"), topBar);
+    auto* btnPrint = new QPushButton(QStringLiteral("Yazdır"), topBar);
+    btnPrint->setProperty("variant", QStringLiteral("success"));
 
     topH->addWidget(btnNew);
-    topH->addWidget(new QLabel(QStringLiteral("Taslak Adı:"), topGroup));
+    topH->addSpacing(4);
+    topH->addWidget(lblName);
     topH->addWidget(m_templateNameEdit, 1);
     topH->addWidget(btnSaveNamed);
     topH->addWidget(btnDelSaved);
-    topH->addSpacing(12);
+    topH->addSpacing(10);
     topH->addWidget(btnPdf);
     topH->addWidget(btnPrint);
-    root->addWidget(topGroup);
+    root->addWidget(topBar);
 
-    // 3-Column Splitter: Saved Templates | Template Editor + Quick {{Tag}} Bar | Fill-In Form + A4 Preview
+    // 2. 3 Sütunlu Kart Düzeni: Kayıtlı Taslaklar | Taslak Editörü | Doldur + A4 Önizleme
     auto* split = new QSplitter(Qt::Horizontal, this);
     root->addWidget(split, 1);
 
-    // Column 1: Saved Templates Library
-    auto* leftGroup = new QGroupBox(QStringLiteral("Kayıtlı Dilekçe Taslaklarım"), split);
-    leftGroup->setMinimumWidth(220);
-    leftGroup->setMaximumWidth(270);
-    auto* leftV = new QVBoxLayout(leftGroup);
-    auto* leftHint = new QLabel(QStringLiteral("Kaydettiğiniz taslağa tıklayarak tekrar tekrar doldurup yazdırabilirsiniz:"), leftGroup);
+    // Sütun 1: Kayıtlı Taslaklarım
+    auto* leftCard = new QFrame(split);
+    leftCard->setProperty("card", true);
+    leftCard->setMinimumWidth(205);
+    leftCard->setMaximumWidth(255);
+    auto* leftV = new QVBoxLayout(leftCard);
+    leftV->setContentsMargins(10, 10, 10, 10);
+    leftV->setSpacing(6);
+
+    auto* lblSaved = new QLabel(QStringLiteral("KAYITLI TASLAKLAR"), leftCard);
+    lblSaved->setProperty("sectionTitle", true);
+    auto* leftHint = new QLabel(QStringLiteral("Tekrar kullanmak için bir taslak seçin."), leftCard);
+    leftHint->setProperty("muted", true);
     leftHint->setWordWrap(true);
+    m_savedList = new QListWidget(leftCard);
+    leftV->addWidget(lblSaved);
     leftV->addWidget(leftHint);
-    m_savedList = new QListWidget(leftGroup);
     leftV->addWidget(m_savedList, 1);
 
-    // Column 2: Petition Template Structure Editor
-    auto* editorGroup = new QGroupBox(QStringLiteral("Dilekçe Taslağı Metni ({{ALAN}} Yer Tutucuları Otomatik Algılanır)"), split);
-    auto* edV = new QVBoxLayout(editorGroup);
+    // Sütun 2: Dilekçe Taslak Editörü
+    auto* editorCard = new QFrame(split);
+    editorCard->setProperty("card", true);
+    auto* edV = new QVBoxLayout(editorCard);
+    edV->setContentsMargins(12, 10, 12, 10);
+    edV->setSpacing(8);
 
-    // Quick {{TAG}} insertion strip
-    auto* tagRow = new QHBoxLayout();
-    tagRow->addWidget(new QLabel(QStringLiteral("Hızlı Alan Ekle:"), editorGroup));
+    auto* edHdr = new QHBoxLayout();
+    auto* lblEd = new QLabel(QStringLiteral("DİLEKÇE METNİ"), editorCard);
+    lblEd->setProperty("sectionTitle", true);
+
+    auto* btnInsertTag = new QToolButton(editorCard);
+    btnInsertTag->setText(QStringLiteral("+ Alan Ekle ▾"));
+    btnInsertTag->setPopupMode(QToolButton::InstantPopup);
+    auto* tagMenu = new QMenu(btnInsertTag);
     const QStringList commonTags = {
         QStringLiteral("AD_SOYAD"), QStringLiteral("TC_NO"), QStringLiteral("TARIH"),
         QStringLiteral("OKUL_ADI"), QStringLiteral("KONU"), QStringLiteral("GOREV_UNVAN"),
         QStringLiteral("ACIKLAMA")
     };
     for (const QString& tag : commonTags) {
-        auto* b = new QPushButton(QStringLiteral("{{%1}}").arg(tag), editorGroup);
-        connect(b, &QPushButton::clicked, this, [this, tag]() { insertPlaceholderTag(tag); });
-        tagRow->addWidget(b);
+        tagMenu->addAction(QStringLiteral("{{%1}}").arg(tag), this, [this, tag]() {
+            insertPlaceholderTag(tag);
+        });
     }
-    tagRow->addStretch(1);
-    edV->addLayout(tagRow);
+    btnInsertTag->setMenu(tagMenu);
+
+    edHdr->addWidget(lblEd);
+    edHdr->addStretch(1);
+    edHdr->addWidget(btnInsertTag);
+    edV->addLayout(edHdr);
 
     auto* edForm = new QFormLayout();
-    m_headerEdit = new QPlainTextEdit(editorGroup);
-    m_headerEdit->setMaximumHeight(68);
+    edForm->setSpacing(6);
+
+    m_headerEdit = new QPlainTextEdit(editorCard);
+    m_headerEdit->setMaximumHeight(64);
 
     auto* subjDateRow = new QHBoxLayout();
-    m_subjectEdit = new QLineEdit(editorGroup);
-    m_dateEdit = new QLineEdit(editorGroup);
-    subjDateRow->addWidget(m_subjectEdit, 2);
-    subjDateRow->addWidget(new QLabel(QStringLiteral("Tarih:"), editorGroup));
-    subjDateRow->addWidget(m_dateEdit, 1);
+    subjDateRow->setSpacing(6);
+    m_subjectEdit = new QLineEdit(editorCard);
+    m_dateEdit = new QLineEdit(editorCard);
+    m_dateEdit->setMaximumWidth(120);
+    subjDateRow->addWidget(m_subjectEdit, 1);
+    subjDateRow->addWidget(new QLabel(QStringLiteral("Tarih:"), editorCard));
+    subjDateRow->addWidget(m_dateEdit);
 
-    m_bodyEdit = new QPlainTextEdit(editorGroup);
+    m_bodyEdit = new QPlainTextEdit(editorCard);
     m_bodyEdit->setMinimumHeight(140);
 
     auto* sigRow = new QHBoxLayout();
-    m_signerNameEdit = new QLineEdit(editorGroup);
-    m_signerTitleEdit = new QLineEdit(editorGroup);
-    sigRow->addWidget(new QLabel(QStringLiteral("Ad Soyad:"), editorGroup));
+    sigRow->setSpacing(6);
+    m_signerNameEdit = new QLineEdit(editorCard);
+    m_signerNameEdit->setPlaceholderText(QStringLiteral("Ad Soyad"));
+    m_signerTitleEdit = new QLineEdit(editorCard);
+    m_signerTitleEdit->setPlaceholderText(QStringLiteral("Ünvan"));
     sigRow->addWidget(m_signerNameEdit, 1);
-    sigRow->addWidget(new QLabel(QStringLiteral("Ünvan:"), editorGroup));
     sigRow->addWidget(m_signerTitleEdit, 1);
 
-    m_footerEdit = new QPlainTextEdit(editorGroup);
-    m_footerEdit->setMaximumHeight(68);
+    m_footerEdit = new QPlainTextEdit(editorCard);
+    m_footerEdit->setMaximumHeight(62);
 
     auto* fontMarginRow = new QHBoxLayout();
-    m_fontCombo = new QFontComboBox(editorGroup);
-    m_fontSizeSpin = new QSpinBox(editorGroup);
+    fontMarginRow->setSpacing(6);
+    m_fontCombo = new QFontComboBox(editorCard);
+    m_fontSizeSpin = new QSpinBox(editorCard);
     m_fontSizeSpin->setRange(9, 18);
     m_fontSizeSpin->setValue(12);
     m_fontSizeSpin->setSuffix(QStringLiteral(" pt"));
-    m_marginSpin = new QDoubleSpinBox(editorGroup);
+    m_marginSpin = new QDoubleSpinBox(editorCard);
     m_marginSpin->setRange(12.0, 40.0);
     m_marginSpin->setValue(22.0);
     m_marginSpin->setSuffix(QStringLiteral(" mm"));
     fontMarginRow->addWidget(m_fontCombo, 1);
     fontMarginRow->addWidget(m_fontSizeSpin);
-    fontMarginRow->addWidget(new QLabel(QStringLiteral("Kenar:"), editorGroup));
     fontMarginRow->addWidget(m_marginSpin);
 
-    edForm->addRow(QStringLiteral("Makam Başlığı:"), m_headerEdit);
-    edForm->addRow(QStringLiteral("Konu / Tarih:"), subjDateRow);
-    edForm->addRow(QStringLiteral("Dilekçe Metni:"), m_bodyEdit);
-    edForm->addRow(QStringLiteral("İmza Bloğu:"), sigRow);
-    edForm->addRow(QStringLiteral("Adres / Ekler:"), m_footerEdit);
-    edForm->addRow(QStringLiteral("Yazı Tipi:"), fontMarginRow);
+    edForm->addRow(QStringLiteral("Makam:"), m_headerEdit);
+    edForm->addRow(QStringLiteral("Konu:"), subjDateRow);
+    edForm->addRow(QStringLiteral("Metin:"), m_bodyEdit);
+    edForm->addRow(QStringLiteral("İmza:"), sigRow);
+    edForm->addRow(QStringLiteral("Ek / Adres:"), m_footerEdit);
+    edForm->addRow(QStringLiteral("Biçim:"), fontMarginRow);
     edV->addLayout(edForm, 1);
 
-    // Column 3: Dynamic Placeholder Fill-in Form + Live A4 Preview
+    // Sütun 3: Alanları Doldur + Canlı A4 Önizleme
     auto* rightSplit = new QSplitter(Qt::Vertical, split);
 
-    auto* fillGroup = new QGroupBox(QStringLiteral("Dilekçe Alanlarını Doldur (Yazdırmadan Önce)"), rightSplit);
-    auto* fillV = new QVBoxLayout(fillGroup);
-    auto* fillScroll = new QScrollArea(fillGroup);
+    auto* fillCard = new QFrame(rightSplit);
+    fillCard->setProperty("card", true);
+    fillCard->setMinimumHeight(185);
+    auto* fillV = new QVBoxLayout(fillCard);
+    fillV->setContentsMargins(10, 10, 10, 10);
+    fillV->setSpacing(6);
+    auto* lblFill = new QLabel(QStringLiteral("ALANLARI DOLDUR"), fillCard);
+    lblFill->setProperty("sectionTitle", true);
+    fillV->addWidget(lblFill);
+
+    auto* fillScroll = new QScrollArea(fillCard);
     fillScroll->setWidgetResizable(true);
     fillScroll->setFrameShape(QFrame::NoFrame);
     m_dynamicFormContainer = new QWidget(fillScroll);
     m_dynamicFormLayout = new QFormLayout(m_dynamicFormContainer);
+    m_dynamicFormLayout->setContentsMargins(2, 2, 2, 2);
+    m_dynamicFormLayout->setSpacing(6);
     fillScroll->setWidget(m_dynamicFormContainer);
     fillV->addWidget(fillScroll, 1);
 
-    auto* previewGroup = new QGroupBox(QStringLiteral("Canlı Resmi A4 Dilekçe Önizlemesi"), rightSplit);
-    auto* prevV = new QVBoxLayout(previewGroup);
-    m_previewWidget = new PetitionPreviewWidget(previewGroup);
+    auto* previewCard = new QFrame(rightSplit);
+    previewCard->setProperty("card", true);
+    auto* prevV = new QVBoxLayout(previewCard);
+    prevV->setContentsMargins(8, 8, 8, 8);
+    prevV->setSpacing(6);
+    auto* lblPrev = new QLabel(QStringLiteral("CANLI A4 ÖNİZLEME"), previewCard);
+    lblPrev->setProperty("sectionTitle", true);
+    m_previewWidget = new PetitionPreviewWidget(previewCard);
+    prevV->addWidget(lblPrev);
     prevV->addWidget(m_previewWidget, 1);
 
     rightSplit->setStretchFactor(0, 2);
     rightSplit->setStretchFactor(1, 3);
+    rightSplit->setSizes({250, 520});
 
     split->setStretchFactor(0, 0);
     split->setStretchFactor(1, 2);
     split->setStretchFactor(2, 2);
 
-    // Wire connections
+    // =========================================================================
+    // BAĞLANTILAR
+    // =========================================================================
     connect(btnNew, &QPushButton::clicked, this, &PetitionPanel::createNewBlankTemplate);
     connect(btnSaveNamed, &QPushButton::clicked, this, &PetitionPanel::saveCurrentTemplateWithName);
     connect(btnDelSaved, &QPushButton::clicked, this, &PetitionPanel::deleteSelectedSavedTemplate);
@@ -281,7 +333,6 @@ void PetitionPanel::saveCurrentTemplateWithName() {
     if (m_activeTemplate.templateName.trimmed().isEmpty()) {
         m_activeTemplate.templateName = QStringLiteral("Adsız Dilekçe");
     }
-    // Check if saving under a new name -> assign new ID if name differs from existing selected
     bool foundExistingName = false;
     for (const auto& existing : m_savedTemplates) {
         if (existing.templateName.compare(m_activeTemplate.templateName, Qt::CaseInsensitive) == 0) {
@@ -349,7 +400,7 @@ void PetitionPanel::rebuildDynamicPlaceholdersForm() {
 
     for (const QString& key : keys) {
         auto* edit = new QLineEdit(m_placeholderValues.value(key), m_dynamicFormContainer);
-        edit->setPlaceholderText(QStringLiteral("%1 değerini girin...").arg(key));
+        edit->setPlaceholderText(QStringLiteral("%1...").arg(key));
         connect(edit, &QLineEdit::textChanged, this, [this, key](const QString& val) {
             m_placeholderValues.insert(key, val);
             refreshLivePreview();

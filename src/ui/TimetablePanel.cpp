@@ -3,9 +3,10 @@
 
 #include <QFileDialog>
 #include <QFormLayout>
-#include <QGroupBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPageLayout>
 #include <QPageSize>
@@ -16,6 +17,7 @@
 #include <QPushButton>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -37,107 +39,142 @@ QColor subjectColorFromIndex(int idx) {
 TimetablePanel::TimetablePanel(QWidget* parent)
     : QWidget(parent) {
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 8, 8, 8);
+    root->setContentsMargins(10, 8, 10, 10);
     root->setSpacing(8);
 
     // =========================================================================
-    // Top Action Bar
+    // 1. SADE TEK SATIR ÜST ARAÇ ÇUBUĞU
     // =========================================================================
-    auto* topGroup = new QGroupBox(this);
-    auto* topH = new QHBoxLayout(topGroup);
-    topH->setContentsMargins(8, 6, 8, 6);
+    auto* topBar = new QFrame(this);
+    topBar->setProperty("toolbar", true);
+    auto* topH = new QHBoxLayout(topBar);
+    topH->setContentsMargins(10, 7, 10, 7);
+    topH->setSpacing(8);
 
-    m_daysCombo = new QComboBox(topGroup);
+    m_daysCombo = new QComboBox(topBar);
     m_daysCombo->addItem(QStringLiteral("5 Gün (Pzt - Cum)"), 5);
     m_daysCombo->addItem(QStringLiteral("6 Gün (Pzt - Cmt)"), 6);
     m_daysCombo->addItem(QStringLiteral("7 Gün (Pzt - Paz)"), 7);
 
-    m_periodsSpin = new QSpinBox(topGroup);
+    m_periodsSpin = new QSpinBox(topBar);
     m_periodsSpin->setRange(4, 14);
     m_periodsSpin->setValue(8);
     m_periodsSpin->setSuffix(QStringLiteral(" Ders/Gün"));
 
-    auto* btnSolve = new QPushButton(QStringLiteral("⚡ Programı Otomatik Oluştur (CSP + Tavlama)"), topGroup);
-    btnSolve->setStyleSheet(QStringLiteral("background-color: #16A34A; color: white; font-weight: 700; padding: 6px 14px;"));
+    auto* btnSolve = new QPushButton(QStringLiteral("⚡ Programı Oluştur"), topBar);
+    btnSolve->setProperty("variant", QStringLiteral("success"));
+    btnSolve->setToolTip(QStringLiteral("CSP + Benzetilmiş Tavlama algoritmasıyla çakışmasız dağıtım yap"));
 
-    auto* btnOpen = new QPushButton(QStringLiteral("Aç (.dersprog)"), topGroup);
-    auto* btnSave = new QPushButton(QStringLiteral("Kaydet (.dersprog)"), topGroup);
-    auto* btnPdf = new QPushButton(QStringLiteral("Tümünü PDF Kaydet"), topGroup);
-    btnPdf->setStyleSheet(QStringLiteral("background-color: #2563EB; color: white; font-weight: 600;"));
-    auto* btnPrint = new QPushButton(QStringLiteral("Yazdır..."), topGroup);
+    m_solverStatusLabel = new QLabel(QStringLiteral("Hazır"), topBar);
+    m_solverStatusLabel->setProperty("muted", true);
 
-    m_solverStatusLabel = new QLabel(QStringLiteral("Hazır"), topGroup);
-    m_solverStatusLabel->setStyleSheet(QStringLiteral("font-weight: 600;"));
+    auto* btnFileMenu = new QToolButton(topBar);
+    btnFileMenu->setText(QStringLiteral("Dosya ve Çıktı ▾"));
+    btnFileMenu->setPopupMode(QToolButton::InstantPopup);
+    auto* fileMenu = new QMenu(btnFileMenu);
+    fileMenu->addAction(QStringLiteral("Proje Aç (.dersprog)"), this, &TimetablePanel::openProjectDialog);
+    fileMenu->addAction(QStringLiteral("Projeyi Kaydet (.dersprog)"), this, &TimetablePanel::saveProjectDialog);
+    fileMenu->addSeparator();
+    fileMenu->addAction(QStringLiteral("Tüm Programları PDF Kaydet"), this, &TimetablePanel::exportAllToPdfDialog);
+    fileMenu->addAction(QStringLiteral("Seçili Programı Yazdır..."), this, &TimetablePanel::printCurrentTimetableDialog);
+    btnFileMenu->setMenu(fileMenu);
 
-    topH->addWidget(new QLabel(QStringLiteral("Gün:"), topGroup));
+    auto* btnPdfQuick = new QPushButton(QStringLiteral("PDF Kaydet"), topBar);
+    btnPdfQuick->setProperty("variant", QStringLiteral("primary"));
+
     topH->addWidget(m_daysCombo);
-    topH->addWidget(new QLabel(QStringLiteral("Günlük Ders:"), topGroup));
     topH->addWidget(m_periodsSpin);
-    topH->addSpacing(8);
+    topH->addSpacing(4);
     topH->addWidget(btnSolve);
     topH->addWidget(m_solverStatusLabel, 1);
-    topH->addWidget(btnOpen);
-    topH->addWidget(btnSave);
-    topH->addWidget(btnPdf);
-    topH->addWidget(btnPrint);
-    root->addWidget(topGroup);
+    topH->addWidget(btnPdfQuick);
+    topH->addWidget(btnFileMenu);
+    root->addWidget(topBar);
 
     // =========================================================================
-    // Main Splitter: Left = Data Setup Tabs | Right = Interactive Timetable Grid
+    // 2. ANA BÖLÜCÜ: SOL 3 ADIMLI KURULUM KARTI | SAĞ HAFTALIK TABLO KARTI
     // =========================================================================
     auto* split = new QSplitter(Qt::Horizontal, this);
     root->addWidget(split, 1);
 
-    auto* setupTabs = new QTabWidget(split);
-    setupTabs->setMinimumWidth(420);
+    auto* leftCard = new QFrame(split);
+    leftCard->setProperty("card", true);
+    leftCard->setMinimumWidth(410);
+    auto* leftCardLay = new QVBoxLayout(leftCard);
+    leftCardLay->setContentsMargins(8, 8, 8, 8);
 
-    // Tab 1: Classes & Rooms
+    auto* setupTabs = new QTabWidget(leftCard);
+    setupTabs->setDocumentMode(true);
+    leftCardLay->addWidget(setupTabs, 1);
+
+    // Sekme 1: Sınıflar ve Derslikler
     auto* clsRoomPage = new QWidget(setupTabs);
     auto* clsRoomV = new QVBoxLayout(clsRoomPage);
+    clsRoomV->setContentsMargins(6, 10, 6, 6);
+    clsRoomV->setSpacing(10);
 
-    auto* clsGroup = new QGroupBox(QStringLiteral("Sınıflar / Şubeler (Örn: 9-A, 9-B, 10-A)"), clsRoomPage);
-    auto* clsV = new QVBoxLayout(clsGroup);
+    auto* lblCls = new QLabel(QStringLiteral("SINIFLAR / ŞUBELER"), clsRoomPage);
+    lblCls->setProperty("sectionTitle", true);
+    clsRoomV->addWidget(lblCls);
+
     auto* clsAddRow = new QHBoxLayout();
-    m_newClassNameEdit = new QLineEdit(clsGroup);
-    m_newClassNameEdit->setPlaceholderText(QStringLiteral("Sınıf adı (Örn: 11-A)..."));
-    auto* btnAddCls = new QPushButton(QStringLiteral("+ Sınıf Ekle"), clsGroup);
-    auto* btnDelCls = new QPushButton(QStringLiteral("Sil"), clsGroup);
+    clsAddRow->setSpacing(6);
+    m_newClassNameEdit = new QLineEdit(clsRoomPage);
+    m_newClassNameEdit->setPlaceholderText(QStringLiteral("Sınıf adı (Örn: 11-A)"));
+    auto* btnAddCls = new QPushButton(QStringLiteral("+ Ekle"), clsRoomPage);
+    btnAddCls->setProperty("variant", QStringLiteral("primary"));
+    auto* btnDelCls = new QPushButton(QStringLiteral("Sil"), clsRoomPage);
+    btnDelCls->setProperty("variant", QStringLiteral("danger"));
     clsAddRow->addWidget(m_newClassNameEdit, 1);
     clsAddRow->addWidget(btnAddCls);
     clsAddRow->addWidget(btnDelCls);
-    clsV->addLayout(clsAddRow);
-    m_classList = new QListWidget(clsGroup);
-    clsV->addWidget(m_classList, 1);
-    clsRoomV->addWidget(clsGroup, 1);
+    clsRoomV->addLayout(clsAddRow);
 
-    auto* roomGroup = new QGroupBox(QStringLiteral("Özel Derslikler / Laboratuvarlar (İsteğe Bağlı)"), clsRoomPage);
-    auto* roomV = new QVBoxLayout(roomGroup);
+    m_classList = new QListWidget(clsRoomPage);
+    clsRoomV->addWidget(m_classList, 1);
+
+    auto* lblRoom = new QLabel(QStringLiteral("ÖZEL DERSLİKLER / LABORATUVARLAR"), clsRoomPage);
+    lblRoom->setProperty("sectionTitle", true);
+    clsRoomV->addWidget(lblRoom);
+
     auto* roomAddRow = new QHBoxLayout();
-    m_newRoomNameEdit = new QLineEdit(roomGroup);
-    m_newRoomNameEdit->setPlaceholderText(QStringLiteral("Derslik adı (Örn: Fizik Lab, Spor Salonu)..."));
-    auto* btnAddRoom = new QPushButton(QStringLiteral("+ Derslik Ekle"), roomGroup);
-    auto* btnDelRoom = new QPushButton(QStringLiteral("Sil"), roomGroup);
+    roomAddRow->setSpacing(6);
+    m_newRoomNameEdit = new QLineEdit(clsRoomPage);
+    m_newRoomNameEdit->setPlaceholderText(QStringLiteral("Derslik adı (Örn: Fizik Lab)"));
+    auto* btnAddRoom = new QPushButton(QStringLiteral("+ Ekle"), clsRoomPage);
+    btnAddRoom->setProperty("variant", QStringLiteral("primary"));
+    auto* btnDelRoom = new QPushButton(QStringLiteral("Sil"), clsRoomPage);
+    btnDelRoom->setProperty("variant", QStringLiteral("danger"));
     roomAddRow->addWidget(m_newRoomNameEdit, 1);
     roomAddRow->addWidget(btnAddRoom);
     roomAddRow->addWidget(btnDelRoom);
-    roomV->addLayout(roomAddRow);
-    m_roomList = new QListWidget(roomGroup);
-    roomV->addWidget(m_roomList, 1);
-    clsRoomV->addWidget(roomGroup, 1);
+    clsRoomV->addLayout(roomAddRow);
 
-    setupTabs->addTab(clsRoomPage, QStringLiteral("1. Sınıflar ve Derslikler"));
+    m_roomList = new QListWidget(clsRoomPage);
+    clsRoomV->addWidget(m_roomList, 1);
 
-    // Tab 2: Teachers & Closed Hours Matrix
+    setupTabs->addTab(clsRoomPage, QStringLiteral("1. Sınıflar"));
+
+    // Sekme 2: Öğretmenler ve Kapalı Saatler
     auto* teacherPage = new QWidget(setupTabs);
     auto* tchV = new QVBoxLayout(teacherPage);
+    tchV->setContentsMargins(6, 10, 6, 6);
+    tchV->setSpacing(8);
+
+    auto* lblTch = new QLabel(QStringLiteral("ÖĞRETMENLER"), teacherPage);
+    lblTch->setProperty("sectionTitle", true);
+    tchV->addWidget(lblTch);
 
     auto* tchAddRow = new QHBoxLayout();
+    tchAddRow->setSpacing(6);
     m_newTeacherNameEdit = new QLineEdit(teacherPage);
-    m_newTeacherNameEdit->setPlaceholderText(QStringLiteral("Öğretmen Adı Soyadı..."));
+    m_newTeacherNameEdit->setPlaceholderText(QStringLiteral("Ad Soyad"));
     m_newTeacherBranchEdit = new QLineEdit(teacherPage);
-    m_newTeacherBranchEdit->setPlaceholderText(QStringLiteral("Branş (Örn: Matematik)..."));
+    m_newTeacherBranchEdit->setPlaceholderText(QStringLiteral("Branş"));
     auto* btnAddTch = new QPushButton(QStringLiteral("+ Ekle"), teacherPage);
+    btnAddTch->setProperty("variant", QStringLiteral("primary"));
     auto* btnDelTch = new QPushButton(QStringLiteral("Sil"), teacherPage);
+    btnDelTch->setProperty("variant", QStringLiteral("danger"));
     tchAddRow->addWidget(m_newTeacherNameEdit, 1);
     tchAddRow->addWidget(m_newTeacherBranchEdit, 1);
     tchAddRow->addWidget(btnAddTch);
@@ -145,87 +182,92 @@ TimetablePanel::TimetablePanel(QWidget* parent)
     tchV->addLayout(tchAddRow);
 
     m_teacherList = new QListWidget(teacherPage);
-    m_teacherList->setMaximumHeight(130);
+    m_teacherList->setMaximumHeight(128);
     tchV->addWidget(m_teacherList);
 
-    auto* availGroup = new QGroupBox(QStringLiteral("Seçili Öğretmenin Müsaitlik / Kapalı Saat Tablosu (Tıklayarak Aç/Kapat)"), teacherPage);
-    auto* availV = new QVBoxLayout(availGroup);
+    auto* lblAvail = new QLabel(QStringLiteral("MÜSAİTLİK TABLOSU (TIKLAYARAK AÇ / KAPAT)"), teacherPage);
+    lblAvail->setProperty("sectionTitle", true);
+    tchV->addWidget(lblAvail);
+
     auto* maxDailyRow = new QHBoxLayout();
-    m_teacherMaxDailySpin = new QSpinBox(availGroup);
+    maxDailyRow->setSpacing(6);
+    m_teacherMaxDailySpin = new QSpinBox(teacherPage);
     m_teacherMaxDailySpin->setRange(1, 14);
     m_teacherMaxDailySpin->setValue(7);
-    auto* btnCloseDay = new QPushButton(QStringLiteral("Seçili Günü Tamamen Kapat/Aç"), availGroup);
-    maxDailyRow->addWidget(new QLabel(QStringLiteral("Günlük Maksimum Ders:"), availGroup));
+    auto* btnCloseDay = new QPushButton(QStringLiteral("Günü Kapat/Aç"), teacherPage);
+    btnCloseDay->setProperty("variant", QStringLiteral("ghost"));
+    maxDailyRow->addWidget(new QLabel(QStringLiteral("Günlük Maks:"), teacherPage));
     maxDailyRow->addWidget(m_teacherMaxDailySpin);
     maxDailyRow->addStretch(1);
     maxDailyRow->addWidget(btnCloseDay);
-    availV->addLayout(maxDailyRow);
+    tchV->addLayout(maxDailyRow);
 
-    m_availabilityTable = new QTableWidget(0, 0, availGroup);
+    m_availabilityTable = new QTableWidget(0, 0, teacherPage);
     m_availabilityTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_availabilityTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    availV->addWidget(m_availabilityTable, 1);
-    tchV->addWidget(availGroup, 1);
+    tchV->addWidget(m_availabilityTable, 1);
 
-    setupTabs->addTab(teacherPage, QStringLiteral("2. Öğretmenler ve Kısıtlar"));
+    setupTabs->addTab(teacherPage, QStringLiteral("2. Öğretmenler"));
 
-    // Tab 3: Course Assignments (Ders Atamaları & Blok Kuralı)
+    // Sekme 3: Ders Atamaları
     auto* assignPage = new QWidget(setupTabs);
     auto* asgV = new QVBoxLayout(assignPage);
+    asgV->setContentsMargins(6, 10, 6, 6);
+    asgV->setSpacing(8);
 
-    auto* asgFormGroup = new QGroupBox(QStringLiteral("Sınıfa Ders ve Öğretmen Ata"), assignPage);
-    auto* asgForm = new QFormLayout(asgFormGroup);
-    m_assignClassCombo = new QComboBox(asgFormGroup);
-    m_assignSubjectEdit = new QLineEdit(asgFormGroup);
-    m_assignSubjectEdit->setPlaceholderText(QStringLiteral("Örn: Matematik, Türk Dili ve Edebiyatı, Fizik..."));
-    m_assignTeacherCombo = new QComboBox(asgFormGroup);
-    m_assignRoomCombo = new QComboBox(asgFormGroup);
+    auto* lblAsg = new QLabel(QStringLiteral("YENİ DERS ATAMASI"), assignPage);
+    lblAsg->setProperty("sectionTitle", true);
+    asgV->addWidget(lblAsg);
+
+    auto* asgForm = new QFormLayout();
+    asgForm->setSpacing(6);
+    m_assignClassCombo = new QComboBox(assignPage);
+    m_assignSubjectEdit = new QLineEdit(assignPage);
+    m_assignSubjectEdit->setPlaceholderText(QStringLiteral("Örn: Matematik, Fizik, Edebiyat"));
+    m_assignTeacherCombo = new QComboBox(assignPage);
+    m_assignRoomCombo = new QComboBox(assignPage);
 
     auto* hoursBlockRow = new QHBoxLayout();
-    m_assignHoursSpin = new QSpinBox(asgFormGroup);
+    hoursBlockRow->setSpacing(6);
+    m_assignHoursSpin = new QSpinBox(assignPage);
     m_assignHoursSpin->setRange(1, 16);
     m_assignHoursSpin->setValue(4);
     m_assignHoursSpin->setSuffix(QStringLiteral(" Saat"));
 
-    m_assignPatternCombo = new QComboBox(asgFormGroup);
+    m_assignPatternCombo = new QComboBox(assignPage);
     m_assignPatternCombo->setEditable(true);
     m_assignPatternCombo->addItems({
-        QStringLiteral("2+2"),
-        QStringLiteral("2+2+2"),
-        QStringLiteral("2+2+1"),
-        QStringLiteral("2+1+1"),
-        QStringLiteral("2+1"),
-        QStringLiteral("2"),
-        QStringLiteral("1+1"),
-        QStringLiteral("1")
+        QStringLiteral("2+2"), QStringLiteral("2+2+2"), QStringLiteral("2+2+1"),
+        QStringLiteral("2+1+1"), QStringLiteral("2+1"), QStringLiteral("2"),
+        QStringLiteral("1+1"), QStringLiteral("1")
     });
     hoursBlockRow->addWidget(m_assignHoursSpin);
-    hoursBlockRow->addWidget(new QLabel(QStringLiteral("Blok Dağılımı:"), asgFormGroup));
+    hoursBlockRow->addWidget(new QLabel(QStringLiteral("Blok:"), assignPage));
     hoursBlockRow->addWidget(m_assignPatternCombo, 1);
 
     auto* asgBtnRow = new QHBoxLayout();
-    auto* btnAddAssign = new QPushButton(QStringLiteral("+ Ders Ataması Ekle"), asgFormGroup);
-    btnAddAssign->setStyleSheet(QStringLiteral("background-color: #2563EB; color: white; font-weight: 600;"));
-    auto* btnDelAssign = new QPushButton(QStringLiteral("Seçili Atamayı Sil"), asgFormGroup);
+    asgBtnRow->setSpacing(6);
+    auto* btnAddAssign = new QPushButton(QStringLiteral("+ Atama Ekle"), assignPage);
+    btnAddAssign->setProperty("variant", QStringLiteral("primary"));
+    auto* btnDelAssign = new QPushButton(QStringLiteral("Seçiliyi Sil"), assignPage);
+    btnDelAssign->setProperty("variant", QStringLiteral("danger"));
     asgBtnRow->addWidget(btnAddAssign, 1);
     asgBtnRow->addWidget(btnDelAssign);
 
     asgForm->addRow(QStringLiteral("Sınıf:"), m_assignClassCombo);
-    asgForm->addRow(QStringLiteral("Ders Adı:"), m_assignSubjectEdit);
+    asgForm->addRow(QStringLiteral("Ders:"), m_assignSubjectEdit);
     asgForm->addRow(QStringLiteral("Öğretmen:"), m_assignTeacherCombo);
-    asgForm->addRow(QStringLiteral("Özel Derslik:"), m_assignRoomCombo);
-    asgForm->addRow(QStringLiteral("Haftalık Saat:"), hoursBlockRow);
+    asgForm->addRow(QStringLiteral("Derslik:"), m_assignRoomCombo);
+    asgForm->addRow(QStringLiteral("Saat / Blok:"), hoursBlockRow);
     asgForm->addRow(asgBtnRow);
-    asgV->addWidget(asgFormGroup);
+    asgV->addLayout(asgForm);
 
     m_assignmentsTable = new QTableWidget(0, 5, assignPage);
     m_assignmentsTable->setHorizontalHeaderLabels({
-        QStringLiteral("Sınıf"),
-        QStringLiteral("Ders"),
-        QStringLiteral("Öğretmen"),
-        QStringLiteral("Saat"),
-        QStringLiteral("Blok")
+        QStringLiteral("Sınıf"), QStringLiteral("Ders"), QStringLiteral("Öğretmen"),
+        QStringLiteral("Saat"), QStringLiteral("Blok")
     });
+    m_assignmentsTable->verticalHeader()->setVisible(false);
     m_assignmentsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_assignmentsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_assignmentsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -234,30 +276,33 @@ TimetablePanel::TimetablePanel(QWidget* parent)
     setupTabs->addTab(assignPage, QStringLiteral("3. Ders Atamaları"));
 
     // =========================================================================
-    // RIGHT: Interactive Weekly Timetable Grid (Class / Teacher / Room Views)
+    // SAĞ: HAFTALIK DERS PROGRAMI KARTI
     // =========================================================================
-    auto* rightPane = new QWidget(split);
-    auto* rightV = new QVBoxLayout(rightPane);
-    rightV->setContentsMargins(0, 0, 0, 0);
+    auto* rightCard = new QFrame(split);
+    rightCard->setProperty("card", true);
+    auto* rightV = new QVBoxLayout(rightCard);
+    rightV->setContentsMargins(12, 10, 12, 12);
+    rightV->setSpacing(8);
 
     auto* filterRow = new QHBoxLayout();
-    m_viewModeCombo = new QComboBox(rightPane);
+    filterRow->setSpacing(8);
+    m_viewModeCombo = new QComboBox(rightCard);
     m_viewModeCombo->addItems({
-        QStringLiteral("Sınıf Ders Programı Görünümü"),
-        QStringLiteral("Öğretmen Ders Programı Görünümü"),
-        QStringLiteral("Derslik / Lab Programı Görünümü")
+        QStringLiteral("Sınıf Programı"),
+        QStringLiteral("Öğretmen Programı"),
+        QStringLiteral("Derslik Programı")
     });
-    m_viewEntityCombo = new QComboBox(rightPane);
-    m_swapHintLabel = new QLabel(QStringLiteral("İpucu: Bir ders bloğuna tıklayıp ardından hedef saate tıklayarak çakışma kontrolüyle yer değiştirebilirsiniz."), rightPane);
+    m_viewEntityCombo = new QComboBox(rightCard);
+    m_swapHintLabel = new QLabel(
+        QStringLiteral("Yer değiştirmek için önce bir derse, ardından hedef saate tıklayın."), rightCard);
+    m_swapHintLabel->setProperty("muted", true);
 
-    filterRow->addWidget(new QLabel(QStringLiteral("Görünüm:"), rightPane));
     filterRow->addWidget(m_viewModeCombo);
-    filterRow->addWidget(new QLabel(QStringLiteral("Seçim:"), rightPane));
     filterRow->addWidget(m_viewEntityCombo, 1);
     rightV->addLayout(filterRow);
     rightV->addWidget(m_swapHintLabel);
 
-    m_timetableGrid = new QTableWidget(0, 0, rightPane);
+    m_timetableGrid = new QTableWidget(0, 0, rightCard);
     m_timetableGrid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_timetableGrid->setSelectionMode(QAbstractItemView::SingleSelection);
     m_timetableGrid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -267,10 +312,13 @@ TimetablePanel::TimetablePanel(QWidget* parent)
     split->setStretchFactor(0, 2);
     split->setStretchFactor(1, 3);
 
-    // Wire signals
+    // =========================================================================
+    // BAĞLANTILAR
+    // =========================================================================
     connect(m_daysCombo, &QComboBox::currentIndexChanged, this, &TimetablePanel::onGridDimensionsChanged);
     connect(m_periodsSpin, &QSpinBox::valueChanged, this, &TimetablePanel::onGridDimensionsChanged);
     connect(btnSolve, &QPushButton::clicked, this, &TimetablePanel::runAutoSolver);
+    connect(btnPdfQuick, &QPushButton::clicked, this, &TimetablePanel::exportAllToPdfDialog);
 
     connect(btnAddCls, &QPushButton::clicked, this, &TimetablePanel::addClassGroup);
     connect(btnDelCls, &QPushButton::clicked, this, &TimetablePanel::removeSelectedClassGroup);
@@ -315,11 +363,6 @@ TimetablePanel::TimetablePanel(QWidget* parent)
     connect(m_viewModeCombo, &QComboBox::currentIndexChanged, this, &TimetablePanel::refreshViewEntityCombo);
     connect(m_viewEntityCombo, &QComboBox::currentIndexChanged, this, &TimetablePanel::refreshTimetableGrid);
     connect(m_timetableGrid, &QTableWidget::cellClicked, this, &TimetablePanel::onTimetableGridCellClicked);
-
-    connect(btnOpen, &QPushButton::clicked, this, &TimetablePanel::openProjectDialog);
-    connect(btnSave, &QPushButton::clicked, this, &TimetablePanel::saveProjectDialog);
-    connect(btnPdf, &QPushButton::clicked, this, &TimetablePanel::exportAllToPdfDialog);
-    connect(btnPrint, &QPushButton::clicked, this, &TimetablePanel::printCurrentTimetableDialog);
 
     populateSampleEditableSchoolIfEmpty();
     setDataset(m_data);

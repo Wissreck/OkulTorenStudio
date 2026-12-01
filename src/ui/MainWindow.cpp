@@ -17,7 +17,7 @@ namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.1.0 — Tasarım, Sunum, Fotoğraf, Zil Planı, Sınıf Programı ve Dilekçe Stüdyosu"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.2.0"));
     resize(1500, 910);
 
     m_audioEngine = new AudioEngine(this);
@@ -38,17 +38,17 @@ MainWindow::MainWindow(QWidget* parent)
             });
 
     // =========================================================================
-    // Menu Bar: Dosya -> Yeni (Browser-style New Tab) & Görünüm -> Tema (4 Themes)
+    // Menu Bar
     // =========================================================================
     auto* fileMenu = menuBar()->addMenu(QStringLiteral("&Dosya"));
     auto* newSubMenu = fileMenu->addMenu(QStringLiteral("Yeni"));
-    auto* actNewDesign = newSubMenu->addAction(QStringLiteral("Yeni Sunum / Tasarım Sekmesi"));
+    auto* actNewDesign = newSubMenu->addAction(QStringLiteral("Sunum / Tasarım Sekmesi"));
     actNewDesign->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
-    auto* actNewPosterA4 = newSubMenu->addAction(QStringLiteral("Yeni A4 Afiş / Belge Sekmesi"));
-    auto* actNewPhoto = newSubMenu->addAction(QStringLiteral("Yeni Fotoğraf Editörü Sekmesi"));
-    auto* actNewBell = newSubMenu->addAction(QStringLiteral("Yeni Ders ve Zil Planlayıcısı Sekmesi"));
-    auto* actNewTimetable = newSubMenu->addAction(QStringLiteral("Yeni Sınıf / Ders Dağıtım Programı Sekmesi"));
-    auto* actNewPetition = newSubMenu->addAction(QStringLiteral("Yeni Dilekçe Taslağı Stüdyosu Sekmesi"));
+    auto* actNewPosterA4 = newSubMenu->addAction(QStringLiteral("A4 Afiş / Belge Sekmesi"));
+    auto* actNewPhoto = newSubMenu->addAction(QStringLiteral("Fotoğraf Editörü Sekmesi"));
+    auto* actNewBell = newSubMenu->addAction(QStringLiteral("Ders ve Zil Planı Sekmesi"));
+    auto* actNewTimetable = newSubMenu->addAction(QStringLiteral("Sınıf Ders Programı Sekmesi"));
+    auto* actNewPetition = newSubMenu->addAction(QStringLiteral("Dilekçe Taslağı Sekmesi"));
 
     fileMenu->addSeparator();
     auto* actOpenDoc = fileMenu->addAction(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."));
@@ -57,7 +57,7 @@ MainWindow::MainWindow(QWidget* parent)
     fileMenu->addSeparator();
     auto* actQuit = fileMenu->addAction(QStringLiteral("Çıkış"));
 
-    auto* viewMenu = menuBar()->addMenu(QStringLiteral("&Görünüm (Tema)"));
+    auto* viewMenu = menuBar()->addMenu(QStringLiteral("&Tema"));
     auto* themeGroup = new QActionGroup(this);
     themeGroup->setExclusive(true);
 
@@ -66,15 +66,16 @@ MainWindow::MainWindow(QWidget* parent)
         act->setCheckable(true);
         act->setChecked(checked);
         themeGroup->addAction(act);
+        m_themeActions[static_cast<size_t>(theme)] = act;
         connect(act, &QAction::triggered, this, [this, theme]() { applyAppTheme(theme); });
     };
     addThemeAction(AppTheme::CleanLight, true);
     addThemeAction(AppTheme::DarkStudio, false);
-    addThemeAction(AppTheme::SoftSlateBlue, false);
+    addThemeAction(AppTheme::OceanSlate, false);
     addThemeAction(AppTheme::WarmPaper, false);
 
     auto* stageMenu = menuBar()->addMenu(QStringLiteral("&Sunum"));
-    auto* actStartF5 = stageMenu->addAction(QStringLiteral("Sunucu ve Sunum Ekranını Başlat (F5)"));
+    auto* actStartF5 = stageMenu->addAction(QStringLiteral("Sunumu Başlat (F5)"));
     actStartF5->setShortcut(QKeySequence(Qt::Key_F5));
 
     // =========================================================================
@@ -87,18 +88,22 @@ MainWindow::MainWindow(QWidget* parent)
     setCentralWidget(m_tabs);
 
     auto* cornerPlus = new QToolButton(m_tabs);
-    cornerPlus->setText(QStringLiteral(" + Yeni Sekme "));
+    cornerPlus->setText(QStringLiteral(" + Yeni Sekme ▾ "));
+    cornerPlus->setProperty("variant", QStringLiteral("primary"));
     cornerPlus->setPopupMode(QToolButton::InstantPopup);
     cornerPlus->setMenu(newSubMenu);
     m_tabs->setCornerWidget(cornerPlus, Qt::TopLeftCorner);
 
-    auto* themeCombo = new QComboBox(m_tabs);
+    m_themeCombo = new QComboBox(m_tabs);
     for (int i = 0; i <= static_cast<int>(AppTheme::WarmPaper); ++i) {
-        themeCombo->addItem(QStringLiteral("Tema: ") + ThemeManager::themeDisplayName(static_cast<AppTheme>(i)), i);
+        m_themeCombo->addItem(ThemeManager::themeDisplayName(static_cast<AppTheme>(i)), i);
     }
-    m_tabs->setCornerWidget(themeCombo, Qt::TopRightCorner);
-    connect(themeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        applyAppTheme(static_cast<AppTheme>(idx));
+    m_themeCombo->setMinimumWidth(148);
+    m_tabs->setCornerWidget(m_themeCombo, Qt::TopRightCorner);
+    connect(m_themeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (!m_syncingTheme) {
+            applyAppTheme(static_cast<AppTheme>(idx));
+        }
     });
 
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onTabCloseRequested);
@@ -126,10 +131,10 @@ MainWindow::MainWindow(QWidget* parent)
     });
 
     connect(m_audioEngine, &AudioEngine::statusChanged, this, [this](const QString& st, bool) {
-        statusBar()->showMessage(QStringLiteral("Ses Durumu: ") + st);
+        statusBar()->showMessage(st);
     });
 
-    statusBar()->showMessage(QStringLiteral("Hazır — Dosya > Yeni menüsünden veya '+ Yeni Sekme' butonundan Tasarım, Fotoğraf, Zil Planı, Sınıf Programı veya Dilekçe sekmesi açabilirsiniz."));
+    statusBar()->showMessage(QStringLiteral("Hazır"));
 
     openNewDesignTab(PagePreset::Presentation_16_9, QStringLiteral("Tasarım 1"));
 }
@@ -146,7 +151,25 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::applyAppTheme(AppTheme theme) {
+    m_syncingTheme = true;
     ThemeManager::applyTheme(qobject_cast<QApplication*>(QApplication::instance()), theme);
+    const int idx = static_cast<int>(theme);
+    if (m_themeCombo && m_themeCombo->currentIndex() != idx) {
+        m_themeCombo->setCurrentIndex(idx);
+    }
+    if (idx >= 0 && idx < 4 && m_themeActions[static_cast<size_t>(idx)]) {
+        m_themeActions[static_cast<size_t>(idx)]->setChecked(true);
+    }
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (auto* ed = qobject_cast<SlideEditorPanel*>(m_tabs->widget(i))) {
+                ed->refreshCanvasTheme();
+            } else if (QWidget* w = m_tabs->widget(i)) {
+                w->update();
+            }
+        }
+    }
+    m_syncingTheme = false;
 }
 
 SlideEditorPanel* MainWindow::openNewDesignTab(PagePreset preset, const QString& title) {

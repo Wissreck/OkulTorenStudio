@@ -6,10 +6,12 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFontComboBox>
+#include <QLabel>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QWidget>
 
 namespace OkulToren {
@@ -33,6 +35,11 @@ private:
     bool m_showAnimations = true;
     bool m_updatingUi = false;
     QString m_boundElementId;
+
+    QTabWidget* m_tabs = nullptr;
+    QLabel* m_selectionHint = nullptr;
+    QWidget* m_styleElementBox = nullptr;
+    QWidget* m_layoutElementBox = nullptr;
 
     // Layer list
     QListWidget* m_layerList = nullptr;

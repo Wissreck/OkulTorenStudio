@@ -12,8 +12,11 @@
 #include "ui/ThemeManager.hpp"
 #include "ui/TimetablePanel.hpp"
 
+#include <QAction>
+#include <QComboBox>
 #include <QMainWindow>
 #include <QTabWidget>
+#include <array>
 
 namespace OkulToren {
 
@@ -44,6 +47,10 @@ private:
     BellScheduleEngine* m_bellEngine = nullptr;
 
     QTabWidget* m_tabs = nullptr;
+    QComboBox* m_themeCombo = nullptr;
+    std::array<QAction*, 4> m_themeActions{};
+    bool m_syncingTheme = false;
+
     PresentationWindow* m_presentationWindow = nullptr;
     PresenterWindow* m_presenterWindow = nullptr;
     int m_designTabCounter = 0;
