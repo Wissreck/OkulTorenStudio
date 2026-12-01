@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
@@ -16,9 +17,11 @@ CanvasView::CanvasView(CanvasScene* scene, QWidget* parent)
     : QGraphicsView(scene, parent), m_canvasScene(scene) {
     setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
     setDragMode(QGraphicsView::RubberBandDrag);
-    setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+    setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     if (m_canvasScene) {
         connect(m_canvasScene, &CanvasScene::inlineEditRequested, this, &CanvasView::onInlineEditRequested);
@@ -26,17 +29,24 @@ CanvasView::CanvasView(CanvasScene* scene, QWidget* parent)
 }
 
 void CanvasView::fitPageInView() {
-    if (!m_canvasScene) return;
+    if (!m_canvasScene || m_fitting) return;
+    if (viewport()->width() < 20 || viewport()->height() < 20) return;
+    m_fitting = true;
     m_autoFitOnResize = true;
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     const QRectF target = m_canvasScene->pageRect().adjusted(-45.0, -45.0, 45.0, 45.0);
     fitInView(target, Qt::KeepAspectRatio);
     const double scaleX = transform().m11();
     m_zoomPercent = std::clamp(static_cast<int>(std::round(scaleX * 100.0)), 10, 500);
+    m_fitting = false;
     emit zoomChanged(m_zoomPercent);
 }
 
 void CanvasView::setZoomPercent(int percent) {
     m_autoFitOnResize = false;
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_zoomPercent = std::clamp(percent, 15, 400);
     const double s = m_zoomPercent / 100.0;
     QTransform tr;
@@ -64,8 +74,14 @@ void CanvasView::wheelEvent(QWheelEvent* event) {
 
 void CanvasView::resizeEvent(QResizeEvent* event) {
     QGraphicsView::resizeEvent(event);
-    if (m_autoFitOnResize) {
-        fitPageInView();
+    if (m_autoFitOnResize && !m_fitting && !m_fitScheduled) {
+        m_fitScheduled = true;
+        QTimer::singleShot(0, this, [this]() {
+            m_fitScheduled = false;
+            if (m_autoFitOnResize) {
+                fitPageInView();
+            }
+        });
     }
 }
 

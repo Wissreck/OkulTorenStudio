@@ -39,6 +39,8 @@ private:
     CanvasScene* m_canvasScene = nullptr;
     int m_zoomPercent = 50;
     bool m_autoFitOnResize = true;
+    bool m_fitting = false;
+    bool m_fitScheduled = false;
 
     bool m_smartPatchActive = false;
     bool m_draggingPatch = false;

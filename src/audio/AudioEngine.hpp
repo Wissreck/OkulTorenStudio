@@ -59,6 +59,8 @@ private slots:
     void onSilenceSecondTick();
 
 private:
+    void ensureMainPlayerInitialized();
+    void ensureBgPlayerInitialized();
     void applyBackgroundEffectiveVolume();
 
     QMediaPlayer* m_mainPlayer = nullptr;

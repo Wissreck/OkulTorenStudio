@@ -3,14 +3,17 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QIcon>
 #include <QImage>
 #include <QPainter>
 #include <QTimer>
 
 int main(int argc, char* argv[]) {
+    Q_INIT_RESOURCE(resources);
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("OkulTorenStudio"));
-    app.setApplicationVersion(QStringLiteral("2.2.0"));
+    app.setApplicationVersion(QStringLiteral("2.2.1"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     OkulToren::ThemeManager::applyTheme(&app, OkulToren::AppTheme::CleanLight);
 
     OkulToren::MainWindow window;
@@ -23,6 +26,10 @@ int main(int argc, char* argv[]) {
         QDir().mkpath(outDir);
 
         QTimer::singleShot(350, &window, [&]() {
+            app.processEvents();
+            window.grab().save(QDir(outDir).filePath(QStringLiteral("00_ana_menu.png")));
+
+            window.openNewDesignTab(OkulToren::PagePreset::Presentation_16_9, QStringLiteral("Tasarım 1"));
             app.processEvents();
             window.grab().save(QDir(outDir).filePath(QStringLiteral("01_sade_tasarim_studyosu.png")));
 

@@ -6,26 +6,31 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QIcon>
 #include <QKeySequence>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QSettings>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QToolButton>
 
 namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.2.0"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.2.1"));
+    setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     resize(1500, 910);
 
     m_audioEngine = new AudioEngine(this);
     m_bellEngine = new BellScheduleEngine(this);
     m_bellEngine->startMonitoring();
 
-    m_presentationWindow = new PresentationWindow(m_audioEngine);
-    m_presenterWindow = new PresenterWindow(m_audioEngine, m_presentationWindow);
+    // PresentationWindow & PresenterWindow are lazy-initialized when F5 / Sunumu Başlat is triggered,
+    // avoiding unnecessary hidden QVideoWidget / QMediaPlayer initialization on startup.
 
     connect(m_bellEngine, &BellScheduleEngine::bellTriggered, this,
             [this](const QString& lessonTitle, bool isEntry, const QString& audioPath) {
@@ -52,8 +57,10 @@ MainWindow::MainWindow(QWidget* parent)
 
     fileMenu->addSeparator();
     auto* actOpenDoc = fileMenu->addAction(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."));
+    actOpenDoc->setShortcut(QKeySequence::Open);
     auto* actOpenProj = fileMenu->addAction(QStringLiteral("Proje Aç (.toren)..."));
     auto* actSaveProj = fileMenu->addAction(QStringLiteral("Proje Kaydet (.toren)..."));
+    actSaveProj->setShortcut(QKeySequence::Save);
     fileMenu->addSeparator();
     auto* actQuit = fileMenu->addAction(QStringLiteral("Çıkış"));
 
@@ -79,7 +86,7 @@ MainWindow::MainWindow(QWidget* parent)
     actStartF5->setShortcut(QKeySequence(Qt::Key_F5));
 
     // =========================================================================
-    // Browser-Style Closable Tab Widget + "+" New Tab Menu Button + Theme Combo
+    // Browser-Style Closable Tab Widget + Dedicated "+" Menu + Theme Combo
     // =========================================================================
     m_tabs = new QTabWidget(this);
     m_tabs->setTabsClosable(true);
@@ -87,11 +94,21 @@ MainWindow::MainWindow(QWidget* parent)
     m_tabs->setDocumentMode(true);
     setCentralWidget(m_tabs);
 
+    // Use a dedicated QMenu for cornerPlus (never share a QMenuBar submenu directly with a QToolButton!)
     auto* cornerPlus = new QToolButton(m_tabs);
     cornerPlus->setText(QStringLiteral(" + Yeni Sekme ▾ "));
     cornerPlus->setProperty("variant", QStringLiteral("primary"));
     cornerPlus->setPopupMode(QToolButton::InstantPopup);
-    cornerPlus->setMenu(newSubMenu);
+    auto* cornerMenu = new QMenu(cornerPlus);
+    cornerMenu->addAction(actNewDesign);
+    cornerMenu->addAction(actNewPosterA4);
+    cornerMenu->addAction(actNewPhoto);
+    cornerMenu->addAction(actNewBell);
+    cornerMenu->addAction(actNewTimetable);
+    cornerMenu->addAction(actNewPetition);
+    cornerMenu->addSeparator();
+    cornerMenu->addAction(actOpenDoc);
+    cornerPlus->setMenu(cornerMenu);
     m_tabs->setCornerWidget(cornerPlus, Qt::TopLeftCorner);
 
     m_themeCombo = new QComboBox(m_tabs);
@@ -108,6 +125,27 @@ MainWindow::MainWindow(QWidget* parent)
 
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onTabCloseRequested);
 
+    // =========================================================================
+    // Permanent Tab 0: Ana Menü (HomePanel)
+    // =========================================================================
+    m_homePanel = new HomePanel(m_tabs);
+    m_tabs->addTab(m_homePanel, QStringLiteral("Ana Menü"));
+    if (m_tabs->tabBar()) {
+        m_tabs->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
+        m_tabs->tabBar()->setTabButton(0, QTabBar::LeftSide, nullptr);
+    }
+
+    connect(m_homePanel, &HomePanel::openExternalFileRequested, this, &MainWindow::openExternalFileDialog);
+    connect(m_homePanel, &HomePanel::openProjectRequested, this, &MainWindow::onOpenProjectDialog);
+    connect(m_homePanel, &HomePanel::openRecentFileRequested, this, &MainWindow::openFileByPath);
+    connect(m_homePanel, &HomePanel::clearRecentFilesRequested, this, &MainWindow::clearRecentFiles);
+    connect(m_homePanel, &HomePanel::newPresentationRequested, this, [this]() { openNewDesignTab(PagePreset::Presentation_16_9); });
+    connect(m_homePanel, &HomePanel::newPosterA4Requested, this, [this]() { openNewDesignTab(PagePreset::Poster_A4_Portrait, QStringLiteral("A4 Afiş")); });
+    connect(m_homePanel, &HomePanel::newPhotoEditorRequested, this, [this]() { openNewPhotoEditorTab(); });
+    connect(m_homePanel, &HomePanel::newBellScheduleRequested, this, [this]() { openNewBellScheduleTab(); });
+    connect(m_homePanel, &HomePanel::newTimetableRequested, this, [this]() { openNewTimetableTab(); });
+    connect(m_homePanel, &HomePanel::newPetitionRequested, this, [this]() { openNewPetitionTab(); });
+
     // Wire menu actions
     connect(actNewDesign, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Presentation_16_9); });
     connect(actNewPosterA4, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Poster_A4_Portrait, QStringLiteral("A4 Afiş")); });
@@ -116,11 +154,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(actNewTimetable, &QAction::triggered, this, [this]() { openNewTimetableTab(); });
     connect(actNewPetition, &QAction::triggered, this, [this]() { openNewPetitionTab(); });
 
-    connect(actOpenDoc, &QAction::triggered, this, [this]() {
-        SlideEditorPanel* ed = activeDesignPanel();
-        if (!ed) ed = openNewDesignTab(PagePreset::Presentation_16_9);
-        ed->openAnyFileDialog();
-    });
+    connect(actOpenDoc, &QAction::triggered, this, &MainWindow::openExternalFileDialog);
     connect(actOpenProj, &QAction::triggered, this, &MainWindow::onOpenProjectDialog);
     connect(actSaveProj, &QAction::triggered, this, &MainWindow::onSaveProjectDialog);
     connect(actQuit, &QAction::triggered, this, &QWidget::close);
@@ -134,9 +168,8 @@ MainWindow::MainWindow(QWidget* parent)
         statusBar()->showMessage(st);
     });
 
+    loadRecentFiles();
     statusBar()->showMessage(QStringLiteral("Hazır"));
-
-    openNewDesignTab(PagePreset::Presentation_16_9, QStringLiteral("Tasarım 1"));
 }
 
 MainWindow::~MainWindow() {
@@ -170,6 +203,93 @@ void MainWindow::applyAppTheme(AppTheme theme) {
         }
     }
     m_syncingTheme = false;
+}
+
+void MainWindow::loadRecentFiles() {
+    QSettings settings(QStringLiteral("OkulTorenStudio"), QStringLiteral("OkulTorenStudio"));
+    const QStringList stored = settings.value(QStringLiteral("recentFiles")).toStringList();
+    m_recentFiles.clear();
+    for (const QString& p : stored) {
+        if (QFileInfo::exists(p) && !m_recentFiles.contains(p)) {
+            m_recentFiles.append(p);
+        }
+    }
+    if (m_homePanel) {
+        m_homePanel->setRecentFiles(m_recentFiles);
+    }
+}
+
+void MainWindow::recordRecentFile(const QString& filePath) {
+    if (filePath.isEmpty()) return;
+    m_recentFiles.removeAll(filePath);
+    m_recentFiles.prepend(filePath);
+    while (m_recentFiles.size() > 10) {
+        m_recentFiles.removeLast();
+    }
+    QSettings settings(QStringLiteral("OkulTorenStudio"), QStringLiteral("OkulTorenStudio"));
+    settings.setValue(QStringLiteral("recentFiles"), m_recentFiles);
+    if (m_homePanel) {
+        m_homePanel->setRecentFiles(m_recentFiles);
+    }
+}
+
+void MainWindow::clearRecentFiles() {
+    m_recentFiles.clear();
+    QSettings settings(QStringLiteral("OkulTorenStudio"), QStringLiteral("OkulTorenStudio"));
+    settings.remove(QStringLiteral("recentFiles"));
+    if (m_homePanel) {
+        m_homePanel->setRecentFiles(m_recentFiles);
+    }
+}
+
+void MainWindow::openExternalFileDialog() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Dosya Aç (Sunum, PDF, SVG, Görsel veya Proje)"), QString(),
+        QStringLiteral("Tüm Desteklenenler (*.pptx *.ppt *.odp *.pdf *.svg *.odg *.png *.jpg *.jpeg *.webp *.bmp *.toren);;"
+                       "PowerPoint ve Impress (*.pptx *.ppt *.odp);;"
+                       "PDF Belgesi (*.pdf);;"
+                       "SVG Vektör / Çizim (*.svg *.odg);;"
+                       "Görseller (*.png *.jpg *.jpeg *.webp *.bmp);;"
+                       "OkulToren Projesi (*.toren)"));
+    if (path.isEmpty()) return;
+    openFileByPath(path);
+}
+
+void MainWindow::openFileByPath(const QString& filePath) {
+    const QFileInfo fi(filePath);
+    if (!fi.exists()) {
+        QMessageBox::warning(this, QStringLiteral("Dosya Bulunamadı"),
+                             QStringLiteral("Dosya bulunamadı:\n") + filePath);
+        return;
+    }
+
+    const QString ext = fi.suffix().toLower();
+    if (ext == QStringLiteral("toren")) {
+        ProjectData loaded;
+        QString err;
+        if (!ProjectSerializer::loadProject(filePath, loaded, &err)) {
+            QMessageBox::warning(this, QStringLiteral("Proje Açılamadı"), err);
+            return;
+        }
+        m_currentProjectPath = filePath;
+        SlideEditorPanel* ed = openNewDesignTab(loaded.pagePreset, loaded.projectTitle);
+        ed->setSlides(loaded.slides);
+        recordRecentFile(filePath);
+        return;
+    }
+
+    SlideEditorPanel* ed = openNewDesignTab(PagePreset::Presentation_16_9, fi.baseName());
+    QString err;
+    if (!ed->loadFromFile(filePath, &err)) {
+        const int idx = m_tabs->indexOf(ed);
+        if (idx > 0) {
+            m_tabs->removeTab(idx);
+            ed->deleteLater();
+        }
+        QMessageBox::warning(this, QStringLiteral("Dosya Açılamadı"), err);
+        return;
+    }
+    recordRecentFile(filePath);
 }
 
 SlideEditorPanel* MainWindow::openNewDesignTab(PagePreset preset, const QString& title) {
@@ -239,8 +359,10 @@ PetitionPanel* MainWindow::openNewPetitionTab(const QString& title) {
 }
 
 void MainWindow::onTabCloseRequested(int index) {
+    if (index == 0 && m_tabs->widget(0) == m_homePanel) {
+        return; // Ana Menü sekmesi sabit kalır
+    }
     if (m_tabs->count() <= 1) {
-        QMessageBox::information(this, QStringLiteral("Bilgi"), QStringLiteral("En az bir açık sekme bulunmalıdır."));
         return;
     }
     QWidget* w = m_tabs->widget(index);
@@ -262,6 +384,12 @@ SlideEditorPanel* MainWindow::activeDesignPanel() const {
 
 void MainWindow::launchDualScreenStage(SlideEditorPanel* editor, int startSlideIndex) {
     if (!editor) return;
+    if (!m_presentationWindow) {
+        m_presentationWindow = new PresentationWindow(m_audioEngine);
+    }
+    if (!m_presenterWindow) {
+        m_presenterWindow = new PresenterWindow(m_audioEngine, m_presentationWindow);
+    }
     m_presenterWindow->launchSession(editor->exportSlides(), startSlideIndex, QString());
 }
 
@@ -270,16 +398,7 @@ void MainWindow::onOpenProjectDialog() {
         this, QStringLiteral("Proje Aç"), QString(),
         QStringLiteral("OkulToren Projesi (*.toren)"));
     if (path.isEmpty()) return;
-
-    ProjectData loaded;
-    QString err;
-    if (!ProjectSerializer::loadProject(path, loaded, &err)) {
-        QMessageBox::warning(this, QStringLiteral("Proje Açılamadı"), err);
-        return;
-    }
-    m_currentProjectPath = path;
-    SlideEditorPanel* ed = openNewDesignTab(loaded.pagePreset, loaded.projectTitle);
-    ed->setSlides(loaded.slides);
+    openFileByPath(path);
 }
 
 void MainWindow::onSaveProjectDialog() {
@@ -301,6 +420,7 @@ void MainWindow::onSaveProjectDialog() {
         QMessageBox::warning(this, QStringLiteral("Hata"), err);
     } else {
         m_currentProjectPath = path;
+        recordRecentFile(path);
     }
 }
 

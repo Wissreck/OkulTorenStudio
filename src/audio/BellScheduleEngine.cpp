@@ -111,7 +111,7 @@ BellScheduleEngine::BellScheduleEngine(QObject* parent)
     : QObject(parent) {
     m_plan = BellSchedulePlan::createWithPeriodCount(8);
     m_timer = new QTimer(this);
-    m_timer->setInterval(250);
+    m_timer->setInterval(1000);
     connect(m_timer, &QTimer::timeout, this, [this]() {
         evaluateAt(QDate::currentDate(), QTime::currentTime());
     });

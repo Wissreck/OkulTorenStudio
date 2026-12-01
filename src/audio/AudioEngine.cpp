@@ -8,25 +8,32 @@ namespace OkulToren {
 
 AudioEngine::AudioEngine(QObject* parent)
     : QObject(parent) {
+    // Lazy-initialize QMediaPlayer / QAudioOutput on first playback so startup
+    // never blocks the GUI thread on Windows audio/multimedia backend init.
+    m_silenceTimer = new QTimer(this);
+    m_silenceTimer->setInterval(1000);
+    connect(m_silenceTimer, &QTimer::timeout, this, &AudioEngine::onSilenceSecondTick);
+}
+
+AudioEngine::~AudioEngine() {
+    blockSignals(true);
+    if (m_silenceTimer) m_silenceTimer->stop();
+    if (m_mainPlayer) m_mainPlayer->stop();
+    if (m_bgPlayer) m_bgPlayer->stop();
+}
+
+void AudioEngine::ensureMainPlayerInitialized() {
+    if (m_mainPlayer) return;
     m_mainPlayer = new QMediaPlayer(this);
     m_mainOutput = new QAudioOutput(this);
     m_mainPlayer->setAudioOutput(m_mainOutput);
     m_mainOutput->setVolume(m_mainVolumePercent / 100.0f);
 
-    m_bgPlayer = new QMediaPlayer(this);
-    m_bgOutput = new QAudioOutput(this);
-    m_bgPlayer->setAudioOutput(m_bgOutput);
-    applyBackgroundEffectiveVolume();
-
-    m_silenceTimer = new QTimer(this);
-    m_silenceTimer->setInterval(1000);
-    connect(m_silenceTimer, &QTimer::timeout, this, &AudioEngine::onSilenceSecondTick);
-
     connect(m_mainPlayer, &QMediaPlayer::positionChanged, this, [this](qint64 pos) {
-        emit positionChanged(pos, m_mainPlayer->duration());
+        emit positionChanged(pos, m_mainPlayer ? m_mainPlayer->duration() : 0);
     });
     connect(m_mainPlayer, &QMediaPlayer::durationChanged, this, [this](qint64 dur) {
-        emit positionChanged(m_mainPlayer->position(), dur);
+        emit positionChanged(m_mainPlayer ? m_mainPlayer->position() : 0, dur);
     });
     connect(m_mainPlayer, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState st) {
         const bool playing = (st == QMediaPlayer::PlayingState);
@@ -41,11 +48,12 @@ AudioEngine::AudioEngine(QObject* parent)
     });
 }
 
-AudioEngine::~AudioEngine() {
-    blockSignals(true);
-    m_silenceTimer->stop();
-    m_mainPlayer->stop();
-    m_bgPlayer->stop();
+void AudioEngine::ensureBgPlayerInitialized() {
+    if (m_bgPlayer) return;
+    m_bgPlayer = new QMediaPlayer(this);
+    m_bgOutput = new QAudioOutput(this);
+    m_bgPlayer->setAudioOutput(m_bgOutput);
+    applyBackgroundEffectiveVolume();
 }
 
 void AudioEngine::playFile(const QString& filePath, const QString& displayTitle) {
@@ -59,6 +67,7 @@ void AudioEngine::playFile(const QString& filePath, const QString& displayTitle)
         return;
     }
 
+    ensureMainPlayerInitialized();
     m_activeTitle = displayTitle.isEmpty() ? fi.fileName() : displayTitle;
     m_mainPlayer->stop();
     m_mainPlayer->setSource(QUrl::fromLocalFile(fi.absoluteFilePath()));
@@ -67,6 +76,7 @@ void AudioEngine::playFile(const QString& filePath, const QString& displayTitle)
 }
 
 void AudioEngine::pauseOrResumeMain() {
+    if (!m_mainPlayer) return;
     if (m_mainPlayer->playbackState() == QMediaPlayer::PlayingState) {
         m_mainPlayer->pause();
     } else if (m_mainPlayer->playbackState() == QMediaPlayer::PausedState) {
@@ -75,7 +85,7 @@ void AudioEngine::pauseOrResumeMain() {
 }
 
 void AudioEngine::stopMain() {
-    m_mainPlayer->stop();
+    if (m_mainPlayer) m_mainPlayer->stop();
     if (!m_silenceActive) {
         setDuckingActive(false);
         emit statusChanged(QStringLiteral("Durduruldu"), false);
@@ -84,8 +94,8 @@ void AudioEngine::stopMain() {
 
 void AudioEngine::stopAll() {
     cancelMomentOfSilence();
-    m_mainPlayer->stop();
-    m_bgPlayer->stop();
+    if (m_mainPlayer) m_mainPlayer->stop();
+    if (m_bgPlayer) m_bgPlayer->stop();
     setDuckingActive(false);
     emit statusChanged(QStringLiteral("Hazır"), false);
 }
@@ -93,6 +103,7 @@ void AudioEngine::stopAll() {
 void AudioEngine::playBackgroundMusic(const QString& filePath, bool loop) {
     const QFileInfo fi(filePath);
     if (!fi.exists()) return;
+    ensureBgPlayerInitialized();
     m_bgPlayer->stop();
     m_bgPlayer->setLoops(loop ? QMediaPlayer::Infinite : 1);
     m_bgPlayer->setSource(QUrl::fromLocalFile(fi.absoluteFilePath()));
@@ -101,7 +112,7 @@ void AudioEngine::playBackgroundMusic(const QString& filePath, bool loop) {
 }
 
 void AudioEngine::stopBackgroundMusic() {
-    m_bgPlayer->stop();
+    if (m_bgPlayer) m_bgPlayer->stop();
 }
 
 void AudioEngine::setDuckingActive(bool duck) {
@@ -111,7 +122,7 @@ void AudioEngine::setDuckingActive(bool duck) {
 
 void AudioEngine::setMainVolume(int percent) {
     m_mainVolumePercent = std::clamp(percent, 0, 100);
-    m_mainOutput->setVolume(m_mainVolumePercent / 100.0f);
+    if (m_mainOutput) m_mainOutput->setVolume(m_mainVolumePercent / 100.0f);
 }
 
 void AudioEngine::setBackgroundVolume(int percent) {
@@ -120,25 +131,26 @@ void AudioEngine::setBackgroundVolume(int percent) {
 }
 
 void AudioEngine::applyBackgroundEffectiveVolume() {
+    if (!m_bgOutput) return;
     const float base = m_bgVolumePercent / 100.0f;
     const float effective = m_ducking ? (base * 0.20f) : base;
     m_bgOutput->setVolume(effective);
 }
 
 void AudioEngine::seekMainMs(qint64 posMs) {
-    m_mainPlayer->setPosition(std::max<qint64>(0, posMs));
+    if (m_mainPlayer) m_mainPlayer->setPosition(std::max<qint64>(0, posMs));
 }
 
 qint64 AudioEngine::mainPositionMs() const {
-    return m_mainPlayer->position();
+    return m_mainPlayer ? m_mainPlayer->position() : 0;
 }
 
 qint64 AudioEngine::mainDurationMs() const {
-    return m_mainPlayer->duration();
+    return m_mainPlayer ? m_mainPlayer->duration() : 0;
 }
 
 bool AudioEngine::isMainPlaying() const {
-    return m_mainPlayer->playbackState() == QMediaPlayer::PlayingState;
+    return m_mainPlayer && m_mainPlayer->playbackState() == QMediaPlayer::PlayingState;
 }
 
 void AudioEngine::startMomentOfSilence(
@@ -155,7 +167,7 @@ void AudioEngine::startMomentOfSilence(
 
     if (!silenceOrOpeningAudioPath.trimmed().isEmpty() && QFileInfo::exists(silenceOrOpeningAudioPath.trimmed())) {
         playFile(silenceOrOpeningAudioPath.trimmed(), QStringLiteral("Saygı Duruşu Sesi"));
-    } else {
+    } else if (m_mainPlayer) {
         m_mainPlayer->stop();
     }
 
@@ -170,7 +182,7 @@ void AudioEngine::cancelMomentOfSilence() {
     m_silenceTimer->stop();
     m_silenceActive = false;
     m_silenceRemainingSec = 0;
-    m_mainPlayer->stop();
+    if (m_mainPlayer) m_mainPlayer->stop();
     setDuckingActive(false);
     emit silenceFinished(false);
     emit statusChanged(QStringLiteral("Saygı Duruşu Durduruldu"), false);

@@ -4,6 +4,7 @@
 #include "audio/BellScheduleEngine.hpp"
 #include "models/DocumentModels.hpp"
 #include "ui/BellSchedulePanel.hpp"
+#include "ui/HomePanel.hpp"
 #include "ui/PetitionPanel.hpp"
 #include "ui/PhotoEditorPanel.hpp"
 #include "ui/PresentationWindow.hpp"
@@ -15,6 +16,7 @@
 #include <QAction>
 #include <QComboBox>
 #include <QMainWindow>
+#include <QStringList>
 #include <QTabWidget>
 #include <array>
 
@@ -32,6 +34,8 @@ public:
     TimetablePanel* openNewTimetableTab(const QString& title = QString());
     PetitionPanel* openNewPetitionTab(const QString& title = QString());
 
+    void openExternalFileDialog();
+    void openFileByPath(const QString& filePath);
     void launchDualScreenStage(SlideEditorPanel* editor, int startSlideIndex = 0);
     void applyAppTheme(AppTheme theme);
 
@@ -42,11 +46,15 @@ private slots:
 
 private:
     SlideEditorPanel* activeDesignPanel() const;
+    void loadRecentFiles();
+    void recordRecentFile(const QString& filePath);
+    void clearRecentFiles();
 
     AudioEngine* m_audioEngine = nullptr;
     BellScheduleEngine* m_bellEngine = nullptr;
 
     QTabWidget* m_tabs = nullptr;
+    HomePanel* m_homePanel = nullptr;
     QComboBox* m_themeCombo = nullptr;
     std::array<QAction*, 4> m_themeActions{};
     bool m_syncingTheme = false;
@@ -58,6 +66,7 @@ private:
     int m_timetableTabCounter = 0;
     int m_petitionTabCounter = 0;
     QString m_currentProjectPath;
+    QStringList m_recentFiles;
 };
 
 } // namespace OkulToren

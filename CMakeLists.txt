@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OkulTorenStudio VERSION 2.2.0 LANGUAGES CXX)
+project(OkulTorenStudio VERSION 2.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,7 @@ if(NOT PUGIXML_PKG_FOUND)
 endif()
 
 set(CORE_SOURCES
+    assets/resources.qrc
     src/models/DocumentModels.hpp
     src/models/DocumentModels.cpp
     src/photo/ImageProcessor.hpp
@@ -76,6 +77,8 @@ set(CORE_SOURCES
     src/io/SvgLayerExtractor.cpp
     src/ui/ThemeManager.hpp
     src/ui/ThemeManager.cpp
+    src/ui/HomePanel.hpp
+    src/ui/HomePanel.cpp
     src/ui/InspectorWidget.hpp
     src/ui/InspectorWidget.cpp
     src/ui/SlideEditorPanel.hpp
@@ -133,7 +136,12 @@ else()
     target_link_libraries(OkulTorenCore PUBLIC pugixml::pugixml)
 endif()
 
-add_executable(OkulTorenStudio src/main.cpp)
+set(APP_SOURCES src/main.cpp)
+if(WIN32)
+    list(APPEND APP_SOURCES assets/app_icon.rc)
+endif()
+
+add_executable(OkulTorenStudio ${APP_SOURCES})
 set_target_properties(OkulTorenStudio PROPERTIES WIN32_EXECUTABLE TRUE)
 target_link_libraries(OkulTorenStudio PRIVATE OkulTorenCore)
 

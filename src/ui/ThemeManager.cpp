@@ -2,6 +2,7 @@
 
 #include <QFont>
 #include <QPalette>
+#include <QStyle>
 #include <QStyleFactory>
 
 namespace OkulToren {
@@ -35,7 +36,9 @@ QColor ThemeManager::canvasSurroundColor() {
 void ThemeManager::applyTheme(QApplication* app, AppTheme theme) {
     if (!app) return;
     s_currentTheme = theme;
-    app->setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    if (!app->style() || app->style()->objectName().compare(QStringLiteral("fusion"), Qt::CaseInsensitive) != 0) {
+        app->setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    }
 
     struct Tokens {
         QString bg;          // Main window background
