@@ -85,7 +85,7 @@ jobs:
         shell: pwsh
         run: cmake --build build --config Release --parallel
 
-      - name: Bundle Portable Windows App (windeployqt)
+      - name: Bundle Portable Windows App (windeployqt + MSVC Runtime DLLs)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist\OkulTorenStudio-Windows-x64 | Out-Null
@@ -93,8 +93,39 @@ jobs:
           Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" dist\OkulTorenStudio-Windows-x64\ -ErrorAction SilentlyContinue
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" build\Release\ -ErrorAction SilentlyContinue
-          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe
-          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations build\Release\OkulTorenTests.exe
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations --no-compiler-runtime dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations --no-compiler-runtime build\Release\OkulTorenTests.exe
+
+          # Bundle app-local Microsoft Visual C++ Runtime DLLs so no separate VC++ Redistributable install is required
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $crtCopied = $false
+          if (Test-Path $vswhere) {
+            $vsPath = & $vswhere -latest -property installationPath
+            if ($vsPath) {
+              $crtDirs = Get-ChildItem -Path "$vsPath\VC\Redist\MSVC" -Directory -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC\d+\.CRT$' } |
+                Sort-Object FullName -Descending
+              if ($crtDirs) {
+                $crtDir = $crtDirs[0].FullName
+                Write-Host "Bundling MSVC CRT DLLs from: $crtDir"
+                Copy-Item "$crtDir\*.dll" dist\OkulTorenStudio-Windows-x64\ -Force
+                $crtCopied = $true
+              }
+            }
+          }
+          if (-not $crtCopied) {
+            Write-Host "Fallback: copying MSVC CRT DLLs from System32"
+            foreach ($pattern in @("msvcp140*.dll", "vcruntime140*.dll", "concrt140.dll")) {
+              Copy-Item "$env:SystemRoot\System32\$pattern" dist\OkulTorenStudio-Windows-x64\ -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          foreach ($requiredDll in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+            if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\$requiredDll")) {
+              throw "Required MSVC runtime DLL missing from portable bundle: $requiredDll"
+            }
+          }
+
           Compress-Archive -Path dist\OkulTorenStudio-Windows-x64\* -DestinationPath OkulTorenStudio-Windows-x64-Portable.zip -Force
 
       - name: Run Unit Tests on Windows
