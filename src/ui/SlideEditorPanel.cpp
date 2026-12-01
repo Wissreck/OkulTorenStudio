@@ -4,6 +4,7 @@
 #include "io/PdfLayerExtractor.hpp"
 #include "io/PptxHandler.hpp"
 #include "io/SvgLayerExtractor.hpp"
+#include "tools/QrCodeEncoder.hpp"
 #include "ui/UiAnimations.hpp"
 
 #include <QBuffer>
@@ -14,6 +15,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
@@ -163,6 +165,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     auto* btnAddTable = makeRailBtn(QStringLiteral("⊞  Tablo"), QStringLiteral("Tablo ekle"));
     auto* btnAddImg = makeRailBtn(QStringLiteral("▣  Görsel"), QStringLiteral("Görsel veya SVG ekle"));
     auto* btnAddMedia = makeRailBtn(QStringLiteral("▶  Medya"), QStringLiteral("Video veya ses dosyası ekle"));
+    auto* btnAddQr = makeRailBtn(QStringLiteral("◰  QR Kod"), QStringLiteral("Sayfaya vektörel QR kod ekle"));
 
     m_btnSmartPatch = makeRailBtn(QStringLiteral("✎  Yazı Sil"), QStringLiteral("PDF/Görsel üzerindeki yazıyı temizle ve değiştir"));
     m_btnSmartPatch->setCheckable(true);
@@ -406,6 +409,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     connect(btnAddTable, &QPushButton::clicked, this, &SlideEditorPanel::insertTable);
     connect(btnAddImg, &QPushButton::clicked, this, &SlideEditorPanel::insertImageOrSvg);
     connect(btnAddMedia, &QPushButton::clicked, this, &SlideEditorPanel::insertMediaElement);
+    connect(btnAddQr, &QPushButton::clicked, this, &SlideEditorPanel::insertQrCode);
 
     // CanvasView sağ tık Hızlı Ekle bağlantıları
     connect(m_view, &CanvasView::quickInsertTextRequested, this, &SlideEditorPanel::insertTextBox);
@@ -915,6 +919,33 @@ void SlideEditorPanel::insertMediaElement() {
     med.autoPlay = true;
     med.rect = isAudio ? QRectF(120, 760, 420, 130) : QRectF(320, 180, 960, 540);
     m_scene->addElementWithUndo(med);
+}
+
+void SlideEditorPanel::insertQrCode() {
+    bool ok = false;
+    const QString text = QInputDialog::getText(
+        this, QStringLiteral("QR Kod Ekle"),
+        QStringLiteral("QR koda dönüştürülecek web adresi veya metin:"),
+        QLineEdit::Normal, QStringLiteral("https://www.meb.gov.tr"), &ok);
+    if (!ok || text.trimmed().isEmpty()) return;
+
+    const QrMatrix qr = QrCodeEncoder::encodeText(text.trimmed());
+    if (!qr.isValid()) {
+        QMessageBox::warning(this, QStringLiteral("QR Kod Hatası"),
+                             QStringLiteral("Metin QR kod kapasitesini aşıyor (en fazla ~200 bayt)."));
+        return;
+    }
+
+    CanvasElementData el;
+    el.id = CanvasElementData::createId();
+    el.name = QStringLiteral("QR Kod");
+    el.type = ElementType::SvgVector;
+    el.svgData = QrCodeEncoder::renderToSvg(qr, 4, QColor("#0F172A"), Qt::white);
+    const double side = std::min(m_scene->pageSize().width(), m_scene->pageSize().height()) * 0.28;
+    el.rect = QRectF((m_scene->pageSize().width() - side) * 0.5,
+                     (m_scene->pageSize().height() - side) * 0.5,
+                     side, side);
+    m_scene->addElementWithUndo(el);
 }
 
 bool SlideEditorPanel::loadFromFile(const QString& filePath, QString* errorMessage) {

@@ -10,6 +10,7 @@
 #include "school/DutyRosterSolver.hpp"
 #include "school/ExamSeatingSolver.hpp"
 #include "timetable/TimetableSolver.hpp"
+#include "tools/QrCodeEncoder.hpp"
 
 #include <QBuffer>
 #include <QFileInfo>
@@ -270,6 +271,31 @@ private slots:
                 QVERIFY(a.day != 4);
             }
         }
+    }
+
+    void testQrCodeEncoderVersionsAndSvg() {
+        // Version 1 short payload
+        const QrMatrix qr1 = QrCodeEncoder::encodeText(QStringLiteral("OKUL"));
+        QVERIFY(qr1.isValid());
+        QCOMPARE(qr1.version, 1);
+        QCOMPARE(qr1.size, 21);
+        QVERIFY(qr1.at(0, 0));     // Top-left finder corner
+        QVERIFY(qr1.at(3, 3));     // Top-left finder center
+        QVERIFY(qr1.at(4 * qr1.version + 9, 8)); // Mandatory dark module
+
+        // Longer URL / Wi-Fi payload with UTF-8
+        const QrMatrix qrUrl = QrCodeEncoder::encodeText(
+            QStringLiteral("https://github.com/Wissreck/OkulTorenStudio?lang=tr&okul=AnadoluLisesi"));
+        QVERIFY(qrUrl.isValid());
+        QVERIFY(qrUrl.version >= 4);
+
+        const QByteArray svg = QrCodeEncoder::renderToSvg(qrUrl);
+        QVERIFY(svg.contains("<svg"));
+        QVERIFY(svg.contains("<path"));
+
+        const QImage img = QrCodeEncoder::renderToImage(qrUrl, 256, 4, Qt::black, Qt::white, QStringLiteral("Test"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.width(), 256);
     }
 };
 

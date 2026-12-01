@@ -215,6 +215,13 @@ HomePanel::HomePanel(QWidget* parent)
         QStringLiteral("Dağıt"), col,
         [this]() { emit newDutyRosterRequested(); }));
 
+    addCard(schoolGrid, 1, 2, makeActionCard(
+        QStringLiteral("QR"), QStringLiteral("#0F766E"),
+        QStringLiteral("QR Kod Oluşturucu"),
+        QStringLiteral("Web bağlantısı, okul Wi-Fi veya duyurular için anında PNG/SVG QR kod üretin."),
+        QStringLiteral("Oluştur"), col,
+        [this]() { emit newQrCodeRequested(); }));
+
     colLay->addLayout(schoolGrid);
 
     QTimer::singleShot(30, this, [animCards]() {

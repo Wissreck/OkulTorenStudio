@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OkulTorenStudio VERSION 2.4.0 LANGUAGES CXX)
+project(OkulTorenStudio VERSION 2.4.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,6 +61,8 @@ set(CORE_SOURCES
     src/school/ExamSeatingSolver.cpp
     src/school/DutyRosterSolver.hpp
     src/school/DutyRosterSolver.cpp
+    src/tools/QrCodeEncoder.hpp
+    src/tools/QrCodeEncoder.cpp
     src/canvas/CanvasItems.hpp
     src/canvas/CanvasItems.cpp
     src/canvas/CanvasCommands.hpp
@@ -101,6 +103,8 @@ set(CORE_SOURCES
     src/ui/ExamSeatingPanel.cpp
     src/ui/DutyRosterPanel.hpp
     src/ui/DutyRosterPanel.cpp
+    src/ui/QrCodePanel.hpp
+    src/ui/QrCodePanel.cpp
     src/ui/PresentationWindow.hpp
     src/ui/PresentationWindow.cpp
     src/ui/PresenterWindow.hpp

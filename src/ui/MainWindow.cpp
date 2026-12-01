@@ -23,7 +23,7 @@ namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.0"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.1"));
     setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     resize(1500, 910);
 
@@ -56,6 +56,7 @@ MainWindow::MainWindow(QWidget* parent)
     auto* actNewPetition = newSubMenu->addAction(QStringLiteral("Dilekçe Taslağı Sekmesi"));
     auto* actNewExam = newSubMenu->addAction(QStringLiteral("Kelebek Sınav Oturma Planı Sekmesi"));
     auto* actNewDuty = newSubMenu->addAction(QStringLiteral("Nöbet Çizelgesi Sekmesi"));
+    auto* actNewQr = newSubMenu->addAction(QStringLiteral("QR Kod Oluşturucu Sekmesi"));
 
     fileMenu->addSeparator();
     auto* actOpenDoc = fileMenu->addAction(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."));
@@ -110,6 +111,7 @@ MainWindow::MainWindow(QWidget* parent)
     cornerMenu->addAction(actNewPetition);
     cornerMenu->addAction(actNewExam);
     cornerMenu->addAction(actNewDuty);
+    cornerMenu->addAction(actNewQr);
     cornerMenu->addSeparator();
     cornerMenu->addAction(actOpenDoc);
     cornerPlus->setMenu(cornerMenu);
@@ -156,6 +158,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_homePanel, &HomePanel::newPetitionRequested, this, [this]() { openNewPetitionTab(); });
     connect(m_homePanel, &HomePanel::newExamSeatingRequested, this, [this]() { openNewExamSeatingTab(); });
     connect(m_homePanel, &HomePanel::newDutyRosterRequested, this, [this]() { openNewDutyRosterTab(); });
+    connect(m_homePanel, &HomePanel::newQrCodeRequested, this, [this]() { openNewQrCodeTab(); });
 
     // Wire menu actions
     connect(actNewDesign, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Presentation_16_9); });
@@ -166,6 +169,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(actNewPetition, &QAction::triggered, this, [this]() { openNewPetitionTab(); });
     connect(actNewExam, &QAction::triggered, this, [this]() { openNewExamSeatingTab(); });
     connect(actNewDuty, &QAction::triggered, this, [this]() { openNewDutyRosterTab(); });
+    connect(actNewQr, &QAction::triggered, this, [this]() { openNewQrCodeTab(); });
 
     connect(actOpenDoc, &QAction::triggered, this, &MainWindow::openExternalFileDialog);
     connect(actOpenProj, &QAction::triggered, this, &MainWindow::onOpenProjectDialog);
@@ -397,6 +401,25 @@ DutyRosterPanel* MainWindow::openNewDutyRosterTab(const QString& title) {
     const int idx = m_tabs->addTab(dr, tabTitle);
     m_tabs->setCurrentIndex(idx);
     return dr;
+}
+
+QrCodePanel* MainWindow::openNewQrCodeTab(const QString& title) {
+    ++m_qrTabCounter;
+    auto* qr = new QrCodePanel(m_tabs);
+    const QString tabTitle = title.isEmpty()
+        ? (m_qrTabCounter == 1 ? QStringLiteral("QR Kod Oluşturucu")
+                               : QStringLiteral("QR Kod Oluşturucu %1").arg(m_qrTabCounter))
+        : title;
+    const int idx = m_tabs->addTab(qr, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+
+    connect(qr, &QrCodePanel::sendQrToActiveDesign, this, [this](const QImage& img, const QString& name) {
+        SlideEditorPanel* target = activeDesignPanel();
+        if (!target) target = openNewDesignTab(PagePreset::Presentation_16_9);
+        target->insertEditedPhoto(img, name);
+        m_tabs->setCurrentWidget(target);
+    });
+    return qr;
 }
 
 void MainWindow::setupSystemTray() {

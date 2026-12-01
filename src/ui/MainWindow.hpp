@@ -11,6 +11,7 @@
 #include "ui/PhotoEditorPanel.hpp"
 #include "ui/PresentationWindow.hpp"
 #include "ui/PresenterWindow.hpp"
+#include "ui/QrCodePanel.hpp"
 #include "ui/SlideEditorPanel.hpp"
 #include "ui/ThemeManager.hpp"
 #include "ui/TimetablePanel.hpp"
@@ -38,6 +39,7 @@ public:
     PetitionPanel* openNewPetitionTab(const QString& title = QString());
     ExamSeatingPanel* openNewExamSeatingTab(const QString& title = QString());
     DutyRosterPanel* openNewDutyRosterTab(const QString& title = QString());
+    QrCodePanel* openNewQrCodeTab(const QString& title = QString());
 
     void openExternalFileDialog();
     void openFileByPath(const QString& filePath);
@@ -78,6 +80,7 @@ private:
     int m_petitionTabCounter = 0;
     int m_examTabCounter = 0;
     int m_dutyTabCounter = 0;
+    int m_qrTabCounter = 0;
     QString m_currentProjectPath;
     QStringList m_recentFiles;
 };

@@ -60,6 +60,7 @@ private slots:
     void insertTable();
     void insertImageOrSvg();
     void insertMediaElement();
+    void insertQrCode();
 
     void onPrimarySelectionChangedForQuickBar(const CanvasElementData* elem);
 

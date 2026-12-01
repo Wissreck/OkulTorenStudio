@@ -28,6 +28,7 @@ signals:
     void newPetitionRequested();
     void newExamSeatingRequested();
     void newDutyRosterRequested();
+    void newQrCodeRequested();
 
 private:
     QListWidget* m_recentList = nullptr;
