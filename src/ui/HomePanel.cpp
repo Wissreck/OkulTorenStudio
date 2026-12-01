@@ -132,67 +132,93 @@ HomePanel::HomePanel(QWidget* parent)
     colLay->addWidget(heroCard);
 
     // =========================================================================
-    // 2. YENİ OLUŞTUR KARTLARI (2 x 3 GRID — Hover & Sıralı Giriş Animasyonlu)
+    // 2. TASARIM VE MEDYA (3 KART)
     // =========================================================================
-    auto* lblCreate = new QLabel(QStringLiteral("YENİ OLUŞTUR"), col);
-    lblCreate->setProperty("sectionTitle", true);
-    colLay->addWidget(lblCreate);
+    auto* lblDesign = new QLabel(QStringLiteral("TASARIM VE MEDYA"), col);
+    lblDesign->setProperty("sectionTitle", true);
+    colLay->addWidget(lblDesign);
 
-    auto* grid = new QGridLayout();
-    grid->setSpacing(12);
+    auto* designGrid = new QGridLayout();
+    designGrid->setSpacing(12);
 
     QList<QWidget*> animCards;
-    auto addCard = [&](int row, int cIdx, HoverCardFrame* card) {
-        grid->addWidget(card, row, cIdx);
+    auto addCard = [&](QGridLayout* g, int row, int cIdx, HoverCardFrame* card) {
+        g->addWidget(card, row, cIdx);
         animCards.append(card);
     };
 
-    addCard(0, 0, makeActionCard(
+    addCard(designGrid, 0, 0, makeActionCard(
         QStringLiteral("16:9"), QStringLiteral("#2563EB"),
         QStringLiteral("Yeni Sunum / Tasarım"),
         QStringLiteral("PowerPoint (PPTX), PDF ve görsel destekli slaytlar oluşturun ve çift ekranda sunun."),
         QStringLiteral("Oluştur"), col,
         [this]() { emit newPresentationRequested(); }));
 
-    addCard(0, 1, makeActionCard(
+    addCard(designGrid, 0, 1, makeActionCard(
         QStringLiteral("A4"), QStringLiteral("#7C3AED"),
         QStringLiteral("A4 Afiş / Belge"),
         QStringLiteral("Duyuru, pano ve baskıya hazır yüksek çözünürlüklü A4 afişler tasarlayın."),
         QStringLiteral("Oluştur"), col,
         [this]() { emit newPosterA4Requested(); }));
 
-    addCard(0, 2, makeActionCard(
+    addCard(designGrid, 0, 2, makeActionCard(
         QStringLiteral("FOTO"), QStringLiteral("#0284C7"),
         QStringLiteral("Fotoğraf Editörü"),
         QStringLiteral("Kırpma, döndürme, ışık/filtre ayarı ve tek tıkla şeffaf arka plan silme."),
         QStringLiteral("Aç"), col,
         [this]() { emit newPhotoEditorRequested(); }));
 
-    addCard(1, 0, makeActionCard(
+    colLay->addLayout(designGrid);
+
+    // =========================================================================
+    // 3. OKUL YÖNETİMİ VE PLANLAMA (5 KART)
+    // =========================================================================
+    auto* lblSchool = new QLabel(QStringLiteral("OKUL YÖNETİMİ VE PLANLAMA"), col);
+    lblSchool->setProperty("sectionTitle", true);
+    colLay->addWidget(lblSchool);
+
+    auto* schoolGrid = new QGridLayout();
+    schoolGrid->setSpacing(12);
+
+    addCard(schoolGrid, 0, 0, makeActionCard(
         QStringLiteral("ZİL"), QStringLiteral("#D97706"),
         QStringLiteral("Ders ve Zil Planı"),
-        QStringLiteral("7, 8, 10+ derslik manuel zil saatleri, gün seçimi ve içe aktarılan ses oynatıcı."),
+        QStringLiteral("7, 8, 10+ derslik manuel zil saatleri, arka planda sistem tepsisi desteği ve ses oynatıcı."),
         QStringLiteral("Planla"), col,
         [this]() { emit newBellScheduleRequested(); }));
 
-    addCard(1, 1, makeActionCard(
+    addCard(schoolGrid, 0, 1, makeActionCard(
         QStringLiteral("PROG"), QStringLiteral("#059669"),
         QStringLiteral("Sınıf Ders Programı"),
         QStringLiteral("Öğretmen kısıtları ve blok derslerle çakışmasız otomatik ders dağıtım algoritması."),
         QStringLiteral("Hazırla"), col,
         [this]() { emit newTimetableRequested(); }));
 
-    addCard(1, 2, makeActionCard(
+    addCard(schoolGrid, 0, 2, makeActionCard(
         QStringLiteral("DİL"), QStringLiteral("#DC2626"),
         QStringLiteral("Dilekçe Taslağı"),
         QStringLiteral("İsimli dilekçe taslakları kaydedin, alanları doldurup resmi A4 PDF alın veya yazdırın."),
         QStringLiteral("Hazırla"), col,
         [this]() { emit newPetitionRequested(); }));
 
-    colLay->addLayout(grid);
+    addCard(schoolGrid, 1, 0, makeActionCard(
+        QStringLiteral("SNV"), QStringLiteral("#0891B2"),
+        QStringLiteral("Kelebek Sınav Planı"),
+        QStringLiteral("Ortak sınavlarda aynı sınıfları yan yana getirmeden salon oturma planı ve kapı listesi."),
+        QStringLiteral("Dağıt"), col,
+        [this]() { emit newExamSeatingRequested(); }));
+
+    addCard(schoolGrid, 1, 1, makeActionCard(
+        QStringLiteral("NBT"), QStringLiteral("#4F46E5"),
+        QStringLiteral("Nöbet Çizelgesi"),
+        QStringLiteral("Kat/bahçe nöbet yerleri ve kapalı gün kısıtlarıyla adaletli haftalık nöbet dağıtımı."),
+        QStringLiteral("Dağıt"), col,
+        [this]() { emit newDutyRosterRequested(); }));
+
+    colLay->addLayout(schoolGrid);
 
     QTimer::singleShot(30, this, [animCards]() {
-        UiAnimations::staggerFadeIn(animCards, 36, 185);
+        UiAnimations::staggerFadeIn(animCards, 30, 180);
     });
 
     // =========================================================================

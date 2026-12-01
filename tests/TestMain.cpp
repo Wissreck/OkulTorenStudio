@@ -7,6 +7,8 @@
 #include "io/SvgLayerExtractor.hpp"
 #include "petition/PetitionModels.hpp"
 #include "photo/ImageProcessor.hpp"
+#include "school/DutyRosterSolver.hpp"
+#include "school/ExamSeatingSolver.hpp"
 #include "timetable/TimetableSolver.hpp"
 
 #include <QBuffer>
@@ -222,6 +224,52 @@ private slots:
         QVector<SlideData> reimported;
         QVERIFY2(PptxHandler::importPresentation(pptxPath, reimported, &err), qPrintable(err));
         QCOMPARE(reimported.size(), 1);
+    }
+
+    void testExamSeatingKelebekZeroAdjacentConflicts() {
+        ExamSeatingDataset ds;
+        ds.halls = {
+            {QStringLiteral("h1"), QStringLiteral("Salon 1"), 5, 6, true},
+            {QStringLiteral("h2"), QStringLiteral("Salon 2"), 5, 6, true}
+        };
+        const QStringList classes = {QStringLiteral("9-A"), QStringLiteral("9-B"), QStringLiteral("10-A"), QStringLiteral("10-B")};
+        int no = 100;
+        for (const QString& cls : classes) {
+            for (int i = 0; i < 12; ++i) {
+                ds.students.append({CanvasElementData::createId(), QString::number(++no),
+                                    QStringLiteral("Ogrenci %1").arg(no), cls});
+            }
+        }
+        const auto res = ExamSeatingSolver::solve(ds, 42);
+        QVERIFY(res.success);
+        QCOMPARE(res.placedCount, 48);
+        QCOMPARE(res.sameClassSideConflicts, 0);
+    }
+
+    void testDutyRosterSolverConstraintsAndFairness() {
+        DutyRosterDataset ds;
+        ds.numDays = 5;
+        ds.locations = {
+            {QStringLiteral("l1"), QStringLiteral("Bahçe")},
+            {QStringLiteral("l2"), QStringLiteral("1. Kat")},
+            {QStringLiteral("l3"), QStringLiteral("2. Kat")}
+        };
+        for (int i = 0; i < 8; ++i) {
+            DutyTeacherSpec t;
+            t.id = QStringLiteral("t%1").arg(i);
+            t.name = QStringLiteral("Öğretmen %1").arg(i + 1);
+            t.weeklyDuties = 2;
+            if (i == 0) t.closedDays[4] = true; // Cuma kapalı
+            ds.teachers.append(t);
+        }
+        const auto res = DutyRosterSolver::solve(ds, 42);
+        QVERIFY(res.success);
+        QCOMPARE(res.filledSlots, 15);
+        for (const auto& a : res.assignments) {
+            if (a.teacherId == QStringLiteral("t0")) {
+                QVERIFY(a.day != 4);
+            }
+        }
     }
 };
 

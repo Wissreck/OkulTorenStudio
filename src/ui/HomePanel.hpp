@@ -26,6 +26,8 @@ signals:
     void newBellScheduleRequested();
     void newTimetableRequested();
     void newPetitionRequested();
+    void newExamSeatingRequested();
+    void newDutyRosterRequested();
 
 private:
     QListWidget* m_recentList = nullptr;

@@ -5,6 +5,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -22,16 +23,13 @@ namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.3.0"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.0"));
     setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     resize(1500, 910);
 
     m_audioEngine = new AudioEngine(this);
     m_bellEngine = new BellScheduleEngine(this);
     m_bellEngine->startMonitoring();
-
-    // PresentationWindow & PresenterWindow are lazy-initialized when F5 / Sunumu Başlat is triggered,
-    // avoiding unnecessary hidden QVideoWidget / QMediaPlayer initialization on startup.
 
     connect(m_bellEngine, &BellScheduleEngine::bellTriggered, this,
             [this](const QString& lessonTitle, bool isEntry, const QString& audioPath) {
@@ -52,9 +50,12 @@ MainWindow::MainWindow(QWidget* parent)
     actNewDesign->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
     auto* actNewPosterA4 = newSubMenu->addAction(QStringLiteral("A4 Afiş / Belge Sekmesi"));
     auto* actNewPhoto = newSubMenu->addAction(QStringLiteral("Fotoğraf Editörü Sekmesi"));
+    newSubMenu->addSeparator();
     auto* actNewBell = newSubMenu->addAction(QStringLiteral("Ders ve Zil Planı Sekmesi"));
     auto* actNewTimetable = newSubMenu->addAction(QStringLiteral("Sınıf Ders Programı Sekmesi"));
     auto* actNewPetition = newSubMenu->addAction(QStringLiteral("Dilekçe Taslağı Sekmesi"));
+    auto* actNewExam = newSubMenu->addAction(QStringLiteral("Kelebek Sınav Oturma Planı Sekmesi"));
+    auto* actNewDuty = newSubMenu->addAction(QStringLiteral("Nöbet Çizelgesi Sekmesi"));
 
     fileMenu->addSeparator();
     auto* actOpenDoc = fileMenu->addAction(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."));
@@ -63,7 +64,7 @@ MainWindow::MainWindow(QWidget* parent)
     auto* actSaveProj = fileMenu->addAction(QStringLiteral("Proje Kaydet (.toren)..."));
     actSaveProj->setShortcut(QKeySequence::Save);
     fileMenu->addSeparator();
-    auto* actQuit = fileMenu->addAction(QStringLiteral("Çıkış"));
+    auto* actQuit = fileMenu->addAction(QStringLiteral("Tamamen Çıkış"));
 
     auto* viewMenu = menuBar()->addMenu(QStringLiteral("&Tema"));
     auto* themeGroup = new QActionGroup(this);
@@ -95,7 +96,6 @@ MainWindow::MainWindow(QWidget* parent)
     m_tabs->setDocumentMode(true);
     setCentralWidget(m_tabs);
 
-    // Use a dedicated QMenu for cornerPlus (never share a QMenuBar submenu directly with a QToolButton!)
     auto* cornerPlus = new QToolButton(m_tabs);
     cornerPlus->setText(QStringLiteral(" + Yeni Sekme ▾ "));
     cornerPlus->setProperty("variant", QStringLiteral("primary"));
@@ -104,9 +104,12 @@ MainWindow::MainWindow(QWidget* parent)
     cornerMenu->addAction(actNewDesign);
     cornerMenu->addAction(actNewPosterA4);
     cornerMenu->addAction(actNewPhoto);
+    cornerMenu->addSeparator();
     cornerMenu->addAction(actNewBell);
     cornerMenu->addAction(actNewTimetable);
     cornerMenu->addAction(actNewPetition);
+    cornerMenu->addAction(actNewExam);
+    cornerMenu->addAction(actNewDuty);
     cornerMenu->addSeparator();
     cornerMenu->addAction(actOpenDoc);
     cornerPlus->setMenu(cornerMenu);
@@ -151,6 +154,8 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_homePanel, &HomePanel::newBellScheduleRequested, this, [this]() { openNewBellScheduleTab(); });
     connect(m_homePanel, &HomePanel::newTimetableRequested, this, [this]() { openNewTimetableTab(); });
     connect(m_homePanel, &HomePanel::newPetitionRequested, this, [this]() { openNewPetitionTab(); });
+    connect(m_homePanel, &HomePanel::newExamSeatingRequested, this, [this]() { openNewExamSeatingTab(); });
+    connect(m_homePanel, &HomePanel::newDutyRosterRequested, this, [this]() { openNewDutyRosterTab(); });
 
     // Wire menu actions
     connect(actNewDesign, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Presentation_16_9); });
@@ -159,11 +164,16 @@ MainWindow::MainWindow(QWidget* parent)
     connect(actNewBell, &QAction::triggered, this, [this]() { openNewBellScheduleTab(); });
     connect(actNewTimetable, &QAction::triggered, this, [this]() { openNewTimetableTab(); });
     connect(actNewPetition, &QAction::triggered, this, [this]() { openNewPetitionTab(); });
+    connect(actNewExam, &QAction::triggered, this, [this]() { openNewExamSeatingTab(); });
+    connect(actNewDuty, &QAction::triggered, this, [this]() { openNewDutyRosterTab(); });
 
     connect(actOpenDoc, &QAction::triggered, this, &MainWindow::openExternalFileDialog);
     connect(actOpenProj, &QAction::triggered, this, &MainWindow::onOpenProjectDialog);
     connect(actSaveProj, &QAction::triggered, this, &MainWindow::onSaveProjectDialog);
-    connect(actQuit, &QAction::triggered, this, &QWidget::close);
+    connect(actQuit, &QAction::triggered, this, [this]() {
+        m_forceQuit = true;
+        close();
+    });
     connect(actStartF5, &QAction::triggered, this, [this]() {
         if (auto* ed = activeDesignPanel()) {
             launchDualScreenStage(ed, ed->currentSlideIndex());
@@ -174,6 +184,7 @@ MainWindow::MainWindow(QWidget* parent)
         statusBar()->showMessage(st);
     });
 
+    setupSystemTray();
     loadRecentFiles();
     statusBar()->showMessage(QStringLiteral("Hazır"));
 }
@@ -362,6 +373,81 @@ PetitionPanel* MainWindow::openNewPetitionTab(const QString& title) {
     const int idx = m_tabs->addTab(pet, tabTitle);
     m_tabs->setCurrentIndex(idx);
     return pet;
+}
+
+ExamSeatingPanel* MainWindow::openNewExamSeatingTab(const QString& title) {
+    ++m_examTabCounter;
+    auto* ex = new ExamSeatingPanel(m_tabs);
+    const QString tabTitle = title.isEmpty()
+        ? (m_examTabCounter == 1 ? QStringLiteral("Kelebek Sınav Planı")
+                                 : QStringLiteral("Kelebek Sınav Planı %1").arg(m_examTabCounter))
+        : title;
+    const int idx = m_tabs->addTab(ex, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+    return ex;
+}
+
+DutyRosterPanel* MainWindow::openNewDutyRosterTab(const QString& title) {
+    ++m_dutyTabCounter;
+    auto* dr = new DutyRosterPanel(m_tabs);
+    const QString tabTitle = title.isEmpty()
+        ? (m_dutyTabCounter == 1 ? QStringLiteral("Nöbet Çizelgesi")
+                                 : QStringLiteral("Nöbet Çizelgesi %1").arg(m_dutyTabCounter))
+        : title;
+    const int idx = m_tabs->addTab(dr, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+    return dr;
+}
+
+void MainWindow::setupSystemTray() {
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
+    m_trayIcon = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/app_icon.png")), this);
+    m_trayIcon->setToolTip(QStringLiteral("OkulTorenStudio — Zil ve Okul Stüdyosu"));
+
+    auto* trayMenu = new QMenu(this);
+    trayMenu->addAction(QStringLiteral("Uygulamayı Göster"), this, [this]() {
+        showNormal();
+        raise();
+        activateWindow();
+    });
+    trayMenu->addAction(QStringLiteral("Ders ve Zil Planını Aç"), this, [this]() {
+        showNormal();
+        raise();
+        activateWindow();
+        openNewBellScheduleTab();
+    });
+    trayMenu->addAction(QStringLiteral("Sesi Durdur"), this, [this]() {
+        if (m_audioEngine) m_audioEngine->stopAll();
+    });
+    trayMenu->addSeparator();
+    trayMenu->addAction(QStringLiteral("Tamamen Çıkış"), this, [this]() {
+        m_forceQuit = true;
+        close();
+    });
+
+    m_trayIcon->setContextMenu(trayMenu);
+    connect(m_trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+            showNormal();
+            raise();
+            activateWindow();
+        }
+    });
+    m_trayIcon->show();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (!m_forceQuit && m_trayIcon && m_trayIcon->isVisible() && m_bellEngine && m_bellEngine->plan().active) {
+        hide();
+        m_trayIcon->showMessage(
+            QStringLiteral("OkulTorenStudio Arka Planda Çalışıyor"),
+            QStringLiteral("Aktif zil planı sistem tepsisinde takip ediliyor. Tamamen kapatmak için sağ tık > Tamamen Çıkış."),
+            QSystemTrayIcon::Information, 3500);
+        event->ignore();
+        return;
+    }
+    if (m_trayIcon) m_trayIcon->hide();
+    QMainWindow::closeEvent(event);
 }
 
 void MainWindow::onTabCloseRequested(int index) {
