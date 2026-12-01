@@ -22,11 +22,10 @@ jobs:
       - name: Install Qt6 and C++ dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config \
             qt6-base-dev qt6-multimedia-dev qt6-svg-dev \
             libpoppler-qt6-dev libzip-dev libpugixml-dev \
-            libreoffice-impress libreoffice-draw \
             fonts-dejavu fonts-liberation
 
       - name: Configure CMake
