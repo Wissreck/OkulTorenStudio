@@ -125,6 +125,15 @@ jobs:
             }
           }
 
+          # Bundle yt-dlp.exe inside tools/ so Video/Audio Downloader works immediately out of the box
+          New-Item -ItemType Directory -Force -Path dist\OkulTorenStudio-Windows-x64\tools | Out-Null
+          try {
+            Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
+              -OutFile "dist\OkulTorenStudio-Windows-x64\tools\yt-dlp.exe" -UseBasicParsing
+          } catch {
+            Write-Warning "yt-dlp.exe bundle skipped (user can install in-app): $_"
+          }
+
           Compress-Archive -Path dist\OkulTorenStudio-Windows-x64\* -DestinationPath OkulTorenStudio-Windows-x64-Portable.zip -Force
 
       - name: Run Unit Tests on Windows

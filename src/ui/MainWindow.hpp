@@ -7,6 +7,7 @@
 #include "ui/DutyRosterPanel.hpp"
 #include "ui/ExamSeatingPanel.hpp"
 #include "ui/HomePanel.hpp"
+#include "ui/MediaDownloaderPanel.hpp"
 #include "ui/PetitionPanel.hpp"
 #include "ui/PhotoEditorPanel.hpp"
 #include "ui/PresentationWindow.hpp"
@@ -35,6 +36,7 @@ public:
 
     SlideEditorPanel* openNewDesignTab(PagePreset preset = PagePreset::Presentation_16_9, const QString& title = QString());
     PhotoEditorPanel* openNewPhotoEditorTab(const QString& title = QString());
+    MediaDownloaderPanel* openNewMediaDownloaderTab(const QString& title = QString());
     BellSchedulePanel* openNewBellScheduleTab();
     TimetablePanel* openNewTimetableTab(const QString& title = QString());
     PetitionPanel* openNewPetitionTab(const QString& title = QString());
@@ -87,6 +89,7 @@ private:
     PresenterWindow* m_presenterWindow = nullptr;
     int m_designTabCounter = 0;
     int m_photoTabCounter = 0;
+    int m_mediaTabCounter = 0;
     int m_timetableTabCounter = 0;
     int m_petitionTabCounter = 0;
     int m_examTabCounter = 0;

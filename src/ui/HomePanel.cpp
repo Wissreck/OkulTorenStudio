@@ -161,12 +161,19 @@ HomePanel::HomePanel(QWidget* parent)
         QStringLiteral("Oluştur"), col,
         [this]() { emit newPosterA4Requested(); }));
 
-    addCard(designGrid, 0, 2, makeActionCard(
+    addCard(designGrid, 1, 0, makeActionCard(
         QStringLiteral("FOTO"), QStringLiteral("#0284C7"),
         QStringLiteral("Fotoğraf Editörü"),
         QStringLiteral("Kırpma, döndürme, ışık/filtre ayarı ve tek tıkla şeffaf arka plan silme."),
         QStringLiteral("Aç"), col,
         [this]() { emit newPhotoEditorRequested(); }));
+
+    addCard(designGrid, 1, 1, makeActionCard(
+        QStringLiteral("MP4"), QStringLiteral("#E11D48"),
+        QStringLiteral("Video / Ses İndirici"),
+        QStringLiteral("Video bağlantısını yapıştırın; 1080p'ye kadar MP4 veya MP3/M4A/WAV indirin."),
+        QStringLiteral("İndir"), col,
+        [this]() { emit newMediaDownloaderRequested(); }));
 
     colLay->addLayout(designGrid);
 

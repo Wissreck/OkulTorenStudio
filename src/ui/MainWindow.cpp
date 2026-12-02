@@ -27,7 +27,7 @@ namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.2"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.3"));
     setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     resize(1500, 910);
 
@@ -54,6 +54,7 @@ MainWindow::MainWindow(QWidget* parent)
     actNewDesign->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
     auto* actNewPosterA4 = newSubMenu->addAction(QStringLiteral("A4 Afiş / Belge Sekmesi"));
     auto* actNewPhoto = newSubMenu->addAction(QStringLiteral("Fotoğraf Editörü Sekmesi"));
+    auto* actNewMediaDl = newSubMenu->addAction(QStringLiteral("Video ve Ses İndirici Sekmesi"));
     newSubMenu->addSeparator();
     auto* actNewBell = newSubMenu->addAction(QStringLiteral("Ders ve Zil Planı Sekmesi"));
     auto* actNewTimetable = newSubMenu->addAction(QStringLiteral("Sınıf Ders Programı Sekmesi"));
@@ -111,6 +112,7 @@ MainWindow::MainWindow(QWidget* parent)
     cornerMenu->addAction(actNewDesign);
     cornerMenu->addAction(actNewPosterA4);
     cornerMenu->addAction(actNewPhoto);
+    cornerMenu->addAction(actNewMediaDl);
     cornerMenu->addSeparator();
     cornerMenu->addAction(actNewBell);
     cornerMenu->addAction(actNewTimetable);
@@ -159,6 +161,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_homePanel, &HomePanel::newPresentationRequested, this, [this]() { openNewDesignTab(PagePreset::Presentation_16_9); });
     connect(m_homePanel, &HomePanel::newPosterA4Requested, this, [this]() { openNewDesignTab(PagePreset::Poster_A4_Portrait, QStringLiteral("A4 Afiş")); });
     connect(m_homePanel, &HomePanel::newPhotoEditorRequested, this, [this]() { openNewPhotoEditorTab(); });
+    connect(m_homePanel, &HomePanel::newMediaDownloaderRequested, this, [this]() { openNewMediaDownloaderTab(); });
     connect(m_homePanel, &HomePanel::newBellScheduleRequested, this, [this]() { openNewBellScheduleTab(); });
     connect(m_homePanel, &HomePanel::newTimetableRequested, this, [this]() { openNewTimetableTab(); });
     connect(m_homePanel, &HomePanel::newPetitionRequested, this, [this]() { openNewPetitionTab(); });
@@ -170,6 +173,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(actNewDesign, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Presentation_16_9); });
     connect(actNewPosterA4, &QAction::triggered, this, [this]() { openNewDesignTab(PagePreset::Poster_A4_Portrait, QStringLiteral("A4 Afiş")); });
     connect(actNewPhoto, &QAction::triggered, this, [this]() { openNewPhotoEditorTab(); });
+    connect(actNewMediaDl, &QAction::triggered, this, [this]() { openNewMediaDownloaderTab(); });
     connect(actNewBell, &QAction::triggered, this, [this]() { openNewBellScheduleTab(); });
     connect(actNewTimetable, &QAction::triggered, this, [this]() { openNewTimetableTab(); });
     connect(actNewPetition, &QAction::triggered, this, [this]() { openNewPetitionTab(); });
@@ -369,6 +373,18 @@ PhotoEditorPanel* MainWindow::openNewPhotoEditorTab(const QString& title) {
         m_tabs->setCurrentWidget(target);
     });
     return photo;
+}
+
+MediaDownloaderPanel* MainWindow::openNewMediaDownloaderTab(const QString& title) {
+    ++m_mediaTabCounter;
+    auto* dl = new MediaDownloaderPanel(m_tabs);
+    const QString tabTitle = title.isEmpty()
+        ? (m_mediaTabCounter == 1 ? QStringLiteral("Video / Ses İndirici")
+                                  : QStringLiteral("Video / Ses İndirici %1").arg(m_mediaTabCounter))
+        : title;
+    const int idx = m_tabs->addTab(dl, tabTitle);
+    m_tabs->setCurrentIndex(idx);
+    return dl;
 }
 
 BellSchedulePanel* MainWindow::openNewBellScheduleTab() {

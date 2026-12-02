@@ -10,6 +10,7 @@
 #include "school/DutyRosterSolver.hpp"
 #include "school/ExamSeatingSolver.hpp"
 #include "timetable/TimetableSolver.hpp"
+#include "tools/MediaDownloadEngine.hpp"
 #include "tools/QrCodeEncoder.hpp"
 
 #include <QBuffer>
@@ -336,6 +337,46 @@ private slots:
         ProjectData reloaded;
         QVERIFY2(ProjectSerializer::loadProject(filePath, reloaded, &err), qPrintable(err));
         QCOMPARE(reloaded.slides[0].elements[0].text, QStringLiteral("Güncellenmiş Başlık"));
+    }
+
+    void testMediaDownloaderArgsAndProgressParser() {
+        MediaDownloadRequest mp4Req;
+        mp4Req.url = QStringLiteral("https://example.com/watch?v=test123");
+        mp4Req.outputDir = QStringLiteral("/tmp/okul_dl");
+        mp4Req.format = MediaDownloadFormat::Mp4Video;
+        mp4Req.maxHeight = 1080;
+
+        const QStringList mp4Args = MediaDownloadEngine::buildYtDlpArguments(mp4Req, QStringLiteral("/usr/bin/ffmpeg"));
+        QVERIFY(mp4Args.contains(QStringLiteral("--merge-output-format")));
+        QVERIFY(mp4Args.contains(QStringLiteral("mp4")));
+        QVERIFY(mp4Args.contains(QStringLiteral("--ffmpeg-location")));
+        QVERIFY(mp4Args.join(' ').contains(QStringLiteral("height<=1080")));
+
+        // Height cap enforces 1080p maximum
+        mp4Req.maxHeight = 2160;
+        const QStringList cappedArgs = MediaDownloadEngine::buildYtDlpArguments(mp4Req, QStringLiteral("/usr/bin/ffmpeg"));
+        QVERIFY(cappedArgs.join(' ').contains(QStringLiteral("height<=1080")));
+
+        // Audio-only MP3
+        MediaDownloadRequest mp3Req = mp4Req;
+        mp3Req.format = MediaDownloadFormat::Mp3Audio;
+        const QStringList mp3Args = MediaDownloadEngine::buildYtDlpArguments(mp3Req, QStringLiteral("/usr/bin/ffmpeg"));
+        QVERIFY(mp3Args.contains(QStringLiteral("-x")));
+        QVERIFY(mp3Args.contains(QStringLiteral("mp3")));
+
+        // Progress parser
+        MediaDownloadProgress p1;
+        QVERIFY(MediaDownloadEngine::parseProgressLine(
+            QStringLiteral("[download]  64.5% of   48.20MiB at    4.10MiB/s ETA 00:05"), p1));
+        QVERIFY(p1.hasPercent);
+        QVERIFY(p1.percent > 64.0 && p1.percent < 65.0);
+        QCOMPARE(p1.speed, QStringLiteral("4.10MiB/s"));
+        QCOMPARE(p1.eta, QStringLiteral("00:05"));
+
+        MediaDownloadProgress p2;
+        QVERIFY(MediaDownloadEngine::parseProgressLine(
+            QStringLiteral("[Merger] Merging formats into \"/tmp/okul_dl/Ders Videosu.mp4\""), p2));
+        QCOMPARE(p2.destinationFile, QStringLiteral("/tmp/okul_dl/Ders Videosu.mp4"));
     }
 };
 

@@ -23,6 +23,7 @@ signals:
     void newPresentationRequested();
     void newPosterA4Requested();
     void newPhotoEditorRequested();
+    void newMediaDownloaderRequested();
     void newBellScheduleRequested();
     void newTimetableRequested();
     void newPetitionRequested();
