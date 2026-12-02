@@ -297,6 +297,46 @@ private slots:
         QVERIFY(!img.isNull());
         QCOMPARE(img.width(), 256);
     }
+
+    void testProjectSerializerAtomicSaveAndReload() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString filePath = dir.filePath(QStringLiteral("nested/SunumProjesi.toren"));
+
+        ProjectData orig = ProjectData::createBlankProject();
+        orig.projectTitle = QStringLiteral("Okul Töreni");
+        orig.pagePreset = PagePreset::Poster_A4_Portrait;
+        orig.slides[0].speakerNotes = QStringLiteral("Açılış konuşması notu");
+        orig.slides[0].transition = SlideTransitionType::Fade;
+
+        CanvasElementData title;
+        title.id = CanvasElementData::createId();
+        title.type = ElementType::Text;
+        title.text = QStringLiteral("Hoş Geldiniz");
+        title.rect = QRectF(100, 120, 600, 120);
+        orig.slides[0].elements.append(title);
+
+        QString err;
+        QVERIFY2(ProjectSerializer::saveProject(orig, filePath, &err), qPrintable(err));
+        QVERIFY(QFileInfo::exists(filePath));
+
+        ProjectData loaded;
+        QVERIFY2(ProjectSerializer::loadProject(filePath, loaded, &err), qPrintable(err));
+        QCOMPARE(loaded.projectTitle, orig.projectTitle);
+        QCOMPARE(loaded.pagePreset, PagePreset::Poster_A4_Portrait);
+        QCOMPARE(loaded.slides.size(), 1);
+        QCOMPARE(loaded.slides[0].speakerNotes, QStringLiteral("Açılış konuşması notu"));
+        QCOMPARE(loaded.slides[0].elements.size(), 1);
+        QCOMPARE(loaded.slides[0].elements[0].text, QStringLiteral("Hoş Geldiniz"));
+
+        // Overwrite in-place (instant Ctrl+S save)
+        loaded.slides[0].elements[0].text = QStringLiteral("Güncellenmiş Başlık");
+        QVERIFY2(ProjectSerializer::saveProject(loaded, filePath, &err), qPrintable(err));
+
+        ProjectData reloaded;
+        QVERIFY2(ProjectSerializer::loadProject(filePath, reloaded, &err), qPrintable(err));
+        QCOMPARE(reloaded.slides[0].elements[0].text, QStringLiteral("Güncellenmiş Başlık"));
+    }
 };
 
 QTEST_MAIN(OkulTorenTestSuite)

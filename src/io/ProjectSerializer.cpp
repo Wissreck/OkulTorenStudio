@@ -1,20 +1,32 @@
 #include "io/ProjectSerializer.hpp"
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
+#include <QSaveFile>
 
 namespace OkulToren {
 
 bool ProjectSerializer::saveProject(const ProjectData& project, const QString& filePath, QString* errorMessage) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QFileInfo fi(filePath);
+    if (!fi.dir().exists()) {
+        fi.dir().mkpath(QStringLiteral("."));
+    }
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly)) {
         if (errorMessage) *errorMessage = QStringLiteral("Dosya yazılamadı: ") + file.errorString();
         return false;
     }
     const QJsonDocument doc(project.toJson());
     const QByteArray bytes = doc.toJson(QJsonDocument::Indented);
     if (file.write(bytes) != bytes.size()) {
+        file.cancelWriting();
         if (errorMessage) *errorMessage = QStringLiteral("Dosya yazma hatası: ") + file.errorString();
+        return false;
+    }
+    if (!file.commit()) {
+        if (errorMessage) *errorMessage = QStringLiteral("Dosya güvenli olarak tamamlanamadı: ") + file.errorString();
         return false;
     }
     return true;

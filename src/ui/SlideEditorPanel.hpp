@@ -38,9 +38,20 @@ public:
     bool loadFromFile(const QString& filePath, QString* errorMessage = nullptr);
     void insertEditedPhoto(const QImage& image, const QString& name);
 
+    QString projectFilePath() const { return m_projectFilePath; }
+    void setProjectFilePath(const QString& path) { m_projectFilePath = path; }
+    QString recoveryId() const { return m_recoveryId; }
+    PagePreset currentPagePreset() const;
+
+    bool isModified() const { return m_dirty; }
+    void setModified(bool dirty);
+
 signals:
     void startPresentationRequested(int startSlideIndex);
     void slidesChanged();
+    void saveProjectRequested();
+    void saveProjectAsRequested();
+    void modifiedChanged(bool modified);
 
 private slots:
     void onSlideListRowChanged(int row);
@@ -95,6 +106,10 @@ private:
     QComboBox* m_pagePresetCombo = nullptr;
     QComboBox* m_transitionPicker = nullptr;
     QPushButton* m_btnSmartPatch = nullptr;
+
+    QString m_projectFilePath;
+    QString m_recoveryId;
+    bool m_dirty = false;
 };
 
 } // namespace OkulToren

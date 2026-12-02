@@ -12,7 +12,7 @@ int main(int argc, char* argv[]) {
     Q_INIT_RESOURCE(resources);
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("OkulTorenStudio"));
-    app.setApplicationVersion(QStringLiteral("2.4.1"));
+    app.setApplicationVersion(QStringLiteral("2.4.2"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     OkulToren::ThemeManager::applyTheme(&app, OkulToren::AppTheme::CleanLight);
 
@@ -33,17 +33,18 @@ int main(int argc, char* argv[]) {
                 app.processEvents();
             };
 
-            waitMs(250);
-            window.grab().save(QDir(outDir).filePath(QStringLiteral("00_ana_menu.png")));
-
-            window.openNewQrCodeTab();
+            auto* ed = window.openNewDesignTab(OkulToren::PagePreset::Presentation_16_9, QStringLiteral("Okul Sunumu"));
+            ed->setModified(true);
             waitMs(260);
-            window.grab().save(QDir(outDir).filePath(QStringLiteral("09_qr_kod_olusturucu.png")));
+            window.grab().save(QDir(outDir).filePath(QStringLiteral("01_tasarim_kaydet.png")));
 
+            ed->setModified(false);
             QTimer::singleShot(150, &window, [&]() {
                 app.quit();
             });
         });
+    } else {
+        QTimer::singleShot(350, &window, &OkulToren::MainWindow::checkForAutoSaveRecovery);
     }
 
     return app.exec();

@@ -23,6 +23,7 @@
 #include <QSplitter>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -30,7 +31,8 @@
 namespace OkulToren {
 
 SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
-    : QWidget(parent) {
+    : QWidget(parent)
+    , m_recoveryId(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(10, 8, 10, 10);
     rootLayout->setSpacing(8);
@@ -47,6 +49,13 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     auto* btnOpenDoc = new QPushButton(QStringLiteral("Dosya Aç"), topBar);
     btnOpenDoc->setProperty("variant", QStringLiteral("primary"));
     btnOpenDoc->setToolTip(QStringLiteral("PPTX, PPT, ODP, PDF, SVG veya görsel aç"));
+
+    auto* btnSaveProj = new QPushButton(QStringLiteral("Kaydet"), topBar);
+    btnSaveProj->setToolTip(QStringLiteral("Anlık projeyi kaydet (Ctrl+S)"));
+
+    auto* btnSaveAsProj = new QPushButton(QStringLiteral("Farklı Kaydet"), topBar);
+    btnSaveAsProj->setProperty("variant", QStringLiteral("ghost"));
+    btnSaveAsProj->setToolTip(QStringLiteral("Projeyi yeni bir dosya adıyla kaydet (Ctrl+Shift+S)"));
 
     auto* btnExport = new QToolButton(topBar);
     btnExport->setText(QStringLiteral("Dışa Aktar ▾"));
@@ -83,7 +92,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         m_pagePresetCombo->addItem(pagePresetDisplayName(static_cast<PagePreset>(i)), i);
     }
     m_pagePresetCombo->setCurrentIndex(static_cast<int>(initialPreset));
-    m_pagePresetCombo->setMaximumWidth(170);
+    m_pagePresetCombo->setMaximumWidth(162);
 
     m_transitionPicker = new QComboBox(topBar);
     m_transitionPicker->addItems({
@@ -94,7 +103,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         QStringLiteral("Geçiş: Sağa Silme"),
         QStringLiteral("Geçiş: Yakınlaşma")
     });
-    m_transitionPicker->setMaximumWidth(148);
+    m_transitionPicker->setMaximumWidth(142);
 
     auto* btnNotes = new QPushButton(QStringLiteral("Notlar"), topBar);
     btnNotes->setProperty("variant", QStringLiteral("ghost"));
@@ -104,6 +113,8 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     btnStartShow->setProperty("variant", QStringLiteral("success"));
 
     topLayout->addWidget(btnOpenDoc);
+    topLayout->addWidget(btnSaveProj);
+    topLayout->addWidget(btnSaveAsProj);
     topLayout->addWidget(btnExport);
     topLayout->addWidget(btnLayout);
     topLayout->addSpacing(4);
@@ -395,6 +406,8 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
     // BAĞLANTILAR
     // =========================================================================
     connect(btnOpenDoc, &QPushButton::clicked, this, &SlideEditorPanel::openAnyFileDialog);
+    connect(btnSaveProj, &QPushButton::clicked, this, &SlideEditorPanel::saveProjectRequested);
+    connect(btnSaveAsProj, &QPushButton::clicked, this, &SlideEditorPanel::saveProjectAsRequested);
     connect(m_pagePresetCombo, &QComboBox::currentIndexChanged, this, &SlideEditorPanel::onPagePresetChanged);
     connect(btnAddSlide, &QPushButton::clicked, this, &SlideEditorPanel::addNewSlide);
     connect(btnDupSlide, &QPushButton::clicked, this, &SlideEditorPanel::duplicateCurrentSlide);
@@ -523,6 +536,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         if (m_switchingSlide) return;
         syncActiveSceneToSlideModel();
         refreshCurrentThumbnail();
+        setModified(true);
         emit slidesChanged();
     });
 
@@ -530,6 +544,7 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         if (m_switchingSlide) return;
         if (m_currentIndex >= 0 && m_currentIndex < m_slides.size()) {
             m_slides[m_currentIndex].speakerNotes = m_notesEdit->toPlainText();
+            setModified(true);
         }
     });
 
@@ -537,10 +552,23 @@ SlideEditorPanel::SlideEditorPanel(PagePreset initialPreset, QWidget* parent)
         if (m_switchingSlide) return;
         if (m_currentIndex >= 0 && m_currentIndex < m_slides.size()) {
             m_slides[m_currentIndex].transition = static_cast<SlideTransitionType>(idx);
+            setModified(true);
         }
     });
 
     setSlides({SlideData::createBlank(QStringLiteral("Sayfa 1"), initialPreset)});
+}
+
+PagePreset SlideEditorPanel::currentPagePreset() const {
+    return m_pagePresetCombo
+        ? static_cast<PagePreset>(m_pagePresetCombo->currentIndex())
+        : PagePreset::Presentation_16_9;
+}
+
+void SlideEditorPanel::setModified(bool dirty) {
+    if (m_dirty == dirty) return;
+    m_dirty = dirty;
+    emit modifiedChanged(m_dirty);
 }
 
 void SlideEditorPanel::onPrimarySelectionChangedForQuickBar(const CanvasElementData* elem) {
@@ -640,6 +668,8 @@ void SlideEditorPanel::applySlideLayout(int layoutKind) {
     m_scene->replaceAllElementsDirect(elems);
     syncActiveSceneToSlideModel();
     refreshCurrentThumbnail();
+    setModified(true);
+    emit slidesChanged();
 }
 
 void SlideEditorPanel::applyBackgroundToAllSlides(const BackgroundStyle& bg) {
@@ -654,6 +684,7 @@ void SlideEditorPanel::applyBackgroundToAllSlides(const BackgroundStyle& bg) {
         m_slideList->setCurrentRow(m_currentIndex);
         m_switchingSlide = false;
     }
+    setModified(true);
     emit slidesChanged();
 }
 
@@ -669,6 +700,7 @@ void SlideEditorPanel::setSlides(const QVector<SlideData>& slides) {
     rebuildThumbnailList();
     m_switchingSlide = false;
     selectSlide(0);
+    setModified(false);
 }
 
 QVector<SlideData> SlideEditorPanel::exportSlides() {
@@ -705,6 +737,7 @@ void SlideEditorPanel::onPagePresetChanged(int index) {
     m_scene->setPageSize(sz);
     m_view->fitPageInView();
     refreshCurrentThumbnail();
+    setModified(true);
 }
 
 void SlideEditorPanel::syncActiveSceneToSlideModel() {
@@ -751,6 +784,7 @@ void SlideEditorPanel::addNewSlide() {
     rebuildThumbnailList();
     m_switchingSlide = false;
     selectSlide(insertPos);
+    setModified(true);
     emit slidesChanged();
 }
 
@@ -767,6 +801,7 @@ void SlideEditorPanel::duplicateCurrentSlide() {
     rebuildThumbnailList();
     m_switchingSlide = false;
     selectSlide(pos);
+    setModified(true);
     emit slidesChanged();
 }
 
@@ -781,6 +816,7 @@ void SlideEditorPanel::deleteCurrentSlide() {
     rebuildThumbnailList();
     m_switchingSlide = false;
     selectSlide(nextIdx);
+    setModified(true);
     emit slidesChanged();
 }
 
@@ -793,6 +829,7 @@ void SlideEditorPanel::moveCurrentSlide(int delta) {
     rebuildThumbnailList();
     m_switchingSlide = false;
     selectSlide(target);
+    setModified(true);
     emit slidesChanged();
 }
 

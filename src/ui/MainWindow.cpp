@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QIcon>
@@ -15,15 +17,17 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
+#include <QTime>
 #include <QToolButton>
 
 namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.1"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.2"));
     setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     resize(1500, 910);
 
@@ -62,8 +66,10 @@ MainWindow::MainWindow(QWidget* parent)
     auto* actOpenDoc = fileMenu->addAction(QStringLiteral("Dosya Aç (PPTX / PDF / SVG / PNG)..."));
     actOpenDoc->setShortcut(QKeySequence::Open);
     auto* actOpenProj = fileMenu->addAction(QStringLiteral("Proje Aç (.toren)..."));
-    auto* actSaveProj = fileMenu->addAction(QStringLiteral("Proje Kaydet (.toren)..."));
+    auto* actSaveProj = fileMenu->addAction(QStringLiteral("Projeyi Kaydet (.toren)"));
     actSaveProj->setShortcut(QKeySequence::Save);
+    auto* actSaveAsProj = fileMenu->addAction(QStringLiteral("Projeyi Farklı Kaydet (.toren)..."));
+    actSaveAsProj->setShortcut(QKeySequence::SaveAs);
     fileMenu->addSeparator();
     auto* actQuit = fileMenu->addAction(QStringLiteral("Tamamen Çıkış"));
 
@@ -173,7 +179,8 @@ MainWindow::MainWindow(QWidget* parent)
 
     connect(actOpenDoc, &QAction::triggered, this, &MainWindow::openExternalFileDialog);
     connect(actOpenProj, &QAction::triggered, this, &MainWindow::onOpenProjectDialog);
-    connect(actSaveProj, &QAction::triggered, this, &MainWindow::onSaveProjectDialog);
+    connect(actSaveProj, &QAction::triggered, this, &MainWindow::onSaveProject);
+    connect(actSaveAsProj, &QAction::triggered, this, &MainWindow::onSaveProjectAs);
     connect(actQuit, &QAction::triggered, this, [this]() {
         m_forceQuit = true;
         close();
@@ -188,9 +195,14 @@ MainWindow::MainWindow(QWidget* parent)
         statusBar()->showMessage(st);
     });
 
+    m_autoSaveTimer = new QTimer(this);
+    m_autoSaveTimer->setInterval(60000); // Her 60 saniyede bir otomatik kurtarma yedeği
+    connect(m_autoSaveTimer, &QTimer::timeout, this, &MainWindow::performAutoSaveBackup);
+    m_autoSaveTimer->start();
+
     setupSystemTray();
     loadRecentFiles();
-    statusBar()->showMessage(QStringLiteral("Hazır"));
+    statusBar()->showMessage(QStringLiteral("Hazır — Otomatik yedekleme etkin"));
 }
 
 MainWindow::~MainWindow() {
@@ -293,9 +305,14 @@ void MainWindow::openFileByPath(const QString& filePath) {
             return;
         }
         m_currentProjectPath = filePath;
-        SlideEditorPanel* ed = openNewDesignTab(loaded.pagePreset, loaded.projectTitle);
+        const QString title = loaded.projectTitle.trimmed().isEmpty() ? fi.baseName() : loaded.projectTitle.trimmed();
+        SlideEditorPanel* ed = openNewDesignTab(loaded.pagePreset, title);
         ed->setSlides(loaded.slides);
+        ed->setProjectFilePath(filePath);
+        ed->setModified(false);
+        updateDesignTabTitle(ed);
         recordRecentFile(filePath);
+        statusBar()->showMessage(QStringLiteral("Proje açıldı: %1").arg(fi.fileName()), 4000);
         return;
     }
 
@@ -310,6 +327,8 @@ void MainWindow::openFileByPath(const QString& filePath) {
         QMessageBox::warning(this, QStringLiteral("Dosya Açılamadı"), err);
         return;
     }
+    ed->setModified(false);
+    updateDesignTabTitle(ed);
     recordRecentFile(filePath);
 }
 
@@ -317,11 +336,21 @@ SlideEditorPanel* MainWindow::openNewDesignTab(PagePreset preset, const QString&
     ++m_designTabCounter;
     auto* editor = new SlideEditorPanel(preset, m_tabs);
     const QString tabTitle = title.isEmpty() ? QStringLiteral("Tasarım %1").arg(m_designTabCounter) : title;
+    editor->setProperty("baseTabTitle", tabTitle);
     const int idx = m_tabs->addTab(editor, tabTitle);
     m_tabs->setCurrentIndex(idx);
 
     connect(editor, &SlideEditorPanel::startPresentationRequested, this, [this, editor](int startSlide) {
         launchDualScreenStage(editor, startSlide);
+    });
+    connect(editor, &SlideEditorPanel::modifiedChanged, this, [this, editor](bool) {
+        updateDesignTabTitle(editor);
+    });
+    connect(editor, &SlideEditorPanel::saveProjectRequested, this, [this, editor]() {
+        saveDesignPanel(editor, false);
+    });
+    connect(editor, &SlideEditorPanel::saveProjectAsRequested, this, [this, editor]() {
+        saveDesignPanel(editor, true);
     });
     return editor;
 }
@@ -469,6 +498,25 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
+
+    // Açık tasarım sekmelerinde kaydedilmemiş değişiklik varsa sor
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto* ed = qobject_cast<SlideEditorPanel*>(m_tabs->widget(i))) {
+            if (!confirmCloseDesignPanel(ed)) {
+                m_forceQuit = false;
+                event->ignore();
+                return;
+            }
+        }
+    }
+
+    // Temiz kapanışta kurtarma yedeklerini kaldır
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto* ed = qobject_cast<SlideEditorPanel*>(m_tabs->widget(i))) {
+            removeRecoveryFileFor(ed);
+        }
+    }
+
     if (m_trayIcon) m_trayIcon->hide();
     QMainWindow::closeEvent(event);
 }
@@ -481,6 +529,12 @@ void MainWindow::onTabCloseRequested(int index) {
         return;
     }
     QWidget* w = m_tabs->widget(index);
+    if (auto* ed = qobject_cast<SlideEditorPanel*>(w)) {
+        if (!confirmCloseDesignPanel(ed)) {
+            return;
+        }
+        removeRecoveryFileFor(ed);
+    }
     m_tabs->removeTab(index);
     if (w) w->deleteLater();
 }
@@ -516,26 +570,198 @@ void MainWindow::onOpenProjectDialog() {
     openFileByPath(path);
 }
 
-void MainWindow::onSaveProjectDialog() {
+void MainWindow::onSaveProject() {
     SlideEditorPanel* ed = activeDesignPanel();
-    if (!ed) return;
+    if (!ed) {
+        statusBar()->showMessage(QStringLiteral("Kaydedilecek açık bir Sunum / Afiş sekmesi bulunamadı."), 4000);
+        return;
+    }
+    saveDesignPanel(ed, false);
+}
 
-    QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("Projeyi Kaydet"),
-        m_currentProjectPath.isEmpty() ? QStringLiteral("Tasarim.toren") : m_currentProjectPath,
-        QStringLiteral("OkulToren Projesi (*.toren)"));
-    if (path.isEmpty()) return;
-    if (!path.endsWith(QStringLiteral(".toren"), Qt::CaseInsensitive)) path += QStringLiteral(".toren");
+void MainWindow::onSaveProjectAs() {
+    SlideEditorPanel* ed = activeDesignPanel();
+    if (!ed) {
+        statusBar()->showMessage(QStringLiteral("Farklı kaydedilecek açık bir Sunum / Afiş sekmesi bulunamadı."), 4000);
+        return;
+    }
+    saveDesignPanel(ed, true);
+}
 
+bool MainWindow::saveDesignPanel(SlideEditorPanel* ed, bool forceSaveAs) {
+    if (!ed) return false;
+
+    QString path = ed->projectFilePath();
+    if (forceSaveAs || path.isEmpty()) {
+        const QString baseName = ed->property("baseTabTitle").toString().trimmed();
+        QString suggested = path;
+        if (suggested.isEmpty()) {
+            const QString cleanBase = baseName.isEmpty() ? QStringLiteral("Tasarim") : baseName;
+            if (!m_currentProjectPath.isEmpty()) {
+                suggested = QFileInfo(m_currentProjectPath).dir().filePath(cleanBase + QStringLiteral(".toren"));
+            } else {
+                suggested = cleanBase + QStringLiteral(".toren");
+            }
+        }
+        path = QFileDialog::getSaveFileName(
+            this,
+            forceSaveAs ? QStringLiteral("Projeyi Farklı Kaydet") : QStringLiteral("Projeyi Kaydet"),
+            suggested,
+            QStringLiteral("OkulToren Projesi (*.toren)"));
+        if (path.isEmpty()) return false;
+        if (!path.endsWith(QStringLiteral(".toren"), Qt::CaseInsensitive)) {
+            path += QStringLiteral(".toren");
+        }
+    }
+
+    const QFileInfo fi(path);
     ProjectData data = ProjectData::createBlankProject();
+    data.projectTitle = fi.baseName();
+    data.pagePreset = ed->currentPagePreset();
     data.slides = ed->exportSlides();
 
     QString err;
     if (!ProjectSerializer::saveProject(data, path, &err)) {
-        QMessageBox::warning(this, QStringLiteral("Hata"), err);
+        QMessageBox::warning(this, QStringLiteral("Kaydetme Hatası"), err);
+        return false;
+    }
+
+    ed->setProjectFilePath(path);
+    ed->setProperty("baseTabTitle", fi.baseName());
+    ed->setModified(false);
+    updateDesignTabTitle(ed);
+    removeRecoveryFileFor(ed);
+
+    m_currentProjectPath = path;
+    recordRecentFile(path);
+    statusBar()->showMessage(
+        QStringLiteral("Proje kaydedildi: %1 (%2)")
+            .arg(fi.fileName(), QTime::currentTime().toString(QStringLiteral("HH:mm:ss"))),
+        5000);
+    return true;
+}
+
+bool MainWindow::confirmCloseDesignPanel(SlideEditorPanel* ed) {
+    if (!ed || !ed->isModified()) return true;
+
+    const int tabIdx = m_tabs->indexOf(ed);
+    if (tabIdx >= 0) {
+        m_tabs->setCurrentIndex(tabIdx);
+    }
+    const QString name = ed->property("baseTabTitle").toString();
+
+    QMessageBox msg(this);
+    msg.setWindowTitle(QStringLiteral("Kaydedilmemiş Değişiklikler"));
+    msg.setIcon(QMessageBox::Question);
+    msg.setText(QStringLiteral("“%1” projesinde kaydedilmemiş değişiklikler var.").arg(name.isEmpty() ? QStringLiteral("Tasarım") : name));
+    msg.setInformativeText(QStringLiteral("Kapatmadan önce projeyi kaydetmek ister misiniz?"));
+    auto* btnSave = msg.addButton(QStringLiteral("Kaydet"), QMessageBox::AcceptRole);
+    auto* btnDiscard = msg.addButton(QStringLiteral("Kaydetmeden Kapat"), QMessageBox::DestructiveRole);
+    auto* btnCancel = msg.addButton(QStringLiteral("İptal"), QMessageBox::RejectRole);
+    msg.setDefaultButton(btnSave);
+    msg.exec();
+
+    if (msg.clickedButton() == btnCancel) {
+        return false;
+    }
+    if (msg.clickedButton() == btnSave) {
+        return saveDesignPanel(ed, false);
+    }
+    Q_UNUSED(btnDiscard);
+    return true;
+}
+
+void MainWindow::updateDesignTabTitle(SlideEditorPanel* ed) {
+    if (!ed || !m_tabs) return;
+    const int idx = m_tabs->indexOf(ed);
+    if (idx < 0) return;
+    const QString base = ed->property("baseTabTitle").toString();
+    const QString label = base.isEmpty() ? QStringLiteral("Tasarım") : base;
+    m_tabs->setTabText(idx, ed->isModified() ? (label + QStringLiteral(" *")) : label);
+    if (!ed->projectFilePath().isEmpty()) {
+        m_tabs->setTabToolTip(idx, ed->projectFilePath());
+    }
+}
+
+QString MainWindow::autoSaveDirectory() const {
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return QDir(base).filePath(QStringLiteral("autosave"));
+}
+
+QString MainWindow::recoveryFilePathFor(const SlideEditorPanel* ed) const {
+    if (!ed) return {};
+    return QDir(autoSaveDirectory()).filePath(ed->recoveryId() + QStringLiteral(".toren"));
+}
+
+void MainWindow::removeRecoveryFileFor(const SlideEditorPanel* ed) {
+    const QString p = recoveryFilePathFor(ed);
+    if (!p.isEmpty() && QFile::exists(p)) {
+        QFile::remove(p);
+    }
+}
+
+void MainWindow::performAutoSaveBackup() {
+    if (!m_tabs) return;
+    int savedCount = 0;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        auto* ed = qobject_cast<SlideEditorPanel*>(m_tabs->widget(i));
+        if (!ed || !ed->isModified()) continue;
+
+        ProjectData data = ProjectData::createBlankProject();
+        data.projectTitle = ed->property("baseTabTitle").toString();
+        data.pagePreset = ed->currentPagePreset();
+        data.slides = ed->exportSlides();
+
+        if (ProjectSerializer::saveProject(data, recoveryFilePathFor(ed))) {
+            ++savedCount;
+        }
+    }
+    if (savedCount > 0) {
+        statusBar()->showMessage(
+            QStringLiteral("Otomatik kurtarma yedeği alındı (%1 proje — %2)")
+                .arg(savedCount)
+                .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss"))),
+            3500);
+    }
+}
+
+void MainWindow::checkForAutoSaveRecovery() {
+    QDir dir(autoSaveDirectory());
+    if (!dir.exists()) return;
+    const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.toren")}, QDir::Files, QDir::Time);
+    if (files.isEmpty()) return;
+
+    const auto reply = QMessageBox::question(
+        this,
+        QStringLiteral("Otomatik Yedek Kurtarma"),
+        QStringLiteral("Önceki oturumdan kurtarılabilecek %1 adet otomatik yedek proje bulundu.\n\n"
+                       "Projeleri kurtarmak ister misiniz?").arg(files.size()),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::Yes);
+
+    if (reply == QMessageBox::Yes) {
+        int recovered = 0;
+        for (const QFileInfo& fi : files) {
+            ProjectData loaded;
+            if (ProjectSerializer::loadProject(fi.absoluteFilePath(), loaded)) {
+                const QString title = loaded.projectTitle.trimmed().isEmpty()
+                    ? QStringLiteral("Kurtarılan Tasarım")
+                    : (loaded.projectTitle.trimmed() + QStringLiteral(" (Kurtarılan)"));
+                SlideEditorPanel* ed = openNewDesignTab(loaded.pagePreset, title);
+                ed->setSlides(loaded.slides);
+                ed->setModified(true);
+                updateDesignTabTitle(ed);
+                ++recovered;
+            }
+            QFile::remove(fi.absoluteFilePath());
+        }
+        if (recovered > 0) {
+            statusBar()->showMessage(QStringLiteral("%1 adet proje otomatik yedekten kurtarıldı.").arg(recovered), 6000);
+        }
     } else {
-        m_currentProjectPath = path;
-        recordRecentFile(path);
+        for (const QFileInfo& fi : files) {
+            QFile::remove(fi.absoluteFilePath());
+        }
     }
 }
 

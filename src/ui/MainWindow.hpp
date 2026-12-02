@@ -22,6 +22,7 @@
 #include <QStringList>
 #include <QSystemTrayIcon>
 #include <QTabWidget>
+#include <QTimer>
 #include <array>
 
 namespace OkulToren {
@@ -45,6 +46,7 @@ public:
     void openFileByPath(const QString& filePath);
     void launchDualScreenStage(SlideEditorPanel* editor, int startSlideIndex = 0);
     void applyAppTheme(AppTheme theme);
+    void checkForAutoSaveRecovery();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -52,10 +54,18 @@ protected:
 private slots:
     void onTabCloseRequested(int index);
     void onOpenProjectDialog();
-    void onSaveProjectDialog();
+    void onSaveProject();
+    void onSaveProjectAs();
 
 private:
     SlideEditorPanel* activeDesignPanel() const;
+    bool saveDesignPanel(SlideEditorPanel* ed, bool forceSaveAs);
+    bool confirmCloseDesignPanel(SlideEditorPanel* ed);
+    void updateDesignTabTitle(SlideEditorPanel* ed);
+    QString autoSaveDirectory() const;
+    QString recoveryFilePathFor(const SlideEditorPanel* ed) const;
+    void removeRecoveryFileFor(const SlideEditorPanel* ed);
+    void performAutoSaveBackup();
     void setupSystemTray();
     void loadRecentFiles();
     void recordRecentFile(const QString& filePath);
@@ -64,6 +74,7 @@ private:
     AudioEngine* m_audioEngine = nullptr;
     BellScheduleEngine* m_bellEngine = nullptr;
     QSystemTrayIcon* m_trayIcon = nullptr;
+    QTimer* m_autoSaveTimer = nullptr;
     bool m_forceQuit = false;
 
     QTabWidget* m_tabs = nullptr;
