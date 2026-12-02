@@ -27,7 +27,7 @@ namespace OkulToren {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.3"));
+    setWindowTitle(QStringLiteral("OkulTorenStudio v2.4.4"));
     setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     resize(1500, 910);
 

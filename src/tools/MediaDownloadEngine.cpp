@@ -77,7 +77,25 @@ QString MediaDownloadEngine::locateFfmpeg() {
     return findToolBinary(QStringLiteral("ffmpeg"));
 }
 
-QStringList MediaDownloadEngine::buildYtDlpArguments(const MediaDownloadRequest& req, const QString& ffmpegPath) {
+QString MediaDownloadEngine::locateJsRuntime(QString* outRuntimeName) {
+    const QString deno = findToolBinary(QStringLiteral("deno"));
+    if (!deno.isEmpty()) {
+        if (outRuntimeName) *outRuntimeName = QStringLiteral("deno");
+        return deno;
+    }
+    const QString node = findToolBinary(QStringLiteral("node"));
+    if (!node.isEmpty()) {
+        if (outRuntimeName) *outRuntimeName = QStringLiteral("node");
+        return node;
+    }
+    if (outRuntimeName) outRuntimeName->clear();
+    return {};
+}
+
+QStringList MediaDownloadEngine::buildYtDlpArguments(const MediaDownloadRequest& req,
+                                                     const QString& ffmpegPath,
+                                                     const QString& jsRuntimeName,
+                                                     const QString& jsRuntimePath) {
     QStringList args;
     args << QStringLiteral("--no-playlist")
          << QStringLiteral("--newline")
@@ -88,6 +106,16 @@ QStringList MediaDownloadEngine::buildYtDlpArguments(const MediaDownloadRequest&
     const bool hasFfmpeg = !ffmpegPath.trimmed().isEmpty();
     if (hasFfmpeg) {
         args << QStringLiteral("--ffmpeg-location") << QFileInfo(ffmpegPath).absolutePath();
+    }
+
+    if (!jsRuntimeName.trimmed().isEmpty() && !jsRuntimePath.trimmed().isEmpty()) {
+        args << QStringLiteral("--js-runtimes")
+             << QStringLiteral("%1:%2").arg(jsRuntimeName.trimmed(), jsRuntimePath.trimmed())
+             << QStringLiteral("--remote-components") << QStringLiteral("ejs:github");
+    } else {
+        // JS motoru (Deno/Node) kurulu değilse JS gerektirmeyen YouTube istemcilerine düş
+        args << QStringLiteral("--extractor-args")
+             << QStringLiteral("youtube:player_client=android_vr,android,web");
     }
 
     const int cappedHeight = std::clamp(req.maxHeight > 0 ? req.maxHeight : 1080, 144, 1080);
@@ -105,7 +133,8 @@ QStringList MediaDownloadEngine::buildYtDlpArguments(const MediaDownloadRequest&
     } else if (req.format == MediaDownloadFormat::WebmVideo) {
         if (hasFfmpeg) {
             args << QStringLiteral("-f")
-                 << QStringLiteral("bestvideo[height<=%1]+bestaudio/best[height<=%1]/best").arg(cappedHeight)
+                 << QStringLiteral("bestvideo[height<=%1]+bestaudio/best[height<=%1]/bestvideo+bestaudio/best")
+                        .arg(cappedHeight)
                  << QStringLiteral("--merge-output-format") << QStringLiteral("webm");
         } else {
             args << QStringLiteral("-f")
@@ -117,7 +146,8 @@ QStringList MediaDownloadEngine::buildYtDlpArguments(const MediaDownloadRequest&
             args << QStringLiteral("-f")
                  << QStringLiteral("bestvideo[height<=%1][ext=mp4]+bestaudio[ext=m4a]/"
                                    "bestvideo[height<=%1]+bestaudio/"
-                                   "best[height<=%1][ext=mp4]/best[height<=%1]/best")
+                                   "best[height<=%1][ext=mp4]/best[height<=%1]/"
+                                   "bestvideo+bestaudio/best")
                         .arg(cappedHeight)
                  << QStringLiteral("--merge-output-format") << QStringLiteral("mp4");
         } else {
@@ -237,13 +267,21 @@ void MediaDownloadEngine::fetchMediaInfo(const QString& url) {
                 emit infoFetched(true, title, duration, uploader, {});
             });
 
-    m_infoProc->start(ytDlp, {
-        QStringLiteral("--no-playlist"),
-        QStringLiteral("--no-warnings"),
-        QStringLiteral("--print"),
-        QStringLiteral("%(title)s\t%(duration_string)s\t%(uploader)s"),
-        cleanUrl
-    });
+    QStringList args = {QStringLiteral("--no-playlist"), QStringLiteral("--no-warnings")};
+    QString jsName;
+    const QString jsPath = locateJsRuntime(&jsName);
+    if (!jsName.isEmpty() && !jsPath.isEmpty()) {
+        args << QStringLiteral("--js-runtimes") << QStringLiteral("%1:%2").arg(jsName, jsPath)
+             << QStringLiteral("--remote-components") << QStringLiteral("ejs:github");
+    } else {
+        args << QStringLiteral("--extractor-args")
+             << QStringLiteral("youtube:player_client=android_vr,android,web");
+    }
+    args << QStringLiteral("--print")
+         << QStringLiteral("%(title)s\t%(duration_string)s\t%(uploader)s")
+         << cleanUrl;
+
+    m_infoProc->start(ytDlp, args);
 }
 
 void MediaDownloadEngine::startDownload(const MediaDownloadRequest& req) {
@@ -265,13 +303,14 @@ void MediaDownloadEngine::startDownload(const MediaDownloadRequest& req) {
     if (isAudioOnlyFormat(req.format) && ffmpeg.isEmpty()) {
         emit downloadFinished(
             false, {},
-            QStringLiteral("MP3 / M4A / WAV dönüştürme için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayabilirsiniz."));
+            QStringLiteral("MP3 / M4A / WAV dönüştürme için FFmpeg gereklidir. Üstteki 'FFmpeg Kur (1080p / MP3)' butonuna tıklayın."));
         return;
     }
 
     QDir().mkpath(req.outputDir);
     m_activeOutputDir = req.outputDir;
     m_lastDestinationFile.clear();
+    m_lastErrorLine.clear();
     m_canceled = false;
 
     cleanupProcess(m_downloadProc);
@@ -285,6 +324,9 @@ void MediaDownloadEngine::startDownload(const MediaDownloadRequest& req) {
         for (const QString& rawLine : lines) {
             const QString line = rawLine.trimmed();
             if (line.isEmpty()) continue;
+            if (line.startsWith(QStringLiteral("ERROR:"))) {
+                m_lastErrorLine = line;
+            }
             emit logLine(line);
             MediaDownloadProgress p;
             if (parseProgressLine(line, p)) {
@@ -302,10 +344,11 @@ void MediaDownloadEngine::startDownload(const MediaDownloadRequest& req) {
 
     connect(m_downloadProc, &QProcess::readyReadStandardOutput, this, handleOutput);
     connect(m_downloadProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, handleOutput](int exitCode, QProcess::ExitStatus status) {
+            [this, handleOutput, hasFfmpeg = !ffmpeg.isEmpty()](int exitCode, QProcess::ExitStatus status) {
                 handleOutput();
                 const bool wasCanceled = m_canceled;
                 const QString dest = m_lastDestinationFile;
+                const QString errLine = m_lastErrorLine;
                 cleanupProcess(m_downloadProc);
 
                 if (wasCanceled) {
@@ -314,14 +357,21 @@ void MediaDownloadEngine::startDownload(const MediaDownloadRequest& req) {
                     emit downloadProgress(100, QStringLiteral("İndirme tamamlandı!"));
                     emit downloadFinished(true, dest, QStringLiteral("İndirme başarıyla tamamlandı."));
                 } else {
-                    emit downloadFinished(
-                        false, {},
-                        QStringLiteral("İndirme başarısız oldu (kod %1). Bağlantıyı kontrol edin veya 'Motoru Kur / Güncelle' ile yt-dlp'yi güncelleyin.")
-                            .arg(exitCode));
+                    QString msg = QStringLiteral("İndirme başarısız oldu (kod %1).").arg(exitCode);
+                    if (!hasFfmpeg && errLine.contains(QStringLiteral("Requested format is not available"), Qt::CaseInsensitive)) {
+                        msg += QStringLiteral("\n\nBu video için yüksek kaliteli akışların birleştirilmesi gerekiyor. Lütfen üstteki 'FFmpeg Kur (1080p / MP3)' butonuna tıklayın ve tekrar deneyin.");
+                    } else if (!errLine.isEmpty()) {
+                        msg += QStringLiteral("\n\nDetay: ") + errLine;
+                    } else {
+                        msg += QStringLiteral(" Bağlantıyı kontrol edin veya 'Motoru Kur / Güncelle' butonuna tıklayın.");
+                    }
+                    emit downloadFinished(false, {}, msg);
                 }
             });
 
-    const QStringList args = buildYtDlpArguments(req, ffmpeg);
+    QString jsName;
+    const QString jsPath = locateJsRuntime(&jsName);
+    const QStringList args = buildYtDlpArguments(req, ffmpeg, jsName, jsPath);
     emit logLine(QStringLiteral("> yt-dlp ") + args.join(' '));
     emit downloadProgress(0, QStringLiteral("Bağlantı çözümleniyor..."));
     m_downloadProc->start(ytDlp, args);
@@ -344,15 +394,46 @@ void MediaDownloadEngine::installOrUpdateYtDlp() {
     m_installProc->setProcessChannelMode(QProcess::MergedChannels);
 
 #ifdef Q_OS_WIN
-    const QString target = QDir(dir).filePath(QStringLiteral("yt-dlp.exe"));
-    const QString url = QStringLiteral("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe");
-    const QString program = QStringLiteral("curl.exe");
-    const QStringList args = {QStringLiteral("-fSL"), QStringLiteral("-o"), target, url};
+    // Windows: hem güncel yt-dlp.exe hem de YouTube EJS için Deno JS motorunu tek tıkla kurar
+    const QString ytTarget = QDir::toNativeSeparators(QDir(dir).filePath(QStringLiteral("yt-dlp.exe"))).replace('\'', "''");
+    const QString denoTarget = QDir::toNativeSeparators(QDir(dir).filePath(QStringLiteral("deno.exe"))).replace('\'', "''");
+    const QString psScript = QStringLiteral(
+        "$ErrorActionPreference='Stop'; "
+        "Write-Host 'yt-dlp indiriliyor...'; "
+        "curl.exe -fSL -o '%1' 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'; "
+        "if (-not (Test-Path '%2')) { "
+        "  Write-Host 'Deno JS motoru indiriliyor (YouTube 1080p destegi)...'; "
+        "  $dzip = Join-Path $env:TEMP 'okultoren_deno.zip'; "
+        "  $dext = Join-Path $env:TEMP 'okultoren_deno_ext'; "
+        "  if (Test-Path $dext) { Remove-Item -Recurse -Force $dext }; "
+        "  curl.exe -fSL -o $dzip 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip'; "
+        "  Expand-Archive -Path $dzip -DestinationPath $dext -Force; "
+        "  $dn = Get-ChildItem -Path $dext -Filter 'deno.exe' -Recurse | Select-Object -First 1; "
+        "  if ($dn) { Copy-Item $dn.FullName '%2' -Force }; "
+        "  Remove-Item $dzip -Force -ErrorAction SilentlyContinue; "
+        "  Remove-Item -Recurse -Force $dext -ErrorAction SilentlyContinue; "
+        "} "
+        "Write-Host 'Tamamlandi.';"
+    ).arg(ytTarget, denoTarget);
+    const QString program = QStringLiteral("powershell.exe");
+    const QStringList args = {QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
+                              QStringLiteral("Bypass"), QStringLiteral("-Command"), psScript};
 #else
-    const QString target = QDir(dir).filePath(QStringLiteral("yt-dlp"));
-    const QString url = QStringLiteral("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp");
-    const QString program = QStringLiteral("curl");
-    const QStringList args = {QStringLiteral("-fSL"), QStringLiteral("-o"), target, url};
+    const QString ytTarget = QDir(dir).filePath(QStringLiteral("yt-dlp"));
+    const QString denoTarget = QDir(dir).filePath(QStringLiteral("deno"));
+    const QString shScript = QStringLiteral(
+        "set -e; "
+        "curl -fSL -o \"%1\" \"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp\"; "
+        "chmod +x \"%1\"; "
+        "if [ ! -f \"%2\" ] && ! command -v deno >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1; then "
+        "  if command -v unzip >/dev/null 2>&1; then "
+        "    curl -fSL -o /tmp/okultoren_deno.zip \"https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip\" && "
+        "    unzip -o /tmp/okultoren_deno.zip deno -d \"%3\" && chmod +x \"%2\" && rm -f /tmp/okultoren_deno.zip; "
+        "  fi; "
+        "fi;"
+    ).arg(ytTarget, denoTarget, dir);
+    const QString program = QStringLiteral("/bin/sh");
+    const QStringList args = {QStringLiteral("-c"), shScript};
 #endif
 
     connect(m_installProc, &QProcess::readyReadStandardOutput, this, [this]() {
@@ -362,24 +443,18 @@ void MediaDownloadEngine::installOrUpdateYtDlp() {
     });
 
     connect(m_installProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, target](int exitCode, QProcess::ExitStatus status) {
+            [this](int exitCode, QProcess::ExitStatus status) {
                 cleanupProcess(m_installProc);
-                if (status == QProcess::NormalExit && exitCode == 0 && QFileInfo::exists(target)) {
-#ifndef Q_OS_WIN
-                    QFile::setPermissions(target,
-                        QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
-                        | QFile::ReadGroup | QFile::ExeGroup
-                        | QFile::ReadOther | QFile::ExeOther);
-#endif
-                    emit toolInstallFinished(true, QStringLiteral("yt-dlp"),
-                                             QStringLiteral("yt-dlp motoru başarıyla indirildi ve güncellendi."));
+                if (status == QProcess::NormalExit && exitCode == 0 && !locateYtDlp().isEmpty()) {
+                    emit toolInstallFinished(true, QStringLiteral("yt-dlp & JS Motoru"),
+                                             QStringLiteral("yt-dlp ve YouTube JS motoru (Deno) başarıyla kuruldu ve güncellendi."));
                 } else {
                     emit toolInstallFinished(false, QStringLiteral("yt-dlp"),
-                                             QStringLiteral("yt-dlp indirilemedi. İnternet bağlantınızı kontrol edin."));
+                                             QStringLiteral("Motor indirilemedi. İnternet bağlantınızı kontrol edin."));
                 }
             });
 
-    emit logLine(QStringLiteral("yt-dlp motoru indiriliyor: ") + url);
+    emit logLine(QStringLiteral("yt-dlp ve JS motoru indiriliyor..."));
     m_installProc->start(program, args);
 }
 
@@ -393,7 +468,6 @@ void MediaDownloadEngine::installFfmpeg() {
     m_installProc->setProcessChannelMode(QProcess::MergedChannels);
 
 #ifdef Q_OS_WIN
-    // Windows: resmi hafif FFmpeg essentials ZIP indirip ffmpeg.exe dosyasını tools/ klasörüne çıkarır
     const QString psScript = QStringLiteral(
         "$ErrorActionPreference='Stop'; "
         "$zip = Join-Path $env:TEMP 'okultoren_ffmpeg.zip'; "
@@ -412,14 +486,12 @@ void MediaDownloadEngine::installFfmpeg() {
     const QStringList args = {QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
                               QStringLiteral("Bypass"), QStringLiteral("-Command"), psScript};
 #else
-    const QString target = QDir(dir).filePath(QStringLiteral("ffmpeg"));
     const QString shScript = QStringLiteral(
         "set -e; "
         "if command -v ffmpeg >/dev/null 2>&1; then echo 'Sistem FFmpeg zaten kurulu.'; exit 0; fi; "
         "echo 'Linux/Pardus uzerinde FFmpeg kurmak icin: sudo apt install ffmpeg'; exit 1;");
     const QString program = QStringLiteral("/bin/sh");
     const QStringList args = {QStringLiteral("-c"), shScript};
-    Q_UNUSED(target);
 #endif
 
     connect(m_installProc, &QProcess::readyReadStandardOutput, this, [this]() {

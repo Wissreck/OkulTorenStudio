@@ -37,10 +37,11 @@ MediaDownloaderPanel::MediaDownloaderPanel(QWidget* parent)
     titleLbl->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 800;"));
 
     m_lblYtDlpStatus = new QLabel(topBar);
+    m_lblJsStatus = new QLabel(topBar);
     m_lblFfmpegStatus = new QLabel(topBar);
 
     m_btnInstallYtDlp = new QPushButton(QStringLiteral("Motoru Kur / Güncelle"), topBar);
-    m_btnInstallYtDlp->setToolTip(QStringLiteral("En güncel yt-dlp indirme motorunu otomatik indirir"));
+    m_btnInstallYtDlp->setToolTip(QStringLiteral("En güncel yt-dlp ve YouTube JS motorunu (Deno) otomatik indirir"));
 
     m_btnInstallFfmpeg = new QPushButton(QStringLiteral("FFmpeg Kur (1080p / MP3)"), topBar);
     m_btnInstallFfmpeg->setProperty("variant", QStringLiteral("ghost"));
@@ -49,6 +50,7 @@ MediaDownloaderPanel::MediaDownloaderPanel(QWidget* parent)
     topLay->addWidget(titleLbl);
     topLay->addSpacing(8);
     topLay->addWidget(m_lblYtDlpStatus);
+    topLay->addWidget(m_lblJsStatus);
     topLay->addWidget(m_lblFfmpegStatus);
     topLay->addStretch(1);
     topLay->addWidget(m_btnInstallFfmpeg);
@@ -293,12 +295,21 @@ MediaDownloaderPanel::MediaDownloaderPanel(QWidget* parent)
 
 void MediaDownloaderPanel::refreshEngineStatus() {
     const bool hasYtDlp = !MediaDownloadEngine::locateYtDlp().isEmpty();
+    QString jsName;
+    const bool hasJs = !MediaDownloadEngine::locateJsRuntime(&jsName).isEmpty();
     const bool hasFfmpeg = !MediaDownloadEngine::locateFfmpeg().isEmpty();
 
     m_lblYtDlpStatus->setText(hasYtDlp ? QStringLiteral("● yt-dlp: Hazır") : QStringLiteral("● yt-dlp: Kurulu Değil"));
     m_lblYtDlpStatus->setStyleSheet(hasYtDlp
         ? QStringLiteral("color: #16A34A; font-weight: 700; font-size: 12px;")
         : QStringLiteral("color: #DC2626; font-weight: 700; font-size: 12px;"));
+
+    m_lblJsStatus->setText(hasJs
+        ? QStringLiteral("● JS (%1): Hazır").arg(jsName == QStringLiteral("deno") ? QStringLiteral("Deno") : QStringLiteral("Node"))
+        : QStringLiteral("● JS (Deno): Eksik"));
+    m_lblJsStatus->setStyleSheet(hasJs
+        ? QStringLiteral("color: #16A34A; font-weight: 700; font-size: 12px;")
+        : QStringLiteral("color: #D97706; font-weight: 700; font-size: 12px;"));
 
     m_lblFfmpegStatus->setText(hasFfmpeg ? QStringLiteral("● FFmpeg: Hazır") : QStringLiteral("● FFmpeg: Eksik (1080p/MP3 için)"));
     m_lblFfmpegStatus->setStyleSheet(hasFfmpeg

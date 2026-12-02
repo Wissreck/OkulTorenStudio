@@ -33,6 +33,7 @@ private:
     MediaDownloadEngine* m_engine = nullptr;
 
     QLabel* m_lblYtDlpStatus = nullptr;
+    QLabel* m_lblJsStatus = nullptr;
     QLabel* m_lblFfmpegStatus = nullptr;
     QPushButton* m_btnInstallYtDlp = nullptr;
     QPushButton* m_btnInstallFfmpeg = nullptr;

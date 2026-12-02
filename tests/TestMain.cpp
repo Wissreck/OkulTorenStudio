@@ -346,11 +346,18 @@ private slots:
         mp4Req.format = MediaDownloadFormat::Mp4Video;
         mp4Req.maxHeight = 1080;
 
-        const QStringList mp4Args = MediaDownloadEngine::buildYtDlpArguments(mp4Req, QStringLiteral("/usr/bin/ffmpeg"));
+        const QStringList mp4Args = MediaDownloadEngine::buildYtDlpArguments(
+            mp4Req, QStringLiteral("/usr/bin/ffmpeg"), QStringLiteral("deno"), QStringLiteral("/usr/bin/deno"));
         QVERIFY(mp4Args.contains(QStringLiteral("--merge-output-format")));
         QVERIFY(mp4Args.contains(QStringLiteral("mp4")));
         QVERIFY(mp4Args.contains(QStringLiteral("--ffmpeg-location")));
+        QVERIFY(mp4Args.contains(QStringLiteral("--js-runtimes")));
+        QVERIFY(mp4Args.contains(QStringLiteral("deno:/usr/bin/deno")));
         QVERIFY(mp4Args.join(' ').contains(QStringLiteral("height<=1080")));
+
+        // Without JS runtime -> fallback player_client extractor-args
+        const QStringList noJsArgs = MediaDownloadEngine::buildYtDlpArguments(mp4Req, QStringLiteral("/usr/bin/ffmpeg"));
+        QVERIFY(noJsArgs.contains(QStringLiteral("--extractor-args")));
 
         // Height cap enforces 1080p maximum
         mp4Req.maxHeight = 2160;

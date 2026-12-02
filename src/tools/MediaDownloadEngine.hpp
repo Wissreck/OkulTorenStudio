@@ -42,8 +42,12 @@ public:
     static QString toolsDirectory();
     static QString locateYtDlp();
     static QString locateFfmpeg();
+    static QString locateJsRuntime(QString* outRuntimeName = nullptr);
 
-    static QStringList buildYtDlpArguments(const MediaDownloadRequest& req, const QString& ffmpegPath);
+    static QStringList buildYtDlpArguments(const MediaDownloadRequest& req,
+                                           const QString& ffmpegPath,
+                                           const QString& jsRuntimeName = QString(),
+                                           const QString& jsRuntimePath = QString());
     static bool parseProgressLine(const QString& line, MediaDownloadProgress& out);
 
     bool isBusy() const;
@@ -69,6 +73,7 @@ private:
     QProcess* m_infoProc = nullptr;
     QProcess* m_installProc = nullptr;
     QString m_lastDestinationFile;
+    QString m_lastErrorLine;
     QString m_activeOutputDir;
     bool m_canceled = false;
 };

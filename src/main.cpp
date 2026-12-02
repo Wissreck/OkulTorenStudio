@@ -12,7 +12,7 @@ int main(int argc, char* argv[]) {
     Q_INIT_RESOURCE(resources);
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("OkulTorenStudio"));
-    app.setApplicationVersion(QStringLiteral("2.4.3"));
+    app.setApplicationVersion(QStringLiteral("2.4.4"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
     OkulToren::ThemeManager::applyTheme(&app, OkulToren::AppTheme::CleanLight);
 

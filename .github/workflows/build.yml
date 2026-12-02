@@ -125,13 +125,36 @@ jobs:
             }
           }
 
-          # Bundle yt-dlp.exe inside tools/ so Video/Audio Downloader works immediately out of the box
+          # Bundle yt-dlp.exe, deno.exe (YouTube EJS runtime), and ffmpeg.exe (1080p merge + MP3/WAV)
           New-Item -ItemType Directory -Force -Path dist\OkulTorenStudio-Windows-x64\tools | Out-Null
           try {
             Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
               -OutFile "dist\OkulTorenStudio-Windows-x64\tools\yt-dlp.exe" -UseBasicParsing
           } catch {
             Write-Warning "yt-dlp.exe bundle skipped (user can install in-app): $_"
+          }
+          try {
+            Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" `
+              -OutFile "$env:TEMP\deno.zip" -UseBasicParsing
+            Expand-Archive -Path "$env:TEMP\deno.zip" -DestinationPath "$env:TEMP\deno_ext" -Force
+            $denoExe = Get-ChildItem -Path "$env:TEMP\deno_ext" -Filter "deno.exe" -Recurse | Select-Object -First 1
+            if ($denoExe) { Copy-Item $denoExe.FullName "dist\OkulTorenStudio-Windows-x64\tools\deno.exe" -Force }
+          } catch {
+            Write-Warning "deno.exe bundle skipped (user can install in-app): $_"
+          }
+          try {
+            $sysFfmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+            if ($sysFfmpeg -and (Test-Path $sysFfmpeg.Source)) {
+              Copy-Item $sysFfmpeg.Source "dist\OkulTorenStudio-Windows-x64\tools\ffmpeg.exe" -Force
+            } else {
+              Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" `
+                -OutFile "$env:TEMP\ffmpeg.zip" -UseBasicParsing
+              Expand-Archive -Path "$env:TEMP\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg_ext" -Force
+              $ffExe = Get-ChildItem -Path "$env:TEMP\ffmpeg_ext" -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+              if ($ffExe) { Copy-Item $ffExe.FullName "dist\OkulTorenStudio-Windows-x64\tools\ffmpeg.exe" -Force }
+            }
+          } catch {
+            Write-Warning "ffmpeg.exe bundle skipped (user can install in-app): $_"
           }
 
           Compress-Archive -Path dist\OkulTorenStudio-Windows-x64\* -DestinationPath OkulTorenStudio-Windows-x64-Portable.zip -Force
