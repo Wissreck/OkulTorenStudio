@@ -2,84 +2,49 @@
   <img src="assets/github_banner.png" alt="OkulTorenStudio Banner" width="100%" />
 </p>
 
-<h1 align="center">OkulTorenStudio</h1>
+<h1 align="center">OkulTorenStudio (.NET 8 / C# / Avalonia UI)</h1>
 
 <p align="center">
-  <strong>Okullar için hepsi-bir-arada modern C++20 / Qt6 tasarım, sunum, fotoğraf editörü, zil planlayıcı, otomatik sınıf ders dağıtım algoritması ve dilekçe stüdyosu.</strong>
+  <b>Okullar için modern, hepsi-bir-arada sunum, afiş, fotoğraf, video indirici, zil planı, ders programı, dilekçe, kelebek sınav, nöbet ve QR kod stüdyosu.</b><br/>
+  <i>Modern cross-platform (.NET 8 + Avalonia UI 11 + SkiaSharp) desktop studio for schools — Windows x64 Portable & Linux/Pardus.</i>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wissreck/OkulTorenStudio/releases/latest"><strong>Son Sürümü İndir (Windows &amp; Linux/Pardus)</strong></a>
-  &nbsp;&bull;&nbsp;
-  <a href="#ozellikler">Özellikler</a>
-  &nbsp;&bull;&nbsp;
-  <a href="#ekran-goruntuleri">Ekran Görüntüleri</a>
-  &nbsp;&bull;&nbsp;
-  <a href="#english-summary">English Summary</a>
+  <img src="assets/screenshots/00_ana_menu.png" alt="OkulTorenStudio Ana Menü" width="90%" />
 </p>
 
----
+## Özellikler / Features
 
-## Hazır Kurulumsuz İndirme
+- **Sunum ve A4 Afiş Stüdyosu (`SlideEditorView`):** PowerPoint (`.pptx`) içe/dışa aktarma, PNG & çok sayfalı PDF dışa aktarma, hazır slayt düzenleri, sürükle-bırak tuval, sağ tık menüleri, konuşmacı notları ve tam ekran sunum (`F5`).
+- **Anlık Kaydetme ve Otomatik Kurtarma:** Atomik `.toren` proje kaydı (`Ctrl+S`), `Farklı Kaydet` (`Ctrl+Shift+S`), kaydedilmemiş değişiklik (`*`) uyarısı ve 60 saniyede bir otomatik kurtarma yedeği.
+- **Fotoğraf Editörü (`PhotoEditorView`):** Parlaklık, kontrast, doygunluk, sıcaklık, siyah-beyaz/sepya, döndürme, çevirme ve tek tıkla şeffaf arka plan silme (`SkiaSharp`).
+- **Video ve Ses İndirici (`MediaDownloaderView`):** 1080p Full HD'ye kadar MP4/WEBM ve MP3/M4A/WAV indirme. Windows Portable paketinde `yt-dlp`, `Deno` (JS motoru) ve `FFmpeg` dahili gelir.
+- **Ders ve Zil Planı (`BellScheduleView`):** 7, 8, 10 veya daha fazla derslik manuel zil saatleri, haftalık gün seçimi, MP3/WAV zil dosyaları ve arka planda sistem tepsisi (System Tray) desteği.
+- **Sınıf Ders Programı Dağıtıcı (`TimetableView`):** Öğretmen kapalı saatleri ve blok derslerle çakışmasız otomatik ders dağıtım algoritması ve A4 PDF çıktısı.
+- **Dilekçe Taslağı Stüdyosu (`PetitionView`):** `{{ALAN_ADI}}` yer tutuculu isimli dilekçe taslakları, canlı önizleme ve resmi A4 PDF çıktısı.
+- **MEB Kelebek Sınav Oturma Planı (`ExamSeatingView`):** Aynı sınıf/şubeleri yan yana getirmeden ortak sınav salon dağıtımı ve A4 PDF.
+- **Haftalık Öğretmen Nöbet Çizelgesi (`DutyRosterView`):** Kapalı gün kısıtları ve nöbet yerlerine göre adaletli haftalık nöbet dağıtımı ve A4 PDF.
+- **Çevrimdışı QR Kod Oluşturucu (`QrCodeView`):** Saf C# ISO/IEC 18004 motoru (URL, Okul Wi-Fi, Düz Metin), PNG/SVG dışa aktarma ve tek tıkla aktif tasarıma ekleme.
+- **4 Modern Tema:** *Aydınlık Stüdyo*, *Gece Stüdyosu*, *Okyanus Arduvaz*, *Sıcak Kağıt*.
 
-Derleme yapmanıza gerek olmadan **[Releases (Sürümler)](https://github.com/Wissreck/OkulTorenStudio/releases/latest)** sayfasından doğrudan indirebilirsiniz:
+> **Not:** Eski C++20 / Qt6 kod tabanı `v2.4.4` git etiketinde arşivli olarak korunmaktadır. `v2.5.0` itibarıyla proje tamamen **.NET 8 / C# / Avalonia UI 11** mimarisine geçirilmiştir.
 
-- **Windows (x64 — Kurulumsuz Portable):** `OkulTorenStudio-Windows-x64-Portable.zip` dosyasını klasöre çıkartın ve `OkulTorenStudio.exe` dosyasına çift tıklayın *(tüm Qt6 ve MSVC çalışma zamanı DLL'leri pakete dahildir)*.
-- **Pardus ETAP / Ubuntu / Linux (x64):** `OkulTorenStudio-Linux-Pardus-x64.tar.gz` paketini çıkartıp `./OkulTorenStudio` ile çalıştırın.
+## Geliştirme ve Derleme / Build from Source
 
----
-
-<a id="ozellikler"></a>
-## Başlıca Özellikler
-
-| Modül | Neler Yapabilirsiniz? |
-| :--- | :--- |
-| **Ana Menü & Çoklu Sekme** | Tarayıcı tarzı sekme yapısı, tek tıkla dosya açma (`PPTX / PDF / SVG / PNG`), son açılan dosyalar ve 4 modern tema (*Aydınlık Stüdyo*, *Gece Stüdyosu*, *Okyanus Slate*, *Sıcak Kağıt*). |
-| **Tasarım ve Sunum Stüdyosu** | Canva tarzı araç şeridi, PPTX / PPT / ODP / PDF / SVG / PNG açma ve dışa aktarma, düzenlenebilir tablolar, şekiller, gruplama, medya, akıllı yazı sil/değiştir aracı ve çift ekranlı **F5 Sunum / Sunucu Modu**. |
-| **Fotoğraf Editörü** | Kırpma, döndürme/çevirme, parlaklık/kontrast/doygunluk/sıcaklık/keskinlik/bulanıklık/vinyet ayarları, filtreler, tek tıkla şeffaf arka plan silme ve doğrudan aktif tasarıma ekleme. |
-| **Ders ve Zil Planlayıcısı** | 7, 8, 10, 12+ derslik tamamen elle düzenlenebilir giriş/çıkış saatleri, her gün veya seçili günlerde otomatik zil çalma, içe aktarılan MP3/WAV zil ve saygı duruşu / marş oynatıcısı. |
-| **Sınıf Ders Programı Algoritması** | CSP (MRV + Backtracking) ve Benzetilmiş Tavlama (*Simulated Annealing*) ile sıfır çakışmalı otomatik ders dağıtımı, öğretmen kapalı saat matrisi, blok ders kuralları (`2+2`, `2+2+1`), çakışma kontrollü elle takas ve toplu PDF / Yazdırma. |
-| **Dilekçe Taslağı Stüdyosu** | İsim vererek tekrar kullanılabilir dilekçe taslakları kaydetme, `{{AD_SOYAD}}` gibi dinamik alanları otomatik forma çevirme, canlı resmi A4 önizleme, PDF kaydetme ve yazdırma. |
-
----
-
-<a id="ekran-goruntuleri"></a>
-## Ekran Görüntüleri
-
-<p align="center">
-  <img src="assets/screenshots/00_ana_menu.png" alt="Ana Menü" width="49%" />
-  <img src="assets/screenshots/01_sade_tasarim_studyosu.png" alt="Tasarım Stüdyosu" width="49%" />
-</p>
-<p align="center">
-  <img src="assets/screenshots/03_ders_ve_zil_planlayici.png" alt="Ders ve Zil Planlayıcı" width="49%" />
-  <img src="assets/screenshots/04_sinif_ders_dagitim_algoritmasi.png" alt="Sınıf Ders Programı" width="49%" />
-</p>
-
----
-
-## Kaynaktan Derleme (Linux / Pardus / Ubuntu)
+Gereksinimler: **.NET 8 SDK**
 
 ```bash
-sudo apt-get install -y build-essential cmake ninja-build pkg-config \
-    qt6-base-dev qt6-multimedia-dev qt6-svg-dev \
-    libpoppler-qt6-dev libzip-dev libpugixml-dev libreoffice-impress libreoffice-draw
-
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
-ctest --test-dir build --output-on-failure
-./build/OkulTorenStudio
+dotnet restore OkulTorenStudio.sln
+dotnet test OkulTorenStudio.sln -c Release
+dotnet run --project src/OkulTorenStudio.App/OkulTorenStudio.App.csproj -c Release
 ```
 
----
+### Portable Yayınlama (Windows / Linux)
 
-<a id="english-summary"></a>
-## English Summary
+```bash
+# Windows x64 Self-Contained Portable
+dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj -c Release -r win-x64 --self-contained true -o dist/win-x64
 
-**OkulTorenStudio** is a cross-platform **C++20 / Qt6** all-in-one desktop studio built for schools (Windows x64 Portable & Linux/Pardus). It combines:
-
-- **Home Dashboard & Browser-Style Tabs** with 4 modern themes (*Clean Light*, *Dark Studio*, *Ocean Slate*, *Warm Paper*).
-- **Design & Presentation Studio** supporting `.pptx`, `.ppt`, `.odp`, `.pdf`, `.svg`, and image import/export, vector shapes, tables, smart text patching, and dual-screen Presenter/Presentation mode (`F5`).
-- **Compact Photo Editor** with crop, transform, color/filter adjustments, and one-click transparent background removal.
-- **Manual School Bell Planner** supporting 7/8/10/12+ periods, weekday selection, and imported audio playback.
-- **Automated School Timetable Solver** using CSP (MRV + Backtracking) and Simulated Annealing with teacher availability matrices, block lesson patterns, conflict-checked manual swapping, and batch A4 PDF/print export.
-- **Named Petition Template Studio** with reusable templates, automatic `{{PLACEHOLDER}}` forms, live A4 preview, PDF export, and printing.
+# Linux / Pardus x64 Self-Contained
+dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj -c Release -r linux-x64 --self-contained true -o dist/linux-x64
+```

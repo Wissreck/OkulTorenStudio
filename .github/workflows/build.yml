@@ -1,4 +1,4 @@
-name: Build & Release (Windows + Linux/Pardus)
+name: Build & Release (.NET 8 — Windows + Linux/Pardus)
 
 on:
   push:
@@ -13,36 +13,27 @@ permissions:
 
 jobs:
   build-linux:
-    name: Linux / Pardus (Ubuntu 24.04 x64)
+    name: Linux / Pardus (.NET 8 x64)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Qt6 and C++ dependencies
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore & Test
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config \
-            qt6-base-dev qt6-multimedia-dev qt6-svg-dev \
-            libpoppler-qt6-dev libzip-dev libpugixml-dev \
-            fonts-dejavu fonts-liberation
+          dotnet restore OkulTorenStudio.sln
+          dotnet test OkulTorenStudio.sln -c Release --verbosity normal
 
-      - name: Configure CMake
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build OkulTorenStudio & Tests
-        run: cmake --build build -j$(nproc)
-
-      - name: Run Automated Unit & Integration Tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build --output-on-failure -V
-
-      - name: Package Linux Binary
+      - name: Publish Self-Contained Linux x64 Binary
         run: |
-          mkdir -p dist/OkulTorenStudio-Linux-x64
-          cp build/OkulTorenStudio dist/OkulTorenStudio-Linux-x64/
+          dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj \
+            -c Release -r linux-x64 --self-contained true \
+            -o dist/OkulTorenStudio-Linux-x64
           cp README.md dist/OkulTorenStudio-Linux-x64/
           tar -czvf OkulTorenStudio-Linux-Pardus-x64.tar.gz -C dist OkulTorenStudio-Linux-x64
 
@@ -53,77 +44,30 @@ jobs:
           path: OkulTorenStudio-Linux-Pardus-x64.tar.gz
 
   build-windows:
-    name: Windows x64 Portable (.exe)
+    name: Windows x64 Portable (.NET 8 .exe)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Qt6 (Widgets, Multimedia, SVG, Pdf)
-        uses: jurplel/install-qt-action@v4
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
         with:
-          version: '6.7.3'
-          arch: 'win64_msvc2019_64'
-          modules: 'qtmultimedia qtpdf'
-          cache: true
+          dotnet-version: '8.0.x'
 
-      - name: Install libzip & pugixml via vcpkg
+      - name: Restore & Test
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libzip:x64-windows pugixml:x64-windows
+          dotnet restore OkulTorenStudio.sln
+          dotnet test OkulTorenStudio.sln -c Release --verbosity normal
 
-      - name: Configure CMake (MSVC x64)
+      - name: Publish Self-Contained Windows x64 Portable + Media Tools
         shell: pwsh
         run: |
-          cmake -B build `
-            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET="x64-windows" `
-            -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
-
-      - name: Build Release
-        shell: pwsh
-        run: cmake --build build --config Release --parallel
-
-      - name: Bundle Portable Windows App (windeployqt + MSVC Runtime DLLs)
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist\OkulTorenStudio-Windows-x64 | Out-Null
-          Copy-Item build\Release\OkulTorenStudio.exe dist\OkulTorenStudio-Windows-x64\
+          dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -o dist\OkulTorenStudio-Windows-x64
           Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
-          Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" dist\OkulTorenStudio-Windows-x64\ -ErrorAction SilentlyContinue
-          Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" build\Release\ -ErrorAction SilentlyContinue
-          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations --no-compiler-runtime dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe
-          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations --no-compiler-runtime build\Release\OkulTorenTests.exe
-
-          # Bundle app-local Microsoft Visual C++ Runtime DLLs so no separate VC++ Redistributable install is required
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $crtCopied = $false
-          if (Test-Path $vswhere) {
-            $vsPath = & $vswhere -latest -property installationPath
-            if ($vsPath) {
-              $crtDirs = Get-ChildItem -Path "$vsPath\VC\Redist\MSVC" -Directory -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC\d+\.CRT$' } |
-                Sort-Object FullName -Descending
-              if ($crtDirs) {
-                $crtDir = $crtDirs[0].FullName
-                Write-Host "Bundling MSVC CRT DLLs from: $crtDir"
-                Copy-Item "$crtDir\*.dll" dist\OkulTorenStudio-Windows-x64\ -Force
-                $crtCopied = $true
-              }
-            }
-          }
-          if (-not $crtCopied) {
-            Write-Host "Fallback: copying MSVC CRT DLLs from System32"
-            foreach ($pattern in @("msvcp140*.dll", "vcruntime140*.dll", "concrt140.dll")) {
-              Copy-Item "$env:SystemRoot\System32\$pattern" dist\OkulTorenStudio-Windows-x64\ -Force -ErrorAction SilentlyContinue
-            }
-          }
-
-          foreach ($requiredDll in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
-            if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\$requiredDll")) {
-              throw "Required MSVC runtime DLL missing from portable bundle: $requiredDll"
-            }
-          }
 
           # Bundle yt-dlp.exe, deno.exe (YouTube EJS runtime), and ffmpeg.exe (1080p merge + MP3/WAV)
           New-Item -ItemType Directory -Force -Path dist\OkulTorenStudio-Windows-x64\tools | Out-Null
@@ -131,7 +75,7 @@ jobs:
             Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
               -OutFile "dist\OkulTorenStudio-Windows-x64\tools\yt-dlp.exe" -UseBasicParsing
           } catch {
-            Write-Warning "yt-dlp.exe bundle skipped (user can install in-app): $_"
+            Write-Warning "yt-dlp.exe bundle skipped: $_"
           }
           try {
             Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" `
@@ -140,7 +84,7 @@ jobs:
             $denoExe = Get-ChildItem -Path "$env:TEMP\deno_ext" -Filter "deno.exe" -Recurse | Select-Object -First 1
             if ($denoExe) { Copy-Item $denoExe.FullName "dist\OkulTorenStudio-Windows-x64\tools\deno.exe" -Force }
           } catch {
-            Write-Warning "deno.exe bundle skipped (user can install in-app): $_"
+            Write-Warning "deno.exe bundle skipped: $_"
           }
           try {
             $sysFfmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
@@ -154,16 +98,10 @@ jobs:
               if ($ffExe) { Copy-Item $ffExe.FullName "dist\OkulTorenStudio-Windows-x64\tools\ffmpeg.exe" -Force }
             }
           } catch {
-            Write-Warning "ffmpeg.exe bundle skipped (user can install in-app): $_"
+            Write-Warning "ffmpeg.exe bundle skipped: $_"
           }
 
           Compress-Archive -Path dist\OkulTorenStudio-Windows-x64\* -DestinationPath OkulTorenStudio-Windows-x64-Portable.zip -Force
-
-      - name: Run Unit Tests on Windows
-        shell: pwsh
-        run: |
-          $env:QT_LOGGING_TO_CONSOLE = "1"
-          ctest --test-dir build -C Release --output-on-failure -V
 
       - name: Upload Windows Portable ZIP Artifact
         uses: actions/upload-artifact@v4

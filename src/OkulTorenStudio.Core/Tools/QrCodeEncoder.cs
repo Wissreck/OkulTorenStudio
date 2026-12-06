@@ -1,0 +1,424 @@
+using System.Text;
+using SkiaSharp;
+
+namespace OkulTorenStudio.Core.Tools;
+
+public class QrMatrix
+{
+    public int Version { get; init; }
+    public int Size { get; init; }
+    public bool[] Modules { get; init; } = Array.Empty<bool>();
+    public bool IsValid => Version >= 1 && Size >= 21 && Modules.Length == Size * Size;
+    public bool At(int row, int col) => Modules[row * Size + col];
+}
+
+/// <summary>
+/// Pure C# offline ISO/IEC 18004 QR Code encoder (Versions 1-10, ECC-M, Byte mode, 8-mask penalty evaluation).
+/// </summary>
+public static class QrCodeEncoder
+{
+    // (totalCodewords, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data) for ECC-M, Versions 1..10
+    private static readonly (int Total, int EcPerBlock, int G1Blocks, int G1Data, int G2Blocks, int G2Data)[] SpecM =
+    {
+        (0,0,0,0,0,0),
+        (26, 10, 1, 16, 0, 0),    // V1
+        (44, 16, 1, 28, 0, 0),    // V2
+        (70, 26, 1, 44, 0, 0),    // V3
+        (100, 18, 2, 32, 0, 0),   // V4
+        (134, 24, 2, 43, 0, 0),   // V5
+        (172, 16, 4, 27, 0, 0),   // V6
+        (196, 18, 4, 31, 0, 0),   // V7
+        (242, 22, 2, 38, 2, 39),  // V8
+        (292, 22, 3, 36, 2, 37),  // V9
+        (346, 26, 4, 43, 1, 44),  // V10
+    };
+
+    private static readonly int[][] AlignCoords =
+    {
+        Array.Empty<int>(),
+        Array.Empty<int>(),
+        new[] { 6, 18 },
+        new[] { 6, 22 },
+        new[] { 6, 26 },
+        new[] { 6, 30 },
+        new[] { 6, 34 },
+        new[] { 6, 22, 38 },
+        new[] { 6, 24, 42 },
+        new[] { 6, 26, 46 },
+        new[] { 6, 28, 50 }
+    };
+
+    private static readonly int[] VersionInfoBits =
+    {
+        0, 0, 0, 0, 0, 0, 0,
+        0x07C94, // V7
+        0x085BC, // V8
+        0x09A99, // V9
+        0x0A4D3  // V10
+    };
+
+    // Precomputed format info bits for ECC-M (00) and masks 0..7
+    private static readonly int[] FormatBitsM =
+    {
+        0x5412, 0x5125, 0x5E7C, 0x5B4B, 0x45F9, 0x40CE, 0x4F97, 0x4AA0
+    };
+
+    public static QrMatrix EncodeText(string text)
+    {
+        var payload = Encoding.UTF8.GetBytes(text ?? string.Empty);
+        int version = -1;
+        for (int v = 1; v <= 10; v++)
+        {
+            var s = SpecM[v];
+            int dataCap = s.G1Blocks * s.G1Data + s.G2Blocks * s.G2Data;
+            int countBits = v <= 9 ? 8 : 16;
+            int neededBits = 4 + countBits + payload.Length * 8;
+            if (neededBits <= dataCap * 8)
+            {
+                version = v;
+                break;
+            }
+        }
+        if (version < 0) return new QrMatrix();
+
+        var spec = SpecM[version];
+        int dataCodewords = spec.G1Blocks * spec.G1Data + spec.G2Blocks * spec.G2Data;
+
+        // Build bit stream
+        var bits = new List<bool>(dataCodewords * 8);
+        void AppendBits(int val, int len)
+        {
+            for (int i = len - 1; i >= 0; i--) bits.Add(((val >> i) & 1) != 0);
+        }
+
+        AppendBits(0b0100, 4); // Byte mode
+        AppendBits(payload.Length, version <= 9 ? 8 : 16);
+        foreach (byte b in payload) AppendBits(b, 8);
+        int term = Math.Min(4, dataCodewords * 8 - bits.Count);
+        AppendBits(0, term);
+        while (bits.Count % 8 != 0) bits.Add(false);
+
+        var dataBytes = new List<byte>(dataCodewords);
+        for (int i = 0; i < bits.Count; i += 8)
+        {
+            byte b = 0;
+            for (int k = 0; k < 8; k++) b = (byte)((b << 1) | (bits[i + k] ? 1 : 0));
+            dataBytes.Add(b);
+        }
+        byte[] pad = { 0xEC, 0x11 };
+        int padIdx = 0;
+        while (dataBytes.Count < dataCodewords) dataBytes.Add(pad[padIdx++ & 1]);
+
+        // Split into blocks & compute Reed-Solomon EC
+        var dataBlocks = new List<byte[]>();
+        var ecBlocks = new List<byte[]>();
+        int offset = 0;
+        for (int b = 0; b < spec.G1Blocks; b++)
+        {
+            var blk = dataBytes.GetRange(offset, spec.G1Data).ToArray();
+            offset += spec.G1Data;
+            dataBlocks.Add(blk);
+            ecBlocks.Add(ComputeReedSolomon(blk, spec.EcPerBlock));
+        }
+        for (int b = 0; b < spec.G2Blocks; b++)
+        {
+            var blk = dataBytes.GetRange(offset, spec.G2Data).ToArray();
+            offset += spec.G2Data;
+            dataBlocks.Add(blk);
+            ecBlocks.Add(ComputeReedSolomon(blk, spec.EcPerBlock));
+        }
+
+        // Interleave data and EC codewords
+        var interleaved = new List<byte>(spec.Total);
+        int maxDataLen = Math.Max(spec.G1Data, spec.G2Data);
+        for (int i = 0; i < maxDataLen; i++)
+            foreach (var blk in dataBlocks)
+                if (i < blk.Length) interleaved.Add(blk[i]);
+        for (int i = 0; i < spec.EcPerBlock; i++)
+            foreach (var ec in ecBlocks)
+                interleaved.Add(ec[i]);
+
+        int size = 17 + 4 * version;
+        var baseModules = new bool[size * size];
+        var isFunction = new bool[size * size];
+
+        void SetFn(int r, int c, bool dark)
+        {
+            if (r < 0 || c < 0 || r >= size || c >= size) return;
+            baseModules[r * size + c] = dark;
+            isFunction[r * size + c] = true;
+        }
+
+        void DrawFinder(int r0, int c0)
+        {
+            for (int dr = -1; dr <= 7; dr++)
+            {
+                for (int dc = -1; dc <= 7; dc++)
+                {
+                    int r = r0 + dr, c = c0 + dc;
+                    if (r < 0 || c < 0 || r >= size || c >= size) continue;
+                    bool inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+                    bool dark = inOuter && (dr == 0 || dr == 6 || dc == 0 || dc == 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+                    SetFn(r, c, dark);
+                }
+            }
+        }
+
+        DrawFinder(0, 0);
+        DrawFinder(0, size - 7);
+        DrawFinder(size - 7, 0);
+
+        // Timing patterns
+        for (int i = 8; i < size - 8; i++)
+        {
+            SetFn(6, i, (i & 1) == 0);
+            SetFn(i, 6, (i & 1) == 0);
+        }
+
+        // Alignment patterns
+        var ac = AlignCoords[version];
+        foreach (int r in ac)
+        {
+            foreach (int c in ac)
+            {
+                if (isFunction[r * size + c]) continue;
+                for (int dr = -2; dr <= 2; dr++)
+                    for (int dc = -2; dc <= 2; dc++)
+                        SetFn(r + dr, c + dc, Math.Max(Math.Abs(dr), Math.Abs(dc)) != 1);
+            }
+        }
+
+        // Dark module
+        SetFn(4 * version + 9, 8, true);
+
+        // Reserve format info areas
+        for (int i = 0; i <= 8; i++)
+        {
+            if (!isFunction[8 * size + i]) isFunction[8 * size + i] = true;
+            if (!isFunction[i * size + 8]) isFunction[i * size + 8] = true;
+        }
+        for (int i = 0; i < 8; i++)
+        {
+            isFunction[8 * size + (size - 1 - i)] = true;
+            isFunction[(size - 1 - i) * size + 8] = true;
+        }
+
+        // Version info (V7+)
+        if (version >= 7)
+        {
+            int vbits = VersionInfoBits[version];
+            for (int i = 0; i < 18; i++)
+            {
+                bool bit = ((vbits >> i) & 1) != 0;
+                int a = size - 11 + (i % 3);
+                int b = i / 3;
+                SetFn(b, a, bit);
+                SetFn(a, b, bit);
+            }
+        }
+
+        // Place data bits in zigzag
+        int bitIdx = 0;
+        int totalBits = interleaved.Count * 8;
+        for (int right = size - 1; right >= 1; right -= 2)
+        {
+            if (right == 6) right = 5;
+            bool upward = (((size - 1 - right) / 2) & 1) == 0;
+            for (int step = 0; step < size; step++)
+            {
+                int r = upward ? (size - 1 - step) : step;
+                for (int dx = 0; dx < 2; dx++)
+                {
+                    int c = right - dx;
+                    if (isFunction[r * size + c]) continue;
+                    bool dark = false;
+                    if (bitIdx < totalBits)
+                    {
+                        dark = ((interleaved[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1) != 0;
+                        bitIdx++;
+                    }
+                    baseModules[r * size + c] = dark;
+                }
+            }
+        }
+
+        // Evaluate all 8 masks and pick lowest penalty
+        int bestPenalty = int.MaxValue;
+        bool[] bestModules = baseModules;
+        for (int mask = 0; mask < 8; mask++)
+        {
+            var m = (bool[])baseModules.Clone();
+            for (int r = 0; r < size; r++)
+            {
+                for (int c = 0; c < size; c++)
+                {
+                    if (isFunction[r * size + c]) continue;
+                    bool invert = mask switch
+                    {
+                        0 => (r + c) % 2 == 0,
+                        1 => r % 2 == 0,
+                        2 => c % 3 == 0,
+                        3 => (r + c) % 3 == 0,
+                        4 => (r / 2 + c / 3) % 2 == 0,
+                        5 => (r * c) % 2 + (r * c) % 3 == 0,
+                        6 => ((r * c) % 2 + (r * c) % 3) % 2 == 0,
+                        _ => ((r + c) % 2 + (r * c) % 3) % 2 == 0
+                    };
+                    if (invert) m[r * size + c] = !m[r * size + c];
+                }
+            }
+            ApplyFormatBits(m, size, FormatBitsM[mask]);
+            int pen = ComputePenalty(m, size);
+            if (pen < bestPenalty)
+            {
+                bestPenalty = pen;
+                bestModules = m;
+            }
+        }
+
+        return new QrMatrix { Version = version, Size = size, Modules = bestModules };
+    }
+
+    private static void ApplyFormatBits(bool[] m, int size, int fmt)
+    {
+        for (int i = 0; i <= 5; i++) m[8 * size + i] = ((fmt >> (14 - i)) & 1) != 0;
+        m[8 * size + 7] = ((fmt >> 8) & 1) != 0;
+        m[8 * size + 8] = ((fmt >> 7) & 1) != 0;
+        m[7 * size + 8] = ((fmt >> 6) & 1) != 0;
+        for (int i = 9; i < 15; i++) m[(14 - i) * size + 8] = ((fmt >> (14 - i)) & 1) != 0;
+
+        for (int i = 0; i < 8; i++) m[8 * size + (size - 1 - i)] = ((fmt >> i) & 1) != 0;
+        for (int i = 8; i < 15; i++) m[(size - 15 + i) * size + 8] = ((fmt >> i) & 1) != 0;
+    }
+
+    private static int ComputePenalty(bool[] m, int size)
+    {
+        int pen = 0;
+        for (int r = 0; r < size; r++)
+        {
+            int run = 1;
+            for (int c = 1; c < size; c++)
+            {
+                if (m[r * size + c] == m[r * size + c - 1]) { if (++run == 5) pen += 3; else if (run > 5) pen += 1; }
+                else run = 1;
+            }
+        }
+        for (int c = 0; c < size; c++)
+        {
+            int run = 1;
+            for (int r = 1; r < size; r++)
+            {
+                if (m[r * size + c] == m[(r - 1) * size + c]) { if (++run == 5) pen += 3; else if (run > 5) pen += 1; }
+                else run = 1;
+            }
+        }
+        for (int r = 0; r < size - 1; r++)
+            for (int c = 0; c < size - 1; c++)
+            {
+                bool v = m[r * size + c];
+                if (v == m[r * size + c + 1] && v == m[(r + 1) * size + c] && v == m[(r + 1) * size + c + 1]) pen += 3;
+            }
+        return pen;
+    }
+
+    private static byte[] ComputeReedSolomon(byte[] data, int ecCount)
+    {
+        var gen = new byte[ecCount + 1];
+        gen[0] = 1;
+        byte root = 1;
+        for (int i = 0; i < ecCount; i++)
+        {
+            for (int j = i + 1; j >= 1; j--)
+                gen[j] = (byte)(GfMul(gen[j], 1) ^ GfMul(gen[j - 1], root));
+            // wait: polynomial multiply by (x - root): new[j] = old[j]*root ^ old[j-1]
+            // Let's compute directly cleanly below!
+            root = GfMul(root, 2);
+        }
+
+        // Clean polynomial multiplication: gen = prod_{i=0..ecCount-1} (x - 2^i)
+        var g = new List<byte> { 1 };
+        byte r = 1;
+        for (int i = 0; i < ecCount; i++)
+        {
+            var next = new byte[g.Count + 1];
+            for (int j = 0; j < g.Count; j++)
+            {
+                next[j] ^= g[j];
+                next[j + 1] ^= GfMul(g[j], r);
+            }
+            g = next.ToList();
+            r = GfMul(r, 2);
+        }
+
+        var rem = new byte[ecCount];
+        foreach (byte b in data)
+        {
+            byte factor = (byte)(b ^ rem[0]);
+            Array.Copy(rem, 1, rem, 0, ecCount - 1);
+            rem[ecCount - 1] = 0;
+            for (int j = 0; j < ecCount; j++)
+                rem[j] ^= GfMul(g[j + 1], factor);
+        }
+        return rem;
+    }
+
+    private static byte GfMul(byte a, byte b)
+    {
+        int res = 0;
+        int aa = a, bb = b;
+        for (int i = 0; i < 8; i++)
+        {
+            if ((bb & 1) != 0) res ^= aa;
+            bool hi = (aa & 0x80) != 0;
+            aa = (aa << 1) & 0xFF;
+            if (hi) aa ^= 0x1D;
+            bb >>= 1;
+        }
+        return (byte)res;
+    }
+
+    public static string RenderToSvg(QrMatrix qr, string fgHex = "#0F172A", string bgHex = "#FFFFFF", int quietZone = 4)
+    {
+        if (!qr.IsValid) return string.Empty;
+        int total = qr.Size + quietZone * 2;
+        var sb = new StringBuilder();
+        sb.Append($"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" shape-rendering="crispEdges">""");
+        sb.Append($"""<rect width="{total}" height="{total}" fill="{bgHex}"/>""");
+        sb.Append($"""<path fill="{fgHex}" d=""");
+        for (int r = 0; r < qr.Size; r++)
+            for (int c = 0; c < qr.Size; c++)
+                if (qr.At(r, c))
+                    sb.Append($"M{c + quietZone},{r + quietZone}h1v1h-1z");
+        sb.Append("\"/></svg>");
+        return sb.ToString();
+    }
+
+    public static SKBitmap RenderToBitmap(QrMatrix qr, int sizePx = 512, int quietZone = 4, string fgHex = "#0F172A", string bgHex = "#FFFFFF", string? caption = null)
+    {
+        int captionH = string.IsNullOrWhiteSpace(caption) ? 0 : Math.Max(42, sizePx / 9);
+        var bmp = new SKBitmap(sizePx, sizePx + captionH, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        var bg = SKColor.TryParse(bgHex, out var bgc) ? bgc : SKColors.White;
+        var fg = SKColor.TryParse(fgHex, out var fgc) ? fgc : new SKColor(0x0F, 0x17, 0x2A);
+        canvas.Clear(bg);
+
+        if (qr.IsValid)
+        {
+            int total = qr.Size + quietZone * 2;
+            float cell = (float)sizePx / total;
+            using var paint = new SKPaint { Color = fg, Style = SKPaintStyle.Fill, IsAntialias = false };
+            for (int r = 0; r < qr.Size; r++)
+                for (int c = 0; c < qr.Size; c++)
+                    if (qr.At(r, c))
+                        canvas.DrawRect((c + quietZone) * cell, (r + quietZone) * cell, cell + 0.25f, cell + 0.25f, paint);
+        }
+
+        if (!string.IsNullOrWhiteSpace(caption))
+        {
+            using var tp = new SKPaint { Color = fg, IsAntialias = true, TextSize = Math.Max(16f, sizePx * 0.055f), FakeBoldText = true };
+            float tw = tp.MeasureText(caption);
+            canvas.DrawText(caption, (sizePx - tw) / 2f, sizePx + captionH * 0.62f, tp);
+        }
+        return bmp;
+    }
+}
