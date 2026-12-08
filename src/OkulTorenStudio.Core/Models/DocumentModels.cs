@@ -138,6 +138,13 @@ public class CanvasElementData
     public string StrokeColor { get; set; } = "#00000000";
     public double StrokeWidth { get; set; } = 0.0;
     public double CornerRadius { get; set; } = 12.0;
+    public bool ShadowEnabled { get; set; }
+    public string ShadowColor { get; set; } = "#44000000";
+    public double ShadowBlur { get; set; } = 12.0;
+    public double ShadowOffsetX { get; set; } = 0.0;
+    public double ShadowOffsetY { get; set; } = 6.0;
+    public double LineHeight { get; set; } = 1.25;
+    public double LetterSpacing { get; set; } = 0.0;
 
     public string ImageBase64 { get; set; } = string.Empty;
     public string SvgContent { get; set; } = string.Empty;
@@ -170,6 +177,13 @@ public class CanvasElementData
         StrokeColor = StrokeColor,
         StrokeWidth = StrokeWidth,
         CornerRadius = CornerRadius,
+        ShadowEnabled = ShadowEnabled,
+        ShadowColor = ShadowColor,
+        ShadowBlur = ShadowBlur,
+        ShadowOffsetX = ShadowOffsetX,
+        ShadowOffsetY = ShadowOffsetY,
+        LineHeight = LineHeight,
+        LetterSpacing = LetterSpacing,
         ImageBase64 = ImageBase64,
         SvgContent = SvgContent,
         MediaPath = MediaPath,

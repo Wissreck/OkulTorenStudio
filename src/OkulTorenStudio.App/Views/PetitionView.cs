@@ -1,261 +1,564 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Petition;
 
 namespace OkulTorenStudio.App.Views;
 
-public class PetitionView : UserControl
+public class PetitionView : UserControl, IDisposable
 {
     private List<PetitionTemplate> _templates = PetitionStore.LoadAll();
-    private PetitionTemplate _active;
-    private readonly ListBox _listBox = new();
-    private readonly TextBox _nameBox = new();
-    private readonly TextBox _headerBox = new() { AcceptsReturn = true, Height = 54 };
-    private readonly TextBox _bodyBox = new() { AcceptsReturn = true, Height = 150 };
-    private readonly StackPanel _fieldsPanel = new() { Spacing = 6 };
-    private readonly Dictionary<string, TextBox> _fieldBoxes = new();
-    private readonly TextBox _previewBox = new() { IsReadOnly = true, AcceptsReturn = true, FontSize = 13 };
-    private bool _loading;
+    private PetitionTemplate? _active;
+    private readonly Dictionary<string, TextBox> _fieldBoxes = new(StringComparer.OrdinalIgnoreCase);
+    private string _searchQuery = string.Empty;
+    private double _zoom = 1.0;
+    private bool _suppressUiEvents;
+    private bool _disposed;
+
+    // Left column
+    private readonly TextBox _searchBox = new() { Watermark = "Dilekçe veya yazı ara..." };
+    private readonly ListBox _templateListBox = new() { MinHeight = 320 };
+
+    // Middle Tab 1: Form Fill
+    private readonly CheckBox _showLogoCheck = new() { Content = "Makam üstünde okul logosu göster", IsChecked = true };
+    private readonly StackPanel _formFieldsPanel = new() { Spacing = 8 };
+
+    // Middle Tab 2: Template Structure
+    private readonly TextBox _tplNameBox = new() { Watermark = "Şablon Adı" };
+    private readonly TextBox _tplCatBox = new() { Watermark = "Kategori" };
+    private readonly TextBox _tplHeaderBox = new() { AcceptsReturn = true, MinHeight = 56, Watermark = "Makam Başlığı (örn. {{OKUL_ADI}} MÜDÜRLÜĞÜNE)" };
+    private readonly TextBox _tplSubjectBox = new() { Watermark = "Konu" };
+    private readonly TextBox _tplDateBox = new() { Watermark = "{{TARIH}}" };
+    private readonly TextBox _tplBodyBox = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 140, Watermark = "Dilekçe gövde metni ({{ALAN_ADI}} kullanabilirsiniz)" };
+    private readonly TextBox _tplSignerNameBox = new() { Watermark = "{{AD_SOYAD}} veya {{MUDUR_ADI}}" };
+    private readonly TextBox _tplSignerTitleBox = new() { Watermark = "Unvan (örn. Okul Müdürü / Öğretmen)" };
+    private readonly TextBox _tplFooterLeftBox = new() { AcceptsReturn = true, MinHeight = 58, Watermark = "Sol alt adres / T.C. / telefon / ekler..." };
+
+    // Right column: A4 Live Paper Preview
+    private readonly TextBlock _zoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 44 };
+    private readonly Image _a4PreviewImage = new() { Stretch = Stretch.Uniform };
+    private Bitmap? _previewBitmap;
 
     public PetitionView()
     {
-        _active = _templates[0];
-        var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
+        if (_templates.Count > 0) _active = _templates[0];
 
-        var topDock = new DockPanel();
-        var btns = new StackPanel
+        // ─── Left Column: Templates ───
+        _searchBox.TextChanged += (_, _) =>
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children =
+            _searchQuery = _searchBox.Text?.Trim() ?? string.Empty;
+            RebuildTemplateList();
+        };
+
+        _templateListBox.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            if (_templateListBox.SelectedItem is ListBoxItem li && li.Tag is string id)
             {
-                UiHelpers.MakeButton("Hazır Şablonları Ekle", null, () => _ = MergeBuiltInTemplatesAsync()),
-                UiHelpers.MakeButton("Profilden Doldur", null, FillFromSchoolProfile),
-                UiHelpers.MakeButton("+ Yeni Taslak", null, AddNewTemplate),
-                UiHelpers.MakeButton("Taslağı Kaydet", "primary", SaveActiveTemplate),
-                UiHelpers.MakeButton("Sil", "danger", DeleteActiveTemplate),
-                UiHelpers.MakeButton("Resmî A4 PDF İndir", "success", () => _ = ExportPdfAsync()),
-                UiHelpers.MakeButton("Word (.docx) İndir", null, () => _ = ExportDocxAsync())
+                _active = _templates.FirstOrDefault(t => t.Id == id);
+                LoadActiveTemplateToUi();
             }
         };
-        DockPanel.SetDock(btns, Dock.Right);
-        topDock.Children.Add(btns);
-        topDock.Children.Add(new TextBlock { Text = "Dilekçe Taslağı Stüdyosu", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center });
 
-        var topBar = UiHelpers.CreateToolbar(topDock);
-        topBar.Margin = new Thickness(0, 0, 0, 10);
-        DockPanel.SetDock(topBar, Dock.Top);
-        root.Children.Add(topBar);
-
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("230,*,*") };
-
-        // Col 0: Saved templates list
-        var listDock = new DockPanel();
-        var lt = UiHelpers.SectionTitle("KAYITLI TASLAKLAR");
-        lt.Margin = new Thickness(0, 0, 0, 8);
-        DockPanel.SetDock(lt, Dock.Top);
-        listDock.Children.Add(lt);
-        listDock.Children.Add(_listBox);
-        var listCard = UiHelpers.CreateCard(listDock, 12);
-        Grid.SetColumn(listCard, 0);
-        grid.Children.Add(listCard);
-
-        // Col 1: Template editor + placeholder inputs
-        var mid = new StackPanel { Spacing = 8 };
-        mid.Children.Add(UiHelpers.SectionTitle("TASLAK DÜZENLEYİCİ ({{ALAN_ADI}})"));
-        mid.Children.Add(_nameBox);
-        mid.Children.Add(_headerBox);
-        mid.Children.Add(_bodyBox);
-        mid.Children.Add(UiHelpers.SectionTitle("OTOMATİK DOLDURMA ALANLARI"));
-        mid.Children.Add(_fieldsPanel);
-        var midCard = UiHelpers.CreateCard(new ScrollViewer { Content = mid }, 14);
-        Grid.SetColumn(midCard, 1);
-        grid.Children.Add(midCard);
-
-        // Col 2: Live A4 Preview
-        var rightDock = new DockPanel();
-        var rt = UiHelpers.SectionTitle("CANLI DİLEKÇE ÖNİZLEME");
-        rt.Margin = new Thickness(0, 0, 0, 8);
-        DockPanel.SetDock(rt, Dock.Top);
-        rightDock.Children.Add(rt);
-        rightDock.Children.Add(_previewBox);
-        var rightCard = UiHelpers.CreateCard(rightDock, 14);
-        Grid.SetColumn(rightCard, 2);
-        grid.Children.Add(rightCard);
-
-        root.Children.Add(grid);
-        Content = root;
-
-        _listBox.SelectionChanged += (_, _) =>
+        var leftCard = UiHelpers.CreateCard(new DockPanel
         {
-            if (_listBox.SelectedIndex >= 0 && _listBox.SelectedIndex < _templates.Count)
-                LoadTemplate(_templates[_listBox.SelectedIndex]);
+            Children =
+            {
+                new StackPanel
+                {
+                    Spacing = 8,
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Children =
+                    {
+                        new TextBlock { Text = "Resmi Yazı & Dilekçe Şablonları", Classes = { "sectionTitle" } },
+                        _searchBox
+                    }
+                }.Also(s => DockPanel.SetDock(s, Dock.Top)),
+                new StackPanel
+                {
+                    Spacing = 6,
+                    Margin = new Thickness(0, 8, 0, 0),
+                    Children =
+                    {
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 6,
+                            Children =
+                            {
+                                UiHelpers.MakeButton("+ Yeni", "primary", AddNewTemplate),
+                                UiHelpers.MakeButton("Çoğalt", null, DuplicateTemplate),
+                                UiHelpers.MakeButton("Sil", "danger", DeleteTemplate)
+                            }
+                        },
+                        UiHelpers.MakeButton("Hazır Şablonları Tamamla (10 Adet)", null, MergeBuiltIns)
+                    }
+                }.Also(s => DockPanel.SetDock(s, Dock.Bottom)),
+                _templateListBox
+            }
+        });
+
+        // ─── Middle Column: 2-Tab Form + Structure Editor ───
+        _showLogoCheck.IsCheckedChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _active is null) return;
+            _active.ShowSchoolLogo = _showLogoCheck.IsChecked == true;
+            RefreshA4Preview();
         };
-        _headerBox.TextChanged += (_, _) => OnTemplateEdited();
-        _bodyBox.TextChanged += (_, _) => OnTemplateEdited();
 
-        RefreshList();
-        LoadTemplate(_templates[0]);
+        var formTab = new DockPanel
+        {
+            Margin = new Thickness(0, 6, 0, 0),
+            Children =
+            {
+                new StackPanel
+                {
+                    Spacing = 8,
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Children =
+                    {
+                        UiHelpers.MakeButton("🏫 Okul Profili Bilgilerini Doldur", "primary", FillFromSchoolProfile),
+                        _showLogoCheck
+                    }
+                }.Also(s => DockPanel.SetDock(s, Dock.Top)),
+                new ScrollViewer { Content = _formFieldsPanel }
+            }
+        };
+
+        var structSaveBtn = UiHelpers.MakeButton("💾 Şablon Yapısını Kaydet", "primary", SaveStructureEdits);
+        var structTab = new DockPanel
+        {
+            Margin = new Thickness(0, 6, 0, 0),
+            Children =
+            {
+                structSaveBtn.Also(b => { b.Margin = new Thickness(0, 8, 0, 0); DockPanel.SetDock(b, Dock.Bottom); }),
+                new ScrollViewer
+                {
+                    Content = new StackPanel
+                    {
+                        Spacing = 8,
+                        Children =
+                        {
+                            MakeField("Şablon Adı:", _tplNameBox),
+                            MakeField("Kategori:", _tplCatBox),
+                            MakeField("Makam Başlığı (Üst Orta - Kalın):", _tplHeaderBox),
+                            MakeField("Konu (Üst Sol):", _tplSubjectBox),
+                            MakeField("Tarih (Sağ Üst & İmza Üstü):", _tplDateBox),
+                            MakeField("Dilekçe Ana Gövde Metni:", _tplBodyBox),
+                            MakeField("İmza Ad Soyad (Sağ Alt):", _tplSignerNameBox),
+                            MakeField("İmza Unvanı (Sağ Alt):", _tplSignerTitleBox),
+                            MakeField("Sol Alt İletişim / Adres / T.C. / Ekler:", _tplFooterLeftBox)
+                        }
+                    }
+                }
+            }
+        };
+
+        foreach (var box in new[] { _tplHeaderBox, _tplSubjectBox, _tplDateBox, _tplBodyBox, _tplSignerNameBox, _tplSignerTitleBox, _tplFooterLeftBox })
+        {
+            box.TextChanged += (_, _) => { if (!_suppressUiEvents) RefreshA4Preview(); };
+        }
+
+        var middleTabs = new TabControl();
+        middleTabs.Items.Add(new TabItem { Header = "✍ Formu Doldur", Content = formTab });
+        middleTabs.Items.Add(new TabItem { Header = "⚙ Şablon Yapısını Düzenle", Content = structTab });
+        var middleCard = UiHelpers.CreateCard(middleTabs);
+
+        // ─── Right Column: WYSIWYG Shadowed A4 Paper Desk ───
+        var previewToolbar = new Border
+        {
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 6,
+                        Children =
+                        {
+                            UiHelpers.MakeButton("📋 Metni Kopyala", null, () => _ = CopyTextAsync()),
+                            UiHelpers.MakeButton("PDF İndir", "primary", () => _ = ExportPdfAsync()),
+                            UiHelpers.MakeButton("Word (.docx) İndir", "success", () => _ = ExportDocxAsync())
+                        }
+                    }.Also(s => DockPanel.SetDock(s, Dock.Right)),
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 6,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            new TextBlock { Text = "A4 Kağıt Önizleme", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
+                            UiHelpers.MakeButton("−", null, () => SetZoom(_zoom - 0.12)),
+                            _zoomLabel,
+                            UiHelpers.MakeButton("+", null, () => SetZoom(_zoom + 0.12)),
+                            UiHelpers.MakeButton("%100", null, () => SetZoom(1.0))
+                        }
+                    }
+                }
+            }
+        };
+
+        var a4PaperCard = new Border
+        {
+            Background = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(24),
+            Padding = new Thickness(2),
+            CornerRadius = new CornerRadius(2),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 8,
+                Blur = 24,
+                Color = Color.FromArgb(48, 15, 23, 42)
+            }),
+            Child = _a4PreviewImage
+        };
+
+        var a4DeskScroll = new ScrollViewer
+        {
+            Margin = new Thickness(0, 10, 0, 0),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = a4PaperCard
+        };
+        a4DeskScroll.Bind(BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
+
+        var rightPane = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(previewToolbar, 0);
+        Grid.SetRow(a4DeskScroll, 1);
+        rightPane.Children.Add(previewToolbar);
+        rightPane.Children.Add(a4DeskScroll);
+
+        // Assemble 3 columns
+        var mainGrid = new Grid
+        {
+            Margin = new Thickness(14, 10, 14, 14),
+            ColumnDefinitions = new ColumnDefinitions("270,12,355,12,*")
+        };
+        Grid.SetColumn(leftCard, 0);
+        Grid.SetColumn(middleCard, 2);
+        Grid.SetColumn(rightPane, 4);
+        mainGrid.Children.Add(leftCard);
+        mainGrid.Children.Add(middleCard);
+        mainGrid.Children.Add(rightPane);
+
+        Content = mainGrid;
+        DetachedFromVisualTree += (_, _) => Dispose();
+
+        RebuildTemplateList();
+        LoadActiveTemplateToUi();
     }
 
-    private void RefreshList()
+    private void RebuildTemplateList()
     {
-        _listBox.ItemsSource = _templates.Select(t => t.Name).ToList();
-        _listBox.SelectedIndex = _templates.IndexOf(_active);
+        _suppressUiEvents = true;
+        _templateListBox.Items.Clear();
+
+        foreach (var t in _templates)
+        {
+            if (!string.IsNullOrWhiteSpace(_searchQuery) &&
+                !t.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase) &&
+                !t.Category.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var item = new ListBoxItem
+            {
+                Tag = t.Id,
+                Content = new StackPanel
+                {
+                    Spacing = 2,
+                    Children =
+                    {
+                        new TextBlock { Text = t.Name, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap },
+                        new TextBlock { Text = t.Category, FontSize = 11, Classes = { "muted" } }
+                    }
+                }
+            };
+            _templateListBox.Items.Add(item);
+            if (_active is not null && t.Id == _active.Id)
+            {
+                _templateListBox.SelectedItem = item;
+            }
+        }
+        _suppressUiEvents = false;
     }
 
-    private void LoadTemplate(PetitionTemplate tpl)
+    private void LoadActiveTemplateToUi()
     {
-        _loading = true;
-        _active = tpl;
-        _nameBox.Text = tpl.Name;
-        _headerBox.Text = tpl.InstitutionHeader;
-        _bodyBox.Text = tpl.BodyTemplate;
-        _loading = false;
-        RebuildFieldInputs();
-        UpdatePreview();
+        if (_active is null)
+        {
+            _formFieldsPanel.Children.Clear();
+            return;
+        }
+
+        _suppressUiEvents = true;
+        _showLogoCheck.IsChecked = _active.ShowSchoolLogo;
+        _tplNameBox.Text = _active.Name;
+        _tplCatBox.Text = _active.Category;
+        _tplHeaderBox.Text = _active.InstitutionHeader;
+        _tplSubjectBox.Text = _active.SubjectTemplate;
+        _tplDateBox.Text = _active.DateTemplate;
+        _tplBodyBox.Text = _active.BodyTemplate;
+        _tplSignerNameBox.Text = _active.SignerNameTemplate;
+        _tplSignerTitleBox.Text = _active.SignerTitleTemplate;
+        _tplFooterLeftBox.Text = _active.FooterLeftTemplate;
+        _suppressUiEvents = false;
+
+        RebuildFormInputs();
+        RefreshA4Preview();
     }
 
-    private void OnTemplateEdited()
+    private void RebuildFormInputs()
     {
-        if (_loading) return;
-        _active.InstitutionHeader = _headerBox.Text ?? string.Empty;
-        _active.BodyTemplate = _bodyBox.Text ?? string.Empty;
-        RebuildFieldInputs();
-        UpdatePreview();
-    }
-
-    private void RebuildFieldInputs()
-    {
-        var existing = _fieldBoxes.ToDictionary(kv => kv.Key, kv => kv.Value.Text ?? string.Empty);
-        var profileDefaults = SchoolProfileStore.Load().BuildDefaultPetitionValues();
-        _fieldsPanel.Children.Clear();
+        _formFieldsPanel.Children.Clear();
+        var oldValues = _fieldBoxes.ToDictionary(kv => kv.Key, kv => kv.Value.Text ?? string.Empty, StringComparer.OrdinalIgnoreCase);
         _fieldBoxes.Clear();
+
+        if (_active is null) return;
+        var profile = SchoolProfileStore.Load();
+        var defaults = profile.BuildDefaultPetitionValues();
+
         foreach (var key in _active.ExtractPlaceholders())
         {
-            string initial = string.Empty;
-            if (existing.TryGetValue(key, out var prev) && !string.IsNullOrWhiteSpace(prev))
-                initial = prev;
-            else if (profileDefaults.TryGetValue(key, out var profVal) && !string.IsNullOrWhiteSpace(profVal))
-                initial = profVal;
-            else if (key == "TARIH")
-                initial = DateTime.Now.ToString("dd.MM.yyyy");
+            string val = defaults.TryGetValue(key, out var profVal) && !string.IsNullOrWhiteSpace(profVal)
+                ? profVal
+                : (oldValues.TryGetValue(key, out var prevVal) ? prevVal : string.Empty);
 
             var tb = new TextBox
             {
-                Watermark = key,
-                Text = initial
+                Text = val,
+                Watermark = FormatKeyDisplay(key)
             };
-            tb.TextChanged += (_, _) => UpdatePreview();
+            tb.TextChanged += (_, _) => RefreshA4Preview();
             _fieldBoxes[key] = tb;
-            _fieldsPanel.Children.Add(new StackPanel { Spacing = 2, Children = { new TextBlock { Text = key, FontSize = 11, Classes = { "muted" } }, tb } });
-        }
-    }
-
-    private void UpdatePreview()
-    {
-        var vals = _fieldBoxes.ToDictionary(kv => kv.Key, kv => kv.Value.Text ?? string.Empty);
-        _previewBox.Text = _active.Render(vals);
-    }
-
-    private void AddNewTemplate()
-    {
-        var tpl = new PetitionTemplate { Name = $"Yeni Dilekçe {_templates.Count + 1}" };
-        _templates.Add(tpl);
-        PetitionStore.SaveAll(_templates);
-        _active = tpl;
-        RefreshList();
-        LoadTemplate(tpl);
-    }
-
-    private void SaveActiveTemplate()
-    {
-        _active.Name = string.IsNullOrWhiteSpace(_nameBox.Text) ? "İsimsiz Dilekçe" : _nameBox.Text.Trim();
-        _active.InstitutionHeader = _headerBox.Text ?? string.Empty;
-        _active.BodyTemplate = _bodyBox.Text ?? string.Empty;
-        PetitionStore.SaveAll(_templates);
-        RefreshList();
-    }
-
-    private void DeleteActiveTemplate()
-    {
-        if (_templates.Count <= 1) return;
-        _templates.Remove(_active);
-        PetitionStore.SaveAll(_templates);
-        _active = _templates[0];
-        RefreshList();
-        LoadTemplate(_active);
-    }
-
-    private (string Header, string Body) BuildRenderedParts()
-    {
-        var values = _fieldBoxes.ToDictionary(kv => kv.Key, kv => kv.Value.Text ?? string.Empty);
-        var temp = new PetitionTemplate
-        {
-            Name = _nameBox.Text ?? _active.Name,
-            InstitutionHeader = _headerBox.Text ?? _active.InstitutionHeader,
-            BodyTemplate = _bodyBox.Text ?? _active.BodyTemplate
-        };
-        return temp.RenderParts(values);
-    }
-
-    private async Task MergeBuiltInTemplatesAsync()
-    {
-        int added = PetitionStore.MergeBuiltInTemplates(_templates);
-        if (added > 0)
-        {
-            PetitionStore.SaveAll(_templates);
-            RefreshList();
-        }
-        if (TopLevel.GetTopLevel(this) is Window w)
-        {
-            await UiHelpers.ShowInfoAsync(w, "Hazır Şablonlar",
-                added > 0 ? $"{added} adet yeni resmî MEB şablonu eklendi." : "Tüm hazır şablonlar zaten listenizde mevcut.");
+            _formFieldsPanel.Children.Add(MakeField(FormatKeyDisplay(key) + $" ({{{{{key}}}}})", tb));
         }
     }
 
     private void FillFromSchoolProfile()
     {
         var defaults = SchoolProfileStore.Load().BuildDefaultPetitionValues();
-        foreach (var (key, box) in _fieldBoxes)
+        foreach (var (key, tb) in _fieldBoxes)
         {
-            if (string.IsNullOrWhiteSpace(box.Text) && defaults.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val))
-                box.Text = val;
+            if (defaults.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v))
+            {
+                tb.Text = v;
+            }
         }
-        UpdatePreview();
+        RefreshA4Preview();
+    }
+
+    private Dictionary<string, string> CollectCurrentValues()
+    {
+        var dict = SchoolProfileStore.Load().BuildDefaultPetitionValues();
+        foreach (var (k, tb) in _fieldBoxes)
+        {
+            dict[k] = tb.Text ?? string.Empty;
+        }
+        return dict;
+    }
+
+    private RenderedPetitionDocument BuildCurrentDocument()
+    {
+        var tpl = _active ?? new PetitionTemplate { Name = "Resmi Dilekçe" };
+        var temp = new PetitionTemplate
+        {
+            Id = tpl.Id,
+            Name = string.IsNullOrWhiteSpace(_tplNameBox.Text) ? tpl.Name : _tplNameBox.Text.Trim(),
+            Category = _tplCatBox.Text?.Trim() ?? tpl.Category,
+            InstitutionHeader = _tplHeaderBox.Text ?? tpl.InstitutionHeader,
+            SubjectTemplate = _tplSubjectBox.Text ?? tpl.SubjectTemplate,
+            DateTemplate = _tplDateBox.Text ?? tpl.DateTemplate,
+            BodyTemplate = _tplBodyBox.Text ?? tpl.BodyTemplate,
+            SignerNameTemplate = _tplSignerNameBox.Text ?? tpl.SignerNameTemplate,
+            SignerTitleTemplate = _tplSignerTitleBox.Text ?? tpl.SignerTitleTemplate,
+            FooterLeftTemplate = _tplFooterLeftBox.Text ?? tpl.FooterLeftTemplate,
+            ShowSchoolLogo = _showLogoCheck.IsChecked == true
+        };
+        return temp.RenderStructured(CollectCurrentValues());
+    }
+
+    private void RefreshA4Preview()
+    {
+        if (_disposed) return;
+        var profile = SchoolProfileStore.Load();
+        var doc = BuildCurrentDocument();
+        bool showLogo = _showLogoCheck.IsChecked == true;
+        int renderW = (int)Math.Clamp(Math.Round(660 * _zoom), 380, 1400);
+        _zoomLabel.Text = $"{(int)Math.Round(_zoom * 100)}%";
+
+        using var sk = OfficialDocumentPdfRenderer.RenderPetitionA4PreviewBitmap(profile, doc, showLogo, renderW);
+        var nextBmp = UiHelpers.ToAvaloniaBitmap(sk);
+        var old = _previewBitmap;
+        _previewBitmap = nextBmp;
+        _a4PreviewImage.Source = nextBmp;
+        _a4PreviewImage.Width = renderW;
+        old?.Dispose();
+    }
+
+    private void SetZoom(double next)
+    {
+        _zoom = Math.Clamp(next, 0.55, 1.85);
+        RefreshA4Preview();
+    }
+
+    private void SaveStructureEdits()
+    {
+        if (_active is null) return;
+        _active.Name = string.IsNullOrWhiteSpace(_tplNameBox.Text) ? _active.Name : _tplNameBox.Text.Trim();
+        _active.Category = string.IsNullOrWhiteSpace(_tplCatBox.Text) ? "Özel Şablon" : _tplCatBox.Text.Trim();
+        _active.InstitutionHeader = _tplHeaderBox.Text ?? string.Empty;
+        _active.SubjectTemplate = _tplSubjectBox.Text ?? string.Empty;
+        _active.DateTemplate = _tplDateBox.Text ?? "{{TARIH}}";
+        _active.BodyTemplate = _tplBodyBox.Text ?? string.Empty;
+        _active.SignerNameTemplate = _tplSignerNameBox.Text ?? string.Empty;
+        _active.SignerTitleTemplate = _tplSignerTitleBox.Text ?? string.Empty;
+        _active.FooterLeftTemplate = _tplFooterLeftBox.Text ?? string.Empty;
+        _active.ShowSchoolLogo = _showLogoCheck.IsChecked == true;
+
+        PetitionStore.SaveAll(_templates);
+        RebuildTemplateList();
+        RebuildFormInputs();
+        RefreshA4Preview();
+    }
+
+    private void AddNewTemplate()
+    {
+        var t = new PetitionTemplate
+        {
+            Id = "custom_" + Guid.NewGuid().ToString("N")[..6],
+            Name = $"Yeni Resmi Yazı {_templates.Count + 1}",
+            Category = "Özel Yazı",
+            InstitutionHeader = "{{OKUL_ADI}} MÜDÜRLÜĞÜNE\n{{ILCE}} / {{IL}}",
+            SubjectTemplate = "{{KONU_OZETI}}",
+            DateTemplate = "{{TARIH}}",
+            BodyTemplate = "İlgi yazınız doğrultusunda {{ACIKLAMA}} hususunda gereğini arz ederim.",
+            SignerNameTemplate = "{{AD_SOYAD}}",
+            SignerTitleTemplate = "{{UNVAN}}",
+            FooterLeftTemplate = "Adres: {{ADRES}}\nTel: {{TELEFON}}"
+        };
+        _templates.Add(t);
+        _active = t;
+        PetitionStore.SaveAll(_templates);
+        RebuildTemplateList();
+        LoadActiveTemplateToUi();
+    }
+
+    private void DuplicateTemplate()
+    {
+        if (_active is null) return;
+        var copy = new PetitionTemplate
+        {
+            Id = "custom_" + Guid.NewGuid().ToString("N")[..6],
+            Name = _active.Name + " (Kopya)",
+            Category = _active.Category,
+            InstitutionHeader = _active.InstitutionHeader,
+            SubjectTemplate = _active.SubjectTemplate,
+            DateTemplate = _active.DateTemplate,
+            BodyTemplate = _active.BodyTemplate,
+            SignerNameTemplate = _active.SignerNameTemplate,
+            SignerTitleTemplate = _active.SignerTitleTemplate,
+            FooterLeftTemplate = _active.FooterLeftTemplate,
+            ShowSchoolLogo = _active.ShowSchoolLogo
+        };
+        _templates.Add(copy);
+        _active = copy;
+        PetitionStore.SaveAll(_templates);
+        RebuildTemplateList();
+        LoadActiveTemplateToUi();
+    }
+
+    private void DeleteTemplate()
+    {
+        if (_active is null || _templates.Count <= 1) return;
+        _templates.Remove(_active);
+        _active = _templates[0];
+        PetitionStore.SaveAll(_templates);
+        RebuildTemplateList();
+        LoadActiveTemplateToUi();
+    }
+
+    private void MergeBuiltIns()
+    {
+        int added = PetitionStore.MergeBuiltInTemplates(_templates);
+        if (added > 0) PetitionStore.SaveAll(_templates);
+        RebuildTemplateList();
+        if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            _ = UiHelpers.ShowInfoAsync(w, "Şablon Kütüphanesi", added > 0 ? $"{added} eksik resmi MEB şablonu eklendi." : "Tüm hazır şablonlar zaten mevcut.");
+        }
+    }
+
+    private async Task CopyTextAsync()
+    {
+        var doc = BuildCurrentDocument();
+        var full = $"{doc.InstitutionHeader}\n\nKonu: {doc.SubjectLine}   ({doc.DateLine})\n\n{doc.BodyText}\n\n{doc.SignerName}\n{doc.SignerTitle}\n\n{doc.FooterLeftText}";
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        {
+            await cb.SetTextAsync(full);
+        }
     }
 
     private async Task ExportPdfAsync()
     {
-        var path = await UiHelpers.PickSaveFileAsync(this, "Resmî Dilekçeyi A4 PDF Kaydet", _active.Name + ".pdf", "pdf", "PDF Belgesi", "*.pdf");
+        var doc = BuildCurrentDocument();
+        var path = await UiHelpers.PickSaveFileAsync(this, "Dilekçeyi PDF Olarak Kaydet", SanitizeFileName(doc.DocumentTitle) + ".pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-
-        var profile = SchoolProfileStore.Load();
-        var (hdr, body) = BuildRenderedParts();
-        OkulTorenStudio.Core.IO.OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, _active.Name, hdr, body, path);
+        bool ok = OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(SchoolProfileStore.Load(), doc, path, _showLogoCheck.IsChecked == true);
         if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, "PDF Hazır", "Okul logolu ve resmî başlıklı A4 dilekçe PDF olarak kaydedildi.");
+        {
+            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Resmi dilekçe PDF olarak kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+        }
     }
 
     private async Task ExportDocxAsync()
     {
-        var path = await UiHelpers.PickSaveFileAsync(this, "Dilekçeyi Word (.docx) Kaydet", _active.Name + ".docx", "docx", "Word Belgesi", "*.docx");
+        var doc = BuildCurrentDocument();
+        var path = await UiHelpers.PickSaveFileAsync(this, "Dilekçeyi Word (DOCX) Olarak Kaydet", SanitizeFileName(doc.DocumentTitle) + ".docx", "docx", "Word Belgesi", "*.docx");
         if (string.IsNullOrEmpty(path)) return;
+        bool ok = DocxExporter.ExportStructuredPetitionDocx(SchoolProfileStore.Load(), doc, path, out var err);
+        if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            await UiHelpers.ShowInfoAsync(w, ok ? "Word Oluşturuldu" : "Hata", ok ? $"Word (DOCX) belgesi kaydedildi:\n{path}" : err);
+        }
+    }
 
-        var profile = SchoolProfileStore.Load();
-        var (hdr, body) = BuildRenderedParts();
-        if (OkulTorenStudio.Core.IO.DocxExporter.ExportPetitionDocx(profile, _active.Name, hdr, body, path, out var err))
+    private static StackPanel MakeField(string label, Control input) => new()
+    {
+        Spacing = 3,
+        Children =
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "Word (.docx) Hazır", "Düzenlenebilir Word belgesi kaydedildi.");
+            new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeight.Medium, Classes = { "muted" } },
+            input
         }
-        else if (TopLevel.GetTopLevel(this) is Window w)
-        {
-            await UiHelpers.ShowInfoAsync(w, "Dışa Aktarma Hatası", err);
-        }
+    };
+
+    private static string FormatKeyDisplay(string key) => key.Replace('_', ' ');
+
+    private static string SanitizeFileName(string name)
+    {
+        var invalid = System.IO.Path.GetInvalidFileNameChars();
+        return string.Join("_", (name ?? "Dilekce").Split(invalid, StringSplitOptions.RemoveEmptyEntries)).Trim();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _a4PreviewImage.Source = null;
+        _previewBitmap?.Dispose();
+        _previewBitmap = null;
     }
 }

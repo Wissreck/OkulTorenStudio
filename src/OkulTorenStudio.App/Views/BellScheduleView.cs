@@ -12,392 +12,118 @@ namespace OkulTorenStudio.App.Views;
 
 public class BellScheduleView : UserControl
 {
+    private static readonly string[] DayShorts = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
     private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
-    private static readonly string[] DayNamesShort = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
-    private static readonly string[] DayNamesTiny = { "P", "S", "Ç", "P", "C", "Ct", "Pz" };
-
-    private sealed class PeriodRowInput
-    {
-        public int Number { get; set; }
-        public CheckBox Enabled { get; init; } = new();
-        public TextBox Title { get; init; } = new();
-        public TextBox Entry { get; init; } = new();
-        public TextBox TeacherEntry { get; init; } = new();
-        public TextBox Exit { get; init; } = new();
-    }
-
-    private sealed class SpecialBellRowInput
-    {
-        public string Id { get; init; } = string.Empty;
-        public CheckBox Enabled { get; init; } = new();
-        public TextBox Title { get; init; } = new();
-        public TextBox Time { get; init; } = new();
-        public ToggleButton[] Days { get; init; } = new ToggleButton[7];
-        public TextBox AudioPath { get; init; } = new();
-    }
 
     private readonly AudioEngine _audio;
     private readonly BellScheduleEngine _bell;
     private readonly DispatcherTimer _clockTimer;
-    private IReadOnlyList<BuiltInSoundInfo> _builtInSounds;
+    private BellPlan _plan = new();
+    private string _selectedProfileId = string.Empty;
+    private bool _suppressUiEvents;
 
-    private BellPlan _workingPlan = new();
-    private BellProfile _activeProfile = new();
-    private bool _syncing;
+    // Hero controls
+    private readonly TextBlock _clockText = new() { FontSize = 32, FontWeight = FontWeight.ExtraBold };
+    private readonly TextBlock _dateProfileText = new() { FontSize = 12 };
+    private readonly ToggleSwitch _activeSwitch = new() { OnContent = "Otomatik Zil AKTİF", OffContent = "Otomatik Zil KAPALI" };
+    private readonly TextBlock _nextTitleText = new() { FontSize = 15, FontWeight = FontWeight.Bold };
+    private readonly TextBlock _nextSubText = new() { FontSize = 12 };
+    private readonly TextBlock _countdownText = new() { FontSize = 24, FontWeight = FontWeight.ExtraBold };
+    private readonly Slider _volumeSlider = new() { Minimum = 5, Maximum = 100, Width = 120 };
+    private readonly TextBlock _volumeLabel = new() { FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, MinWidth = 40 };
+    private readonly NumericUpDown _maxDurUpDown = new() { Minimum = 5, Maximum = 180, Increment = 5, Width = 86, FormatString = "0 sn" };
+    private readonly TextBlock _audioStatusText = new() { FontSize = 12 };
+    private readonly Grid _timelineTrack = new() { Height = 26 };
+    private readonly Grid _timelineNeedleGrid = new() { Height = 30, IsHitTestVisible = false };
+    private readonly TextBlock _timelineSpanLabel = new() { FontSize = 11 };
 
-    private readonly CheckBox _chkActive;
-    private readonly TextBlock _liveClockLabel = new() { FontSize = 24, FontWeight = FontWeight.ExtraBold };
-    private readonly TextBlock _liveDateLabel = new() { Classes = { "muted" }, FontSize = 12 };
-    private readonly TextBlock _activeProfileBadge = new() { FontSize = 12, FontWeight = FontWeight.SemiBold };
-    private readonly TextBlock _nextBellTitleLabel = new() { FontSize = 13, FontWeight = FontWeight.Bold };
-    private readonly TextBlock _nextBellCountdownLabel = new() { FontSize = 18, FontWeight = FontWeight.ExtraBold };
-    private readonly TextBlock _saveFeedbackLabel = new() { FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-
-    private readonly ComboBox _profileCombo = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly CheckBox _chkAutoSwitch = new() { Content = "Güne göre otomatik profil seç" };
-    private readonly CheckBox[] _dayChecks = new CheckBox[7];
-
-    private readonly TextBox _genStartBox = new() { Text = "08:30", Watermark = "08:30" };
-    private readonly NumericUpDown _genCountSpin = new() { Minimum = 1, Maximum = 16, Value = 8 };
-    private readonly NumericUpDown _genLessonMin = new() { Minimum = 10, Maximum = 120, Value = 40 };
-    private readonly NumericUpDown _genBreakMin = new() { Minimum = 1, Maximum = 60, Value = 10 };
-    private readonly NumericUpDown _genLunchAfter = new() { Minimum = 0, Maximum = 15, Value = 4 };
-    private readonly NumericUpDown _genLunchMin = new() { Minimum = 10, Maximum = 180, Value = 45 };
-    private readonly CheckBox _chkTeacherBell = new() { Content = "3 Kademeli Öğretmen Zili (Öğrenci → Öğretmen → Çıkış)" };
-    private readonly NumericUpDown _teacherOffsetSpin = new() { Minimum = 1, Maximum = 15, Value = 2, Width = 96 };
-
-    private readonly TextBox _entryAudioBox = new() { Watermark = "Öğrenci giriş zili..." };
-    private readonly TextBox _teacherAudioBox = new() { Watermark = "Öğretmen giriş zili..." };
-    private readonly TextBox _exitAudioBox = new() { Watermark = "Teneffüs / çıkış zili..." };
-    private readonly Slider _volSlider = new() { Minimum = 0, Maximum = 100, Value = 90 };
-    private readonly TextBlock _volValueLabel = new() { Text = "%90", FontWeight = FontWeight.Bold, FontSize = 12 };
-    private readonly NumericUpDown _maxDurSpin = new() { Minimum = 5, Maximum = 180, Value = 20, Width = 100 };
-    private readonly CheckBox _chkAutostart = new() { Content = "Bilgisayar açılışında sistem tepsisinde başlat" };
-
+    // Tab 1: Daily periods
+    private readonly ComboBox _dailyProfileCombo = new() { MinWidth = 190 };
     private readonly StackPanel _periodsPanel = new() { Spacing = 6 };
-    private readonly List<PeriodRowInput> _rowInputs = new();
+    private readonly TextBlock _dailySummaryLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
 
-    private readonly StackPanel _specialPanel = new() { Spacing = 6 };
-    private readonly List<SpecialBellRowInput> _specialInputs = new();
+    // Tab 2: Profiles & Wizard
+    private readonly ListBox _profileListBox = new() { MinHeight = 200 };
+    private readonly CheckBox _autoSwitchCheck = new() { Content = "Haftanın gününe göre aktif profili otomatik seç" };
+    private readonly TextBox _profileNameBox = new() { Watermark = "Profil Adı" };
+    private readonly ToggleButton[] _profileDayChips = new ToggleButton[7];
+    private readonly CheckBox _useTeacherBellCheck = new() { Content = "Öğretmen Zili (öğrenciden önce/sonra)" };
+    private readonly NumericUpDown _teacherOffsetUpDown = new() { Minimum = 1, Maximum = 15, Width = 82 };
+    private readonly TextBox _wizStartBox = new() { Text = "08:30", Width = 84 };
+    private readonly NumericUpDown _wizCountUpDown = new() { Minimum = 1, Maximum = 16, Value = 8, Width = 84 };
+    private readonly NumericUpDown _wizLessonMinUpDown = new() { Minimum = 10, Maximum = 120, Value = 40, Width = 84 };
+    private readonly NumericUpDown _wizBreakMinUpDown = new() { Minimum = 1, Maximum = 60, Value = 10, Width = 84 };
+    private readonly NumericUpDown _wizLunchAfterUpDown = new() { Minimum = 0, Maximum = 12, Value = 4, Width = 84 };
+    private readonly NumericUpDown _wizLunchMinUpDown = new() { Minimum = 10, Maximum = 180, Value = 45, Width = 84 };
+
+    // Tab 3: Sounds & Special bells
+    private readonly StackPanel _soundAssignHost = new() { Spacing = 10 };
+    private readonly StackPanel _specialBellsHost = new() { Spacing = 8 };
 
     public BellScheduleView(AudioEngine audio, BellScheduleEngine bell)
     {
         _audio = audio;
         _bell = bell;
-        _builtInSounds = BellSoundSynthesizer.EnsureBuiltInSounds();
-        _bell.Plan.EnsureInitializedWithDefaults();
 
-        var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
-
-        // 1. TOP TOOLBAR
-        var topDock = new DockPanel();
-        var saveBtn = UiHelpers.MakeButton("Planı Kaydet ve Uygula", "primary", () => _ = SavePlanInteractiveAsync());
-        var stopBtn = UiHelpers.MakeButton("Sesi Durdur", "danger", () => _audio.StopAll());
-        var rightTop = new StackPanel
+        var root = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Children = { _saveFeedbackLabel, stopBtn, saveBtn }
+            Margin = new Thickness(14, 10, 14, 14),
+            RowDefinitions = new RowDefinitions("Auto,*")
         };
-        DockPanel.SetDock(rightTop, Dock.Right);
 
-        _chkActive = new CheckBox
-        {
-            Content = "Otomatik Zil Takibi Etkin",
-            FontWeight = FontWeight.Bold,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _chkActive.IsCheckedChanged += (_, _) => OnActiveToggled();
+        var heroCard = BuildHeroCard();
+        Grid.SetRow(heroCard, 0);
+        root.Children.Add(heroCard);
 
-        var leftTop = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 14,
-            Children =
-            {
-                new TextBlock { Text = "Ders ve Zil Planlayıcı", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center },
-                _chkActive
-            }
-        };
-        topDock.Children.Add(rightTop);
-        topDock.Children.Add(leftTop);
+        var tabs = new TabControl { Margin = new Thickness(0, 12, 0, 0) };
+        tabs.Items.Add(new TabItem { Header = "📅 Günlük Ders Saatleri", Content = BuildDailyPeriodsTab() });
+        tabs.Items.Add(new TabItem { Header = "🗓 Haftalık Profiller & Hızlı Sihirbaz", Content = BuildProfilesWizardTab() });
+        tabs.Items.Add(new TabItem { Header = "🔊 Zil Sesleri, Pad & Özel Anonslar", Content = BuildSoundsAndSpecialTab() });
+        Grid.SetRow(tabs, 1);
+        root.Children.Add(tabs);
 
-        var topBar = UiHelpers.CreateToolbar(topDock);
-        topBar.Margin = new Thickness(0, 0, 0, 8);
-        DockPanel.SetDock(topBar, Dock.Top);
-        root.Children.Add(topBar);
-
-        // 2. LIVE CLOCK & COUNTDOWN BANNER
-        var clockGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        var clockStack = new StackPanel
-        {
-            Spacing = 2,
-            Children = { _liveClockLabel, _liveDateLabel }
-        };
-        var midStatus = new StackPanel
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Spacing = 2,
-            Children = { _activeProfileBadge }
-        };
-        var nextStack = new StackPanel
-        {
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 2,
-            Children =
-            {
-                new TextBlock { Text = "SIRADAKİ ZİL", Classes = { "sectionTitle" }, HorizontalAlignment = HorizontalAlignment.Right },
-                _nextBellTitleLabel,
-                _nextBellCountdownLabel
-            }
-        };
-        _nextBellTitleLabel.HorizontalAlignment = HorizontalAlignment.Right;
-        _nextBellCountdownLabel.HorizontalAlignment = HorizontalAlignment.Right;
-        _nextBellCountdownLabel.Foreground = new SolidColorBrush(Color.Parse("#2563EB"));
-
-        Grid.SetColumn(clockStack, 0);
-        Grid.SetColumn(midStatus, 1);
-        Grid.SetColumn(nextStack, 2);
-        clockGrid.Children.AddRange(new Control[] { clockStack, midStatus, nextStack });
-        var clockCard = UiHelpers.CreateCard(clockGrid, 12);
-        clockCard.Margin = new Thickness(0, 0, 0, 8);
-        DockPanel.SetDock(clockCard, Dock.Top);
-        root.Children.Add(clockCard);
-
-        // 3. MAIN WORKSPACE
-        var mainGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("420,*") };
-
-        // 3A. Left Configuration Panel (Scrollable)
-        var left = new StackPanel { Spacing = 8 };
-
-        left.Children.Add(UiHelpers.SectionTitle("1. ZİL PROFİLİ VE AKTİF GÜNLER"));
-        _profileCombo.SelectionChanged += (_, _) => OnProfileComboChanged();
-        left.Children.Add(_profileCombo);
-
-        var btnNewProfile = UiHelpers.MakeButton("+ Yeni ▾", "primary");
-        var newProfMenu = new ContextMenu();
-        newProfMenu.ItemsSource = new Control[]
-        {
-            MakeMenuItem("Normal Gün Şablonu", () => AddProfileFromTemplate("normal")),
-            MakeMenuItem("Cuma (Uzun Öğle Arası)", () => AddProfileFromTemplate("cuma")),
-            MakeMenuItem("Sınav Günü Şablonu", () => AddProfileFromTemplate("sinav")),
-            MakeMenuItem("İkili Öğretim (Sabah + Öğle)", () => AddProfileFromTemplate("ikili")),
-            MakeMenuItem("Boş Profil Oluştur...", () => _ = AddCustomProfileAsync())
-        };
-        btnNewProfile.Click += (_, _) => newProfMenu.Open(btnNewProfile);
-
-        var profBtnRow = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 2) };
-        profBtnRow.Children.Add(btnNewProfile);
-        profBtnRow.Children.Add(UiHelpers.MakeButton("Ad Değiştir", null, () => _ = RenameActiveProfileAsync()));
-        profBtnRow.Children.Add(UiHelpers.MakeButton("Profili Sil", "danger", DeleteActiveProfile));
-        left.Children.Add(profBtnRow);
-
-        _chkAutoSwitch.IsCheckedChanged += (_, _) =>
-        {
-            if (!_syncing) _workingPlan.AutoSwitchProfileByWeekday = _chkAutoSwitch.IsChecked ?? true;
-        };
-        left.Children.Add(_chkAutoSwitch);
-
-        var dayWrap = new WrapPanel { Orientation = Orientation.Horizontal };
-        for (int i = 0; i < 7; i++)
-        {
-            int idx = i;
-            _dayChecks[i] = new CheckBox
-            {
-                Content = DayNamesShort[i],
-                Margin = new Thickness(0, 0, 8, 2)
-            };
-            _dayChecks[i].IsCheckedChanged += (_, _) =>
-            {
-                if (!_syncing && idx < _activeProfile.ActiveWeekdays.Length)
-                    _activeProfile.ActiveWeekdays[idx] = _dayChecks[idx].IsChecked ?? false;
-            };
-            dayWrap.Children.Add(_dayChecks[i]);
-        }
-        left.Children.Add(dayWrap);
-
-        left.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        left.Children.Add(UiHelpers.SectionTitle("2. HIZLI SAAT ÜRETİCİ VE 3 KADEMELİ ZİL"));
-
-        var genGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto")
-        };
-        void AddGenCell(int row, int col, string lbl, Control ctrl)
-        {
-            var box = new StackPanel
-            {
-                Spacing = 2,
-                Margin = new Thickness(col == 0 ? 0 : 4, 2, col == 2 ? 0 : 4, 2),
-                Children = { new TextBlock { Text = lbl, FontSize = 11, Classes = { "muted" } }, ctrl }
-            };
-            Grid.SetRow(box, row);
-            Grid.SetColumn(box, col);
-            genGrid.Children.Add(box);
-        }
-        AddGenCell(0, 0, "İlk Ders (SS:DD)", _genStartBox);
-        AddGenCell(0, 1, "Ders Sayısı", _genCountSpin);
-        AddGenCell(0, 2, "Ders (dk)", _genLessonMin);
-        AddGenCell(1, 0, "Teneffüs (dk)", _genBreakMin);
-        AddGenCell(1, 1, "Öğle (Ders Sonu)", _genLunchAfter);
-        AddGenCell(1, 2, "Öğle Süresi (dk)", _genLunchMin);
-        left.Children.Add(genGrid);
-
-        _chkTeacherBell.IsCheckedChanged += (_, _) => OnTeacherBellToggled();
-        left.Children.Add(_chkTeacherBell);
-
-        var tOffRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Children =
-            {
-                new TextBlock { Text = "Öğretmen zili farkı (dk):", FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
-                _teacherOffsetSpin,
-                UiHelpers.MakeButton("Saatleri Oluştur", null, () => _ = RebuildScheduleWithConfirmAsync())
-            }
-        };
-        left.Children.Add(tOffRow);
-
-        left.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        left.Children.Add(UiHelpers.SectionTitle("3. ZİL SESLERİ VE OYNATMA"));
-        left.Children.Add(MakeAudioRow("Öğrenci Giriş Zili:", _entryAudioBox));
-        left.Children.Add(MakeAudioRow("Öğretmen Giriş Zili:", _teacherAudioBox));
-        left.Children.Add(MakeAudioRow("Teneffüs / Çıkış Zili:", _exitAudioBox));
-
-        var volRow = new DockPanel();
-        DockPanel.SetDock(_volValueLabel, Dock.Right);
-        volRow.Children.Add(_volValueLabel);
-        volRow.Children.Add(new TextBlock { Text = "Zil Ses Seviyesi:", FontSize = 12 });
-        left.Children.Add(volRow);
-
-        _volSlider.PropertyChanged += (_, e) =>
-        {
-            if (e.Property == Slider.ValueProperty)
-            {
-                int v = (int)Math.Round(_volSlider.Value);
-                _volValueLabel.Text = $"%{v}";
-                _audio.VolumePercent = v;
-            }
-        };
-        left.Children.Add(_volSlider);
-
-        var durRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Children =
-            {
-                new TextBlock { Text = "Maks. Çalma Süresi (sn):", FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
-                _maxDurSpin
-            }
-        };
-        left.Children.Add(durRow);
-
-        _chkAutostart.IsCheckedChanged += (_, _) => OnAutostartToggled();
-        left.Children.Add(_chkAutostart);
-
-        var leftCard = UiHelpers.CreateCard(new ScrollViewer { Content = left }, 14);
-        Grid.SetColumn(leftCard, 0);
-        mainGrid.Children.Add(leftCard);
-
-        // 3B. Right Panel: Lesson Periods + Special Bells
-        var rightGrid = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
-
-        // Top: Periods Table
-        var periodsDock = new DockPanel();
-        var pHeaderBar = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-        var btnAddPeriod = UiHelpers.MakeButton("+ Ders Ekle", null, AddPeriodRow);
-        DockPanel.SetDock(btnAddPeriod, Dock.Right);
-        pHeaderBar.Children.Add(btnAddPeriod);
-        pHeaderBar.Children.Add(UiHelpers.SectionTitle("DERS GİRİŞ / ÖĞRETMEN / ÇIKIŞ SAATLERİ (SS:DD)"));
-        DockPanel.SetDock(pHeaderBar, Dock.Top);
-        periodsDock.Children.Add(pHeaderBar);
-
-        var colHdr = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("36,*,96,96,96,38"),
-            Margin = new Thickness(0, 0, 0, 4)
-        };
-        void AddHdr(int c, string txt)
-        {
-            var tb = new TextBlock { Text = txt, FontSize = 11, FontWeight = FontWeight.Bold, Classes = { "muted" }, Margin = new Thickness(2, 0) };
-            Grid.SetColumn(tb, c);
-            colHdr.Children.Add(tb);
-        }
-        AddHdr(0, "Aktif");
-        AddHdr(1, "Ders Adı");
-        AddHdr(2, "Öğrenci");
-        AddHdr(3, "Öğretmen");
-        AddHdr(4, "Çıkış");
-        AddHdr(5, "Sil");
-        DockPanel.SetDock(colHdr, Dock.Top);
-        periodsDock.Children.Add(colHdr);
-
-        periodsDock.Children.Add(new ScrollViewer { Content = _periodsPanel });
-        var periodsCard = UiHelpers.CreateCard(periodsDock, 14);
-        Grid.SetRow(periodsCard, 0);
-        rightGrid.Children.Add(periodsCard);
-
-        // Bottom: Special Bells (İstiklal Marşı / Tören / Duyuru)
-        var specDock = new DockPanel();
-        var sHeaderBar = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-        var btnAddSpecial = UiHelpers.MakeButton("+ Özel Zil / Marş Ekle", null, AddSpecialBellRow);
-        DockPanel.SetDock(btnAddSpecial, Dock.Right);
-        sHeaderBar.Children.Add(btnAddSpecial);
-        sHeaderBar.Children.Add(UiHelpers.SectionTitle("ÖZEL ZİL, İSTİKLAL MARŞI VE DUYURU SAATLERİ"));
-        DockPanel.SetDock(sHeaderBar, Dock.Top);
-        specDock.Children.Add(sHeaderBar);
-
-        specDock.Children.Add(new ScrollViewer { MaxHeight = 175, Content = _specialPanel });
-        var specCard = UiHelpers.CreateCard(specDock, 12);
-        Grid.SetRow(specCard, 1);
-        rightGrid.Children.Add(specCard);
-
-        Grid.SetColumn(rightGrid, 1);
-        mainGrid.Children.Add(rightGrid);
-
-        root.Children.Add(mainGrid);
         Content = root;
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _clockTimer.Tick += (_, _) => UpdateLiveClock();
+        _clockTimer.Tick += (_, _) => UpdateLiveClockAndTimeline();
         AttachedToVisualTree += (_, _) =>
         {
-            UpdateLiveClock();
+            _audio.StatusChanged -= OnAudioStatusChanged;
+            _audio.StatusChanged += OnAudioStatusChanged;
             _clockTimer.Start();
         };
-        DetachedFromVisualTree += (_, _) => _clockTimer.Stop();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _clockTimer.Stop();
+            _audio.StatusChanged -= OnAudioStatusChanged;
+        };
 
         ReloadFromEngine();
+        _clockTimer.Start();
     }
 
     public void ReloadFromEngine()
     {
-        _builtInSounds = BellSoundSynthesizer.EnsureBuiltInSounds();
-        _bell.Plan.EnsureInitializedWithDefaults();
-        _workingPlan = DeepClonePlan(_bell.Plan);
+        _plan = ClonePlan(_bell.Plan);
+        _plan.EnsureInitializedWithDefaults();
+        if (string.IsNullOrWhiteSpace(_selectedProfileId) || _plan.Profiles.All(p => p.Id != _selectedProfileId))
+        {
+            _selectedProfileId = _plan.ActiveProfileId;
+        }
 
-        _syncing = true;
-        _chkActive.IsChecked = _workingPlan.Active;
-        _chkAutoSwitch.IsChecked = _workingPlan.AutoSwitchProfileByWeekday;
-        _entryAudioBox.Text = _workingPlan.EntryAudioPath;
-        _teacherAudioBox.Text = _workingPlan.TeacherAudioPath;
-        _exitAudioBox.Text = _workingPlan.ExitAudioPath;
-        _volSlider.Value = Math.Clamp(_workingPlan.VolumePercent, 0, 100);
-        _volValueLabel.Text = $"%{(int)Math.Round(_volSlider.Value)}";
-        _maxDurSpin.Value = Math.Clamp(_workingPlan.MaxBellDurationSeconds, 5, 180);
-        _chkAutostart.IsChecked = AutostartManager.IsEnabled();
+        _suppressUiEvents = true;
+        _activeSwitch.IsChecked = _plan.Active;
+        _volumeSlider.Value = Math.Clamp(_plan.VolumePercent, 5, 100);
+        _volumeLabel.Text = $"%{_plan.VolumePercent}";
+        _maxDurUpDown.Value = Math.Clamp(_plan.MaxBellDurationSeconds, 5, 180);
+        _autoSwitchCheck.IsChecked = _plan.AutoSwitchProfileByWeekday;
+        _suppressUiEvents = false;
 
-        RebuildProfileCombo();
-        RebuildSpecialBellRows();
-        _syncing = false;
-
-        LoadActiveProfileToUi();
-        UpdateLiveClock();
+        RefreshProfileSelectors();
+        LoadSelectedProfileToUi();
+        RebuildSoundAssignments();
+        RebuildSpecialBells();
+        UpdateLiveClockAndTimeline();
     }
 
     public void AssignAudioFromExternal(string audioPath, string slotKind)
@@ -405,655 +131,1147 @@ public class BellScheduleView : UserControl
         if (string.IsNullOrWhiteSpace(audioPath) || !File.Exists(audioPath)) return;
 
         var fullSrc = Path.GetFullPath(audioPath);
+        var soundsDir = AppStoragePaths.GetSoundsDirectory();
         var dataDir = Path.GetFullPath(AppStoragePaths.GetDataDirectory());
-        string targetPath = fullSrc;
+        string targetPath;
 
-        if (!fullSrc.StartsWith(dataDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (fullSrc.StartsWith(dataDir, StringComparison.OrdinalIgnoreCase))
         {
-            var soundsDir = AppStoragePaths.GetSoundsDirectory();
-            Directory.CreateDirectory(soundsDir);
-            var baseName = Path.GetFileNameWithoutExtension(fullSrc);
-            var ext = Path.GetExtension(fullSrc);
-            targetPath = Path.Combine(soundsDir, baseName + ext);
-            int dup = 1;
-            while (File.Exists(targetPath))
+            targetPath = AppStoragePaths.ToPortablePath(fullSrc);
+        }
+        else
+        {
+            var dest = Path.Combine(soundsDir, Path.GetFileName(fullSrc));
+            if (!string.Equals(fullSrc, dest, StringComparison.OrdinalIgnoreCase))
             {
-                targetPath = Path.Combine(soundsDir, $"{baseName}_{dup++}{ext}");
+                File.Copy(fullSrc, dest, overwrite: true);
             }
-            try { File.Copy(fullSrc, targetPath, overwrite: false); }
-            catch { targetPath = fullSrc; }
+            targetPath = AppStoragePaths.ToPortablePath(dest);
         }
 
-        var portable = AppStoragePaths.ToPortablePath(targetPath);
-        string slotLabel;
+        string kind = (slotKind ?? "entry").Trim().ToLowerInvariant();
+        if (kind.Contains("teacher") || kind.Contains("öğretmen") || kind.Contains("ogretmen"))
+            _plan.TeacherAudioPath = targetPath;
+        else if (kind.Contains("exit") || kind.Contains("çıkış") || kind.Contains("cikis"))
+            _plan.ExitAudioPath = targetPath;
+        else
+            _plan.EntryAudioPath = targetPath;
 
-        switch (slotKind)
+        SavePlanToEngine(showPopup: false);
+        RebuildSoundAssignments();
+    }
+
+    // ─── Hero Card & Timeline ───
+
+    private Border BuildHeroCard()
+    {
+        _activeSwitch.IsCheckedChanged += (_, _) =>
         {
-            case "teacher":
-                _teacherAudioBox.Text = portable;
-                if (_chkTeacherBell.IsChecked != true)
-                    _chkTeacherBell.IsChecked = true;
-                slotLabel = "Öğretmen Giriş Zili";
-                break;
-            case "exit":
-                _exitAudioBox.Text = portable;
-                slotLabel = "Teneffüs / Çıkış Zili";
-                break;
-            case "special":
-                var sb = new ScheduledSpecialBell
+            if (_suppressUiEvents) return;
+            _plan.Active = _activeSwitch.IsChecked == true;
+            SavePlanToEngine(showPopup: false);
+            UpdateLiveClockAndTimeline();
+        };
+
+        _volumeSlider.PropertyChanged += (_, e) =>
+        {
+            if (_suppressUiEvents || e.Property != RangeBase.ValueProperty) return;
+            int v = (int)Math.Round(_volumeSlider.Value);
+            _plan.VolumePercent = v;
+            _volumeLabel.Text = $"%{v}";
+            _audio.VolumePercent = v;
+        };
+
+        _maxDurUpDown.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || !_maxDurUpDown.Value.HasValue) return;
+            _plan.MaxBellDurationSeconds = (int)_maxDurUpDown.Value.Value;
+        };
+
+        var leftClock = new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                _clockText,
+                _dateProfileText,
+                _activeSwitch
+            }
+        };
+
+        var nextBox = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(16, 10),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(16, 0),
+            Child = new DockPanel
+            {
+                Children =
                 {
-                    Title = Path.GetFileNameWithoutExtension(fullSrc),
-                    Time = "09:05",
-                    ActiveWeekdays = new[] { true, true, true, true, true, false, false },
-                    AudioPath = portable,
-                    Enabled = true
-                };
-                _workingPlan.SpecialBells.Add(sb);
-                AddSpecialBellRowControl(sb);
-                slotLabel = "Özel Zil / Duyuru";
-                break;
-            default:
-                _entryAudioBox.Text = portable;
-                slotLabel = "Öğrenci Giriş Zili";
-                break;
-        }
-
-        _saveFeedbackLabel.Text = $"{slotLabel} atandı — uygulamak için 'Planı Kaydet ve Uygula'ya tıklayın.";
-        _saveFeedbackLabel.Foreground = new SolidColorBrush(Color.Parse("#059669"));
-    }
-
-    private static MenuItem MakeMenuItem(string header, Action act)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => act();
-        return mi;
-    }
-
-    private StackPanel MakeAudioRow(string label, TextBox box)
-    {
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
-        var btnPick = UiHelpers.MakeButton("Seç...", null, async () =>
-        {
-            var path = await UiHelpers.PickOpenFileAsync(this, label, ("Ses Dosyaları", new[] { "*.wav", "*.mp3", "*.m4a", "*.ogg" }));
-            if (!string.IsNullOrEmpty(path)) box.Text = AppStoragePaths.ToPortablePath(path);
-        });
-
-        var btnBuiltIn = UiHelpers.MakeButton("♫", null);
-        ToolTip.SetTip(btnBuiltIn, "Dahili zil seslerinden seç");
-        btnBuiltIn.Click += (_, _) =>
-        {
-            var menu = new ContextMenu();
-            menu.ItemsSource = _builtInSounds.Select(s => MakeMenuItem(s.DisplayName, () => box.Text = s.RelativePath)).ToList();
-            menu.Open(btnBuiltIn);
-        };
-
-        var btnTest = UiHelpers.MakeButton("▶", "success", () =>
-            _audio.PlayFile(box.Text ?? string.Empty, label, (int)Math.Round(_volSlider.Value), (int)(_maxDurSpin.Value ?? 20)));
-
-        Grid.SetColumn(box, 0);
-        Grid.SetColumn(btnPick, 1);
-        Grid.SetColumn(btnBuiltIn, 2);
-        Grid.SetColumn(btnTest, 3);
-        row.Children.AddRange(new Control[] { box, btnPick, btnBuiltIn, btnTest });
-        return new StackPanel { Spacing = 3, Children = { new TextBlock { Text = label, FontSize = 12 }, row } };
-    }
-
-    private void RebuildProfileCombo()
-    {
-        bool prev = _syncing;
-        _syncing = true;
-        _profileCombo.ItemsSource = _workingPlan.Profiles.Select(p => p.Name).ToList();
-        int idx = _workingPlan.Profiles.FindIndex(p => p.Id == _workingPlan.ActiveProfileId);
-        if (idx < 0) idx = 0;
-        _activeProfile = _workingPlan.Profiles[idx];
-        _workingPlan.ActiveProfileId = _activeProfile.Id;
-        _profileCombo.SelectedIndex = idx;
-        _syncing = prev;
-    }
-
-    private void LoadActiveProfileToUi()
-    {
-        _syncing = true;
-        for (int i = 0; i < 7; i++)
-        {
-            _dayChecks[i].IsChecked = i < _activeProfile.ActiveWeekdays.Length && _activeProfile.ActiveWeekdays[i];
-        }
-        _genStartBox.Text = _activeProfile.FirstLessonStart;
-        _genCountSpin.Value = Math.Clamp(_activeProfile.Periods.Count, 1, 16);
-        _genLessonMin.Value = Math.Clamp(_activeProfile.LessonDurationMinutes, 10, 120);
-        _genBreakMin.Value = Math.Clamp(_activeProfile.BreakDurationMinutes, 1, 60);
-        _genLunchAfter.Value = Math.Clamp(_activeProfile.LunchAfterPeriod, 0, 15);
-        _genLunchMin.Value = Math.Clamp(_activeProfile.LunchDurationMinutes, 10, 180);
-        _chkTeacherBell.IsChecked = _activeProfile.UseTeacherBell;
-        _teacherOffsetSpin.Value = Math.Clamp(_activeProfile.TeacherBellOffsetMinutes, 1, 15);
-        _teacherOffsetSpin.IsEnabled = _activeProfile.UseTeacherBell;
-        _syncing = false;
-
-        RebuildPeriodRows();
-    }
-
-    private void SyncCurrentProfileRowsFromUi()
-    {
-        _activeProfile.FirstLessonStart = _genStartBox.Text ?? "08:30";
-        _activeProfile.LessonDurationMinutes = (int)(_genLessonMin.Value ?? 40);
-        _activeProfile.BreakDurationMinutes = (int)(_genBreakMin.Value ?? 10);
-        _activeProfile.LunchAfterPeriod = (int)(_genLunchAfter.Value ?? 4);
-        _activeProfile.LunchDurationMinutes = (int)(_genLunchMin.Value ?? 45);
-        _activeProfile.UseTeacherBell = _chkTeacherBell.IsChecked ?? false;
-        _activeProfile.TeacherBellOffsetMinutes = (int)(_teacherOffsetSpin.Value ?? 2);
-        for (int i = 0; i < 7; i++)
-            _activeProfile.ActiveWeekdays[i] = _dayChecks[i].IsChecked ?? false;
-
-        _activeProfile.Periods.Clear();
-        for (int i = 0; i < _rowInputs.Count; i++)
-        {
-            var r = _rowInputs[i];
-            _activeProfile.Periods.Add(new BellPeriod
-            {
-                Number = i + 1,
-                Title = string.IsNullOrWhiteSpace(r.Title.Text) ? $"{i + 1}. Ders" : r.Title.Text.Trim(),
-                EntryTime = (r.Entry.Text ?? "").Trim(),
-                TeacherEntryTime = (r.TeacherEntry.Text ?? "").Trim(),
-                ExitTime = (r.Exit.Text ?? "").Trim(),
-                Enabled = r.Enabled.IsChecked ?? true
-            });
-        }
-    }
-
-    private void OnProfileComboChanged()
-    {
-        if (_syncing) return;
-        int idx = _profileCombo.SelectedIndex;
-        if (idx < 0 || idx >= _workingPlan.Profiles.Count) return;
-
-        SyncCurrentProfileRowsFromUi();
-        _activeProfile = _workingPlan.Profiles[idx];
-        _workingPlan.ActiveProfileId = _activeProfile.Id;
-        LoadActiveProfileToUi();
-    }
-
-    private void AddProfileFromTemplate(string kind)
-    {
-        SyncCurrentProfileRowsFromUi();
-        var prof = kind switch
-        {
-            "cuma" => BellProfile.CreateFridaySchedule((int)(_genCountSpin.Value ?? 8)),
-            "sinav" => BellProfile.CreateExamDay(4),
-            "ikili" => BellProfile.CreateDoubleShift(),
-            _ => BellProfile.CreateNormalDay((int)(_genCountSpin.Value ?? 8))
-        };
-        prof.Id = Guid.NewGuid().ToString("N")[..8];
-        if (kind is "cuma" or "normal")
-        {
-            prof.ActiveWeekdays = new bool[7];
-        }
-        int dup = _workingPlan.Profiles.Count(p => p.Name.StartsWith(prof.Name, StringComparison.OrdinalIgnoreCase));
-        if (dup > 0) prof.Name += $" ({dup + 1})";
-
-        _workingPlan.Profiles.Add(prof);
-        _workingPlan.ActiveProfileId = prof.Id;
-        RebuildProfileCombo();
-        LoadActiveProfileToUi();
-    }
-
-    private async Task AddCustomProfileAsync()
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
-        var name = await UiHelpers.PromptTextAsync(owner, "Yeni Zil Profili", "Profil adı:", "Özel Program");
-        if (string.IsNullOrWhiteSpace(name)) return;
-
-        SyncCurrentProfileRowsFromUi();
-        var prof = BellProfile.CreateNormalDay((int)(_genCountSpin.Value ?? 8));
-        prof.Id = Guid.NewGuid().ToString("N")[..8];
-        prof.Name = name.Trim();
-        prof.ActiveWeekdays = new bool[7];
-
-        _workingPlan.Profiles.Add(prof);
-        _workingPlan.ActiveProfileId = prof.Id;
-        RebuildProfileCombo();
-        LoadActiveProfileToUi();
-    }
-
-    private async Task RenameActiveProfileAsync()
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
-        var name = await UiHelpers.PromptTextAsync(owner, "Profil Adını Değiştir", "Yeni profil adı:", _activeProfile.Name);
-        if (string.IsNullOrWhiteSpace(name)) return;
-        _activeProfile.Name = name.Trim();
-        RebuildProfileCombo();
-    }
-
-    private void DeleteActiveProfile()
-    {
-        if (_workingPlan.Profiles.Count <= 1) return;
-        _workingPlan.Profiles.Remove(_activeProfile);
-        _workingPlan.ActiveProfileId = _workingPlan.Profiles[0].Id;
-        RebuildProfileCombo();
-        LoadActiveProfileToUi();
-    }
-
-    private void OnTeacherBellToggled()
-    {
-        if (_syncing) return;
-        bool useTeacher = _chkTeacherBell.IsChecked ?? false;
-        _activeProfile.UseTeacherBell = useTeacher;
-        _teacherOffsetSpin.IsEnabled = useTeacher;
-        int off = (int)(_teacherOffsetSpin.Value ?? 2);
-        foreach (var r in _rowInputs)
-        {
-            r.TeacherEntry.IsEnabled = useTeacher;
-            if (useTeacher && string.IsNullOrWhiteSpace(r.TeacherEntry.Text) &&
-                BellTimeHelper.TryNormalizeHHmm(r.Entry.Text, out var normE, out _))
-            {
-                r.TeacherEntry.Text = BellTimeHelper.AddMinutes(normE, off);
+                    new StackPanel
+                    {
+                        VerticalAlignment = VerticalAlignment.Center,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Children =
+                        {
+                            new TextBlock { Text = "KALAN SÜRE", FontSize = 10, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Right, Classes = { "muted" } },
+                            _countdownText
+                        }
+                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
+                    new StackPanel
+                    {
+                        Spacing = 3,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            new TextBlock { Text = "SIRADAKİ ZİL", FontSize = 10.5, FontWeight = FontWeight.Bold, Classes = { "muted" } },
+                            _nextTitleText,
+                            _nextSubText
+                        }
+                    }
+                }
             }
-            ValidateTimeBox(r.TeacherEntry, allowEmpty: !useTeacher);
-        }
+        };
+        nextBox.Bind(Border.BackgroundProperty, this.GetResourceObservable("AccentSoftBrush"));
+        nextBox.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SelectedItemBorderBrush"));
+        _countdownText.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("AccentBrush"));
+
+        var rightControls = new StackPanel
+        {
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = "Ses:", VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } },
+                        _volumeSlider,
+                        _volumeLabel,
+                        new TextBlock { Text = "Maks:", VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } },
+                        _maxDurUpDown
+                    }
+                },
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Children =
+                    {
+                        UiHelpers.MakeButton("⏹ Sesi Sustur", "danger", () => _audio.StopAll()),
+                        UiHelpers.MakeButton("💾 Değişiklikleri Kaydet", "primary", () => SavePlanToEngine(showPopup: true))
+                    }
+                }
+            }
+        };
+
+        var heroTop = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        Grid.SetColumn(leftClock, 0);
+        Grid.SetColumn(nextBox, 1);
+        Grid.SetColumn(rightControls, 2);
+        heroTop.Children.Add(leftClock);
+        heroTop.Children.Add(nextBox);
+        heroTop.Children.Add(rightControls);
+
+        var timelineHeader = new DockPanel
+        {
+            Margin = new Thickness(0, 10, 0, 4),
+            Children =
+            {
+                _timelineSpanLabel.Also(tb => { tb.Classes.Add("muted"); DockPanel.SetDock(tb, Dock.Right); }),
+                new TextBlock { Text = "Günlük Zaman Çizelgesi", FontSize = 12, FontWeight = FontWeight.SemiBold }
+            }
+        };
+
+        var timelineShell = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            ClipToBounds = true,
+            BorderThickness = new Thickness(1),
+            Child = new Grid
+            {
+                Children = { _timelineTrack, _timelineNeedleGrid }
+            }
+        };
+        timelineShell.Bind(Border.BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
+        timelineShell.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+
+        return UiHelpers.CreateCard(new StackPanel
+        {
+            Spacing = 2,
+            Children = { heroTop, timelineHeader, timelineShell }
+        });
     }
 
-    private async Task RebuildScheduleWithConfirmAsync()
+    // ─── Tab 1: Daily Periods ───
+
+    private Control BuildDailyPeriodsTab()
     {
-        if (TopLevel.GetTopLevel(this) is Window owner && _rowInputs.Count > 0)
+        _dailyProfileCombo.SelectionChanged += (_, _) =>
         {
-            var choice = await UiHelpers.ShowChoiceAsync(owner, "Saatleri Oluştur",
-                $"“{_activeProfile.Name}” profilinin mevcut ders saatleri yeni ayarlarla yeniden oluşturulacak.\nDevam etmek istiyor musunuz?",
-                "Saatleri Oluştur", "İptal");
-            if (choice != "Saatleri Oluştur") return;
-        }
+            if (_suppressUiEvents) return;
+            if (_dailyProfileCombo.SelectedItem is ComboBoxItem ci && ci.Tag is string id)
+            {
+                _selectedProfileId = id;
+                LoadSelectedProfileToUi();
+                UpdateLiveClockAndTimeline();
+            }
+        };
 
-        if (!BellTimeHelper.TryNormalizeHHmm(_genStartBox.Text, out var normStart, out _))
+        var shiftToolbar = new Border
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "Geçersiz Başlangıç Saati", "İlk ders saati SS:DD biçiminde olmalıdır (ör. 08:30).");
-            return;
-        }
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 6,
+                        Children =
+                        {
+                            UiHelpers.MakeButton("−5 dk Kaydır", null, () => ShiftAllPeriods(-5)),
+                            UiHelpers.MakeButton("+5 dk Kaydır", null, () => ShiftAllPeriods(5)),
+                            UiHelpers.MakeButton("+10 dk Kaydır", null, () => ShiftAllPeriods(10)),
+                            UiHelpers.MakeButton("+ Ders Ekle", "primary", AddNewPeriod),
+                            UiHelpers.MakeButton("Tümünü Aç", null, () => SetAllPeriodsEnabled(true)),
+                            UiHelpers.MakeButton("Tümünü Kapat", null, () => SetAllPeriodsEnabled(false))
+                        }
+                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            new TextBlock { Text = "Düzenlenen Profil:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                            _dailyProfileCombo,
+                            _dailySummaryLabel
+                        }
+                    }
+                }
+            }
+        };
 
-        _genStartBox.Text = normStart;
-        _activeProfile.FirstLessonStart = normStart;
-        _activeProfile.LessonDurationMinutes = (int)(_genLessonMin.Value ?? 40);
-        _activeProfile.BreakDurationMinutes = (int)(_genBreakMin.Value ?? 10);
-        _activeProfile.LunchAfterPeriod = (int)(_genLunchAfter.Value ?? 4);
-        _activeProfile.LunchDurationMinutes = (int)(_genLunchMin.Value ?? 45);
-        _activeProfile.UseTeacherBell = _chkTeacherBell.IsChecked ?? false;
-        _activeProfile.TeacherBellOffsetMinutes = (int)(_teacherOffsetSpin.Value ?? 2);
-        _activeProfile.GeneratePeriods((int)(_genCountSpin.Value ?? 8));
+        var scroll = new ScrollViewer
+        {
+            Margin = new Thickness(0, 8, 0, 0),
+            Content = _periodsPanel
+        };
 
-        RebuildPeriodRows();
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(shiftToolbar, 0);
+        Grid.SetRow(scroll, 1);
+        grid.Children.Add(shiftToolbar);
+        grid.Children.Add(scroll);
+        return grid;
     }
 
-    private void RebuildPeriodRows()
+    private void RebuildPeriodsList()
     {
         _periodsPanel.Children.Clear();
-        _rowInputs.Clear();
-        bool useTeacher = _chkTeacherBell.IsChecked ?? false;
+        var prof = SelectedProfile;
+        if (prof is null) return;
 
-        foreach (var p in _activeProfile.Periods)
+        int enabledCount = prof.Periods.Count(p => p.Enabled);
+        string firstStart = prof.Periods.FirstOrDefault()?.EntryTime ?? "--:--";
+        string lastEnd = prof.Periods.LastOrDefault()?.ExitTime ?? "--:--";
+        _dailySummaryLabel.Text = $"{enabledCount}/{prof.Periods.Count} ders aktif  •  {firstStart} – {lastEnd}";
+
+        for (int i = 0; i < prof.Periods.Count; i++)
         {
-            AddPeriodRowControl(p, useTeacher);
-        }
-    }
+            var period = prof.Periods[i];
+            int idx = i;
 
-    private void AddPeriodRow()
-    {
-        SyncCurrentProfileRowsFromUi();
-        int num = _activeProfile.Periods.Count + 1;
-        string prevExit = _activeProfile.Periods.LastOrDefault()?.ExitTime ?? "08:30";
-        string entry = BellTimeHelper.AddMinutes(prevExit, _activeProfile.BreakDurationMinutes);
-        string teacher = BellTimeHelper.AddMinutes(entry, _activeProfile.TeacherBellOffsetMinutes);
-        string exit = BellTimeHelper.AddMinutes(entry, _activeProfile.LessonDurationMinutes);
-
-        var p = new BellPeriod
-        {
-            Number = num,
-            Title = $"{num}. Ders",
-            EntryTime = entry,
-            TeacherEntryTime = teacher,
-            ExitTime = exit,
-            Enabled = true
-        };
-        _activeProfile.Periods.Add(p);
-        AddPeriodRowControl(p, _chkTeacherBell.IsChecked ?? false);
-        _genCountSpin.Value = Math.Clamp(_activeProfile.Periods.Count, 1, 16);
-    }
-
-    private void AddPeriodRowControl(BellPeriod p, bool useTeacher)
-    {
-        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("36,*,96,96,96,38") };
-        var chk = new CheckBox { IsChecked = p.Enabled, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        var tBox = new TextBox { Text = p.Title, Margin = new Thickness(2, 0) };
-        var eBox = new TextBox { Text = p.EntryTime, Watermark = "08:30", Margin = new Thickness(2, 0) };
-        var teBox = new TextBox
-        {
-            Text = string.IsNullOrWhiteSpace(p.TeacherEntryTime) ? BellTimeHelper.AddMinutes(p.EntryTime, 2) : p.TeacherEntryTime,
-            Watermark = "08:32",
-            IsEnabled = useTeacher,
-            Margin = new Thickness(2, 0)
-        };
-        var xBox = new TextBox { Text = p.ExitTime, Watermark = "09:10", Margin = new Thickness(2, 0) };
-
-        eBox.TextChanged += (_, _) => ValidateTimeBox(eBox, allowEmpty: false);
-        teBox.TextChanged += (_, _) => ValidateTimeBox(teBox, allowEmpty: !(_chkTeacherBell.IsChecked ?? false));
-        xBox.TextChanged += (_, _) => ValidateTimeBox(xBox, allowEmpty: false);
-        ValidateTimeBox(eBox, allowEmpty: false);
-        ValidateTimeBox(teBox, allowEmpty: !useTeacher);
-        ValidateTimeBox(xBox, allowEmpty: false);
-
-        var input = new PeriodRowInput
-        {
-            Number = p.Number,
-            Enabled = chk,
-            Title = tBox,
-            Entry = eBox,
-            TeacherEntry = teBox,
-            Exit = xBox
-        };
-        var btnDel = UiHelpers.MakeButton("×", "danger", () =>
-        {
-            _rowInputs.Remove(input);
-            _periodsPanel.Children.Remove(g);
-            for (int i = 0; i < _rowInputs.Count; i++) _rowInputs[i].Number = i + 1;
-        });
-        btnDel.Padding = new Thickness(0);
-        btnDel.Margin = new Thickness(2, 0, 0, 0);
-
-        Grid.SetColumn(chk, 0);
-        Grid.SetColumn(tBox, 1);
-        Grid.SetColumn(eBox, 2);
-        Grid.SetColumn(teBox, 3);
-        Grid.SetColumn(xBox, 4);
-        Grid.SetColumn(btnDel, 5);
-        g.Children.AddRange(new Control[] { chk, tBox, eBox, teBox, xBox, btnDel });
-
-        _periodsPanel.Children.Add(g);
-        _rowInputs.Add(input);
-    }
-
-    private void RebuildSpecialBellRows()
-    {
-        _specialPanel.Children.Clear();
-        _specialInputs.Clear();
-        foreach (var sb in _workingPlan.SpecialBells)
-        {
-            AddSpecialBellRowControl(sb);
-        }
-    }
-
-    private void AddSpecialBellRow()
-    {
-        var defSound = _builtInSounds.LastOrDefault()?.RelativePath ?? string.Empty;
-        var sb = new ScheduledSpecialBell
-        {
-            Title = "İstiklal Marşı / Tören",
-            Time = "08:25",
-            ActiveWeekdays = new[] { true, false, false, false, true, false, false },
-            AudioPath = defSound,
-            Enabled = true
-        };
-        _workingPlan.SpecialBells.Add(sb);
-        AddSpecialBellRowControl(sb);
-    }
-
-    private void AddSpecialBellRowControl(ScheduledSpecialBell sb)
-    {
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,145,74,Auto,*,Auto,Auto,Auto,Auto") };
-        var chk = new CheckBox { IsChecked = sb.Enabled, VerticalAlignment = VerticalAlignment.Center };
-        var titleBox = new TextBox { Text = sb.Title, Watermark = "Duyuru / Marş adı", Margin = new Thickness(2, 0) };
-        var timeBox = new TextBox { Text = sb.Time, Watermark = "08:25", Margin = new Thickness(2, 0) };
-        timeBox.TextChanged += (_, _) => ValidateTimeBox(timeBox, allowEmpty: false);
-        ValidateTimeBox(timeBox, allowEmpty: false);
-
-        var dayStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(2, 0) };
-        var dayBtns = new ToggleButton[7];
-        for (int i = 0; i < 7; i++)
-        {
-            dayBtns[i] = new ToggleButton
+            var enabledCb = new CheckBox { IsChecked = period.Enabled, VerticalAlignment = VerticalAlignment.Center };
+            enabledCb.IsCheckedChanged += (_, _) =>
             {
-                Content = DayNamesTiny[i],
-                IsChecked = i < sb.ActiveWeekdays.Length && sb.ActiveWeekdays[i],
-                FontSize = 10,
-                Padding = new Thickness(5, 3),
-                MinWidth = 22
+                if (_suppressUiEvents) return;
+                period.Enabled = enabledCb.IsChecked == true;
+                RebuildTimelineBar();
+                UpdateLiveClockAndTimeline();
             };
-            dayStrip.Children.Add(dayBtns[i]);
-        }
 
-        var audioBox = new TextBox { Text = sb.AudioPath, Watermark = "Ses dosyası...", Margin = new Thickness(2, 0) };
-        var btnPick = UiHelpers.MakeButton("Seç", null, async () =>
-        {
-            var p = await UiHelpers.PickOpenFileAsync(this, "Özel Zil Sesi Seç", ("Ses Dosyaları", new[] { "*.wav", "*.mp3", "*.m4a", "*.ogg" }));
-            if (!string.IsNullOrEmpty(p)) audioBox.Text = AppStoragePaths.ToPortablePath(p);
-        });
-        btnPick.Padding = new Thickness(8, 5);
-
-        var btnBuiltIn = UiHelpers.MakeButton("♫", null);
-        btnBuiltIn.Padding = new Thickness(8, 5);
-        btnBuiltIn.Click += (_, _) =>
-        {
-            var menu = new ContextMenu();
-            menu.ItemsSource = _builtInSounds.Select(s => MakeMenuItem(s.DisplayName, () => audioBox.Text = s.RelativePath)).ToList();
-            menu.Open(btnBuiltIn);
-        };
-
-        var btnPlay = UiHelpers.MakeButton("▶", "success", () =>
-            _audio.PlayFile(audioBox.Text ?? string.Empty, titleBox.Text, (int)Math.Round(_volSlider.Value), (int)(_maxDurSpin.Value ?? 20)));
-        btnPlay.Padding = new Thickness(8, 5);
-
-        var input = new SpecialBellRowInput
-        {
-            Id = sb.Id,
-            Enabled = chk,
-            Title = titleBox,
-            Time = timeBox,
-            Days = dayBtns,
-            AudioPath = audioBox
-        };
-
-        var btnDel = UiHelpers.MakeButton("×", "danger", () =>
-        {
-            _specialInputs.Remove(input);
-            _specialPanel.Children.Remove(row);
-        });
-        btnDel.Padding = new Thickness(8, 5);
-        btnDel.Margin = new Thickness(2, 0, 0, 0);
-
-        Grid.SetColumn(chk, 0);
-        Grid.SetColumn(titleBox, 1);
-        Grid.SetColumn(timeBox, 2);
-        Grid.SetColumn(dayStrip, 3);
-        Grid.SetColumn(audioBox, 4);
-        Grid.SetColumn(btnPick, 5);
-        Grid.SetColumn(btnBuiltIn, 6);
-        Grid.SetColumn(btnPlay, 7);
-        Grid.SetColumn(btnDel, 8);
-        row.Children.AddRange(new Control[] { chk, titleBox, timeBox, dayStrip, audioBox, btnPick, btnBuiltIn, btnPlay, btnDel });
-
-        _specialPanel.Children.Add(row);
-        _specialInputs.Add(input);
-    }
-
-    private static bool ValidateTimeBox(TextBox box, bool allowEmpty)
-    {
-        var txt = (box.Text ?? string.Empty).Trim();
-        bool valid = (allowEmpty && string.IsNullOrEmpty(txt)) || BellTimeHelper.TryNormalizeHHmm(txt, out _, out _);
-        if (valid)
-            box.ClearValue(TemplatedControl.BorderBrushProperty);
-        else
-            box.BorderBrush = Brushes.Red;
-        return valid;
-    }
-
-    private async Task SavePlanInteractiveAsync()
-    {
-        await TrySavePlanAsync(showDialogOnError: true);
-    }
-
-    private async void OnActiveToggled()
-    {
-        if (_syncing) return;
-        _workingPlan.Active = _chkActive.IsChecked ?? false;
-        await TrySavePlanAsync(showDialogOnError: false);
-    }
-
-    private async Task<bool> TrySavePlanAsync(bool showDialogOnError)
-    {
-        SyncCurrentProfileRowsFromUi();
-        bool useTeacher = _chkTeacherBell.IsChecked ?? false;
-        var invalidMessages = new List<string>();
-
-        for (int i = 0; i < _rowInputs.Count; i++)
-        {
-            var r = _rowInputs[i];
-            bool enabled = r.Enabled.IsChecked ?? true;
-            var name = string.IsNullOrWhiteSpace(r.Title.Text) ? $"{i + 1}. Ders" : r.Title.Text.Trim();
-
-            if (BellTimeHelper.TryNormalizeHHmm(r.Entry.Text, out var normE, out _))
+            var titleTb = new TextBox { Text = period.Title, Width = 160, Watermark = "Ders Adı" };
+            titleTb.LostFocus += (_, _) =>
             {
-                r.Entry.Text = normE;
-                _activeProfile.Periods[i].EntryTime = normE;
-            }
-            else if (enabled)
+                if (!string.IsNullOrWhiteSpace(titleTb.Text)) period.Title = titleTb.Text.Trim();
+            };
+
+            var entryTb = new TextBox { Text = period.EntryTime, Width = 84, HorizontalContentAlignment = HorizontalAlignment.Center };
+            var teacherTb = new TextBox { Text = period.TeacherEntryTime, Width = 84, HorizontalContentAlignment = HorizontalAlignment.Center, IsEnabled = prof.UseTeacherBell };
+            var exitTb = new TextBox { Text = period.ExitTime, Width = 84, HorizontalContentAlignment = HorizontalAlignment.Center };
+            var durBadge = MakeDurationChip(period);
+
+            void SyncTimes()
             {
-                ValidateTimeBox(r.Entry, false);
-                invalidMessages.Add($"{name} — Öğrenci Giriş ({r.Entry.Text})");
+                if (BellTimeHelper.TryNormalizeHHmm(entryTb.Text, out var ne, out _))
+                {
+                    period.EntryTime = ne;
+                    entryTb.Text = ne;
+                }
+                if (BellTimeHelper.TryNormalizeHHmm(teacherTb.Text, out var nt, out _))
+                {
+                    period.TeacherEntryTime = nt;
+                    teacherTb.Text = nt;
+                }
+                if (BellTimeHelper.TryNormalizeHHmm(exitTb.Text, out var nx, out _))
+                {
+                    period.ExitTime = nx;
+                    exitTb.Text = nx;
+                }
+                RebuildPeriodsList();
+                UpdateLiveClockAndTimeline();
             }
 
-            if (BellTimeHelper.TryNormalizeHHmm(r.TeacherEntry.Text, out var normT, out _))
-            {
-                r.TeacherEntry.Text = normT;
-                _activeProfile.Periods[i].TeacherEntryTime = normT;
-            }
-            else if (enabled && useTeacher)
-            {
-                ValidateTimeBox(r.TeacherEntry, false);
-                invalidMessages.Add($"{name} — Öğretmen Giriş ({r.TeacherEntry.Text})");
-            }
+            entryTb.LostFocus += (_, _) => SyncTimes();
+            teacherTb.LostFocus += (_, _) => SyncTimes();
+            exitTb.LostFocus += (_, _) => SyncTimes();
 
-            if (BellTimeHelper.TryNormalizeHHmm(r.Exit.Text, out var normX, out _))
+            var delBtn = UiHelpers.MakeButton("Sil", "ghost", () =>
             {
-                r.Exit.Text = normX;
-                _activeProfile.Periods[i].ExitTime = normX;
-            }
-            else if (enabled)
-            {
-                ValidateTimeBox(r.Exit, false);
-                invalidMessages.Add($"{name} — Çıkış ({r.Exit.Text})");
-            }
-        }
-
-        _workingPlan.SpecialBells.Clear();
-        foreach (var s in _specialInputs)
-        {
-            bool enabled = s.Enabled.IsChecked ?? true;
-            string normTime = (s.Time.Text ?? string.Empty).Trim();
-            if (BellTimeHelper.TryNormalizeHHmm(normTime, out var okTime, out _))
-            {
-                s.Time.Text = okTime;
-                normTime = okTime;
-            }
-            else if (enabled)
-            {
-                ValidateTimeBox(s.Time, false);
-                invalidMessages.Add($"Özel Zil ({s.Title.Text}) ({s.Time.Text})");
-            }
-
-            _workingPlan.SpecialBells.Add(new ScheduledSpecialBell
-            {
-                Id = string.IsNullOrWhiteSpace(s.Id) ? Guid.NewGuid().ToString("N")[..8] : s.Id,
-                Title = string.IsNullOrWhiteSpace(s.Title.Text) ? "Özel Zil" : s.Title.Text.Trim(),
-                Time = normTime,
-                ActiveWeekdays = s.Days.Select(b => b.IsChecked ?? false).ToArray(),
-                AudioPath = AppStoragePaths.ToPortablePath(s.AudioPath.Text),
-                Enabled = enabled
+                prof.Periods.RemoveAt(idx);
+                for (int n = 0; n < prof.Periods.Count; n++) prof.Periods[n].Number = n + 1;
+                RebuildPeriodsList();
+                UpdateLiveClockAndTimeline();
             });
+            delBtn.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
+
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 10,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    enabledCb,
+                    new Border
+                    {
+                        Width = 30,
+                        Height = 30,
+                        CornerRadius = new CornerRadius(15),
+                        Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
+                        Child = new TextBlock { Text = $"{period.Number}", Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                    },
+                    titleTb,
+                    new TextBlock { Text = "Öğrenci:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    entryTb,
+                    new TextBlock { Text = "Öğretmen:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = prof.UseTeacherBell },
+                    teacherTb.Also(tb => tb.IsVisible = prof.UseTeacherBell),
+                    new TextBlock { Text = "Çıkış:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    exitTb,
+                    durBadge,
+                    delBtn
+                }
+            };
+
+            var rowCard = new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(12, 8),
+                Child = row
+            };
+            _periodsPanel.Children.Add(rowCard);
+
+            // Show break chip between consecutive periods
+            if (i < prof.Periods.Count - 1 &&
+                BellTimeHelper.TryNormalizeHHmm(period.ExitTime, out _, out var curEnd) &&
+                BellTimeHelper.TryNormalizeHHmm(prof.Periods[i + 1].EntryTime, out _, out var nextStart) &&
+                nextStart > curEnd)
+            {
+                int gapMin = (int)Math.Round((nextStart - curEnd).TotalMinutes);
+                bool isLunch = gapMin >= 25;
+                var gapChip = new Border
+                {
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(42, 0, 0, 0),
+                    Padding = new Thickness(10, 3),
+                    CornerRadius = new CornerRadius(12),
+                    Background = new SolidColorBrush(Color.Parse(isLunch ? "#FEF3C7" : "#F1F5F9")),
+                    Child = new TextBlock
+                    {
+                        Text = isLunch ? $"🍽 Öğle Arası • {gapMin} dk ({period.ExitTime} – {prof.Periods[i + 1].EntryTime})"
+                                       : $"☕ Teneffüs • {gapMin} dk",
+                        FontSize = 11,
+                        FontWeight = isLunch ? FontWeight.SemiBold : FontWeight.Normal,
+                        Foreground = new SolidColorBrush(Color.Parse(isLunch ? "#92400E" : "#475569"))
+                    }
+                };
+                _periodsPanel.Children.Add(gapChip);
+            }
         }
-
-        if (invalidMessages.Count > 0)
-        {
-            var errSummary = "Geçersiz saat formatı (SS:DD olmalı):\n• " + string.Join("\n• ", invalidMessages.Take(6));
-            _saveFeedbackLabel.Text = "✕ Geçersiz saat(ler) var";
-            _saveFeedbackLabel.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
-            if (showDialogOnError && TopLevel.GetTopLevel(this) is Window owner)
-                await UiHelpers.ShowInfoAsync(owner, "Saat Doğrulama Hatası", errSummary);
-            return false;
-        }
-
-        _workingPlan.Active = _chkActive.IsChecked ?? false;
-        _workingPlan.AutoSwitchProfileByWeekday = _chkAutoSwitch.IsChecked ?? true;
-        _workingPlan.EntryAudioPath = AppStoragePaths.ToPortablePath(_entryAudioBox.Text);
-        _workingPlan.TeacherAudioPath = AppStoragePaths.ToPortablePath(_teacherAudioBox.Text);
-        _workingPlan.ExitAudioPath = AppStoragePaths.ToPortablePath(_exitAudioBox.Text);
-        _workingPlan.VolumePercent = (int)Math.Round(_volSlider.Value);
-        _workingPlan.MaxBellDurationSeconds = (int)(_maxDurSpin.Value ?? 20);
-
-        // Keep legacy mirrors aligned with active profile
-        _workingPlan.PeriodCount = _activeProfile.Periods.Count;
-        _workingPlan.ActiveWeekdays = (bool[])_activeProfile.ActiveWeekdays.Clone();
-        _workingPlan.Periods = _activeProfile.Periods.Select(p => p.Clone()).ToList();
-
-        _audio.VolumePercent = _workingPlan.VolumePercent;
-        _bell.SetPlan(DeepClonePlan(_workingPlan), persist: true);
-
-        _saveFeedbackLabel.Text = $"✓ Kaydedildi ({DateTime.Now:HH:mm:ss})";
-        _saveFeedbackLabel.Foreground = new SolidColorBrush(Color.Parse("#16A34A"));
-        UpdateLiveClock();
-        return true;
     }
 
-    private async void OnAutostartToggled()
+    private Border MakeDurationChip(BellPeriod p)
     {
-        if (_syncing) return;
-        bool target = _chkAutostart.IsChecked ?? false;
-        if (!AutostartManager.SetEnabled(target, out var err))
+        string text = "-- dk";
+        if (BellTimeHelper.TryNormalizeHHmm(p.EntryTime, out _, out var t1) &&
+            BellTimeHelper.TryNormalizeHHmm(p.ExitTime, out _, out var t2) &&
+            t2 > t1)
         {
-            _syncing = true;
-            _chkAutostart.IsChecked = !target;
-            _syncing = false;
-            if (TopLevel.GetTopLevel(this) is Window owner)
-                await UiHelpers.ShowInfoAsync(owner, "Otomatik Başlatma Hatası", err);
+            text = $"{(int)Math.Round((t2 - t1).TotalMinutes)} dk";
         }
+        var b = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(10, 4),
+            Child = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeight.SemiBold }
+        };
+        b.Bind(Border.BackgroundProperty, this.GetResourceObservable("AccentSoftBrush"));
+        return b;
     }
 
-    private void UpdateLiveClock()
-    {
-        var now = DateTime.Now;
-        _liveClockLabel.Text = now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        _liveDateLabel.Text = now.ToString("dddd, d MMMM yyyy", TrCulture);
+    // ─── Tab 2: Weekly Profiles & Fast Schedule Wizard ───
 
-        if (!_bell.Plan.Active)
+    private Control BuildProfilesWizardTab()
+    {
+        _autoSwitchCheck.IsCheckedChanged += (_, _) =>
         {
-            _activeProfileBadge.Text = "Zil Takibi Duraklatıldı (Devre Dışı)";
-            _activeProfileBadge.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
-            _nextBellTitleLabel.Text = "Takip kapalı";
-            _nextBellCountdownLabel.Text = "--:--:--";
+            if (_suppressUiEvents) return;
+            _plan.AutoSwitchProfileByWeekday = _autoSwitchCheck.IsChecked == true;
+        };
+
+        _profileListBox.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            if (_profileListBox.SelectedItem is ListBoxItem li && li.Tag is string id)
+            {
+                _selectedProfileId = id;
+                LoadSelectedProfileToUi();
+                UpdateLiveClockAndTimeline();
+            }
+        };
+
+        var leftCol = UiHelpers.CreateCard(new DockPanel
+        {
+            Children =
+            {
+                new TextBlock { Text = "Haftalık Zil Profilleri", Classes = { "sectionTitle" }, Margin = new Thickness(0, 0, 0, 8) }.Also(t => DockPanel.SetDock(t, Dock.Top)),
+                _autoSwitchCheck.Also(c => { c.Margin = new Thickness(0, 8, 0, 8); DockPanel.SetDock(c, Dock.Bottom); }),
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    Children =
+                    {
+                        UiHelpers.MakeButton("+ Yeni Profil", "primary", AddNewProfile),
+                        UiHelpers.MakeButton("Sil", "danger", DeleteSelectedProfile)
+                    }
+                }.Also(sp => DockPanel.SetDock(sp, Dock.Bottom)),
+                _profileListBox
+            }
+        });
+
+        // Right card: Active profile days + teacher bell + Fast Wizard
+        var daysPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        for (int d = 0; d < 7; d++)
+        {
+            int dayIdx = d;
+            var chip = new ToggleButton { Content = DayShorts[d], Padding = new Thickness(12, 6) };
+            chip.IsCheckedChanged += (_, _) =>
+            {
+                if (_suppressUiEvents || SelectedProfile is not { } prof) return;
+                if (dayIdx < prof.ActiveWeekdays.Length) prof.ActiveWeekdays[dayIdx] = chip.IsChecked == true;
+                RefreshProfileSelectors();
+                UpdateLiveClockAndTimeline();
+            };
+            _profileDayChips[d] = chip;
+            daysPanel.Children.Add(chip);
+        }
+
+        _profileNameBox.LostFocus += (_, _) =>
+        {
+            if (SelectedProfile is { } prof && !string.IsNullOrWhiteSpace(_profileNameBox.Text))
+            {
+                prof.Name = _profileNameBox.Text.Trim();
+                RefreshProfileSelectors();
+            }
+        };
+
+        _useTeacherBellCheck.IsCheckedChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || SelectedProfile is not { } prof) return;
+            prof.UseTeacherBell = _useTeacherBellCheck.IsChecked == true;
+            _teacherOffsetUpDown.IsEnabled = prof.UseTeacherBell;
+            RebuildPeriodsList();
+            UpdateLiveClockAndTimeline();
+        };
+
+        _teacherOffsetUpDown.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || SelectedProfile is not { } prof || !_teacherOffsetUpDown.Value.HasValue) return;
+            prof.TeacherBellOffsetMinutes = (int)_teacherOffsetUpDown.Value.Value;
+        };
+
+        var wizGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            Margin = new Thickness(0, 8)
+        };
+        void AddWizField(int col, string lbl, Control input)
+        {
+            var tb = new TextBlock { Text = lbl, Classes = { "muted" }, Margin = new Thickness(0, 0, 12, 4) };
+            Grid.SetColumn(tb, col);
+            Grid.SetRow(tb, 0);
+            input.Margin = new Thickness(0, 0, 12, 0);
+            Grid.SetColumn(input, col);
+            Grid.SetRow(input, 1);
+            wizGrid.Children.Add(tb);
+            wizGrid.Children.Add(input);
+        }
+        AddWizField(0, "İlk Ders (SS:dd)", _wizStartBox);
+        AddWizField(1, "Ders Sayısı", _wizCountUpDown);
+        AddWizField(2, "Ders Süresi (dk)", _wizLessonMinUpDown);
+        AddWizField(3, "Teneffüs (dk)", _wizBreakMinUpDown);
+        AddWizField(4, "Öğle Arası (Ders)", _wizLunchAfterUpDown);
+        AddWizField(5, "Öğle Süresi (dk)", _wizLunchMinUpDown);
+
+        var runWizBtn = UiHelpers.MakeButton("⚡ Saatleri Otomatik Hesapla ve Oluştur", "primary", RunWizardForProfile);
+        var presetsRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock { Text = "Hızlı Hazır Şablon:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                UiHelpers.MakeButton("Normal 8 Ders", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateNormalDay(8))),
+                UiHelpers.MakeButton("Cuma (75 dk Öğle)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateFridaySchedule(8))),
+                UiHelpers.MakeButton("Sınav Günü (4 Oturum)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateExamDay(4))),
+                UiHelpers.MakeButton("İkili Öğretim (Sabah+Öğle)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateDoubleShift()))
+            }
+        };
+
+        var rightCol = new StackPanel
+        {
+            Spacing = 12,
+            Children =
+            {
+                UiHelpers.CreateCard(new StackPanel
+                {
+                    Spacing = 10,
+                    Children =
+                    {
+                        new TextBlock { Text = "Profil Ayarları ve Aktif Günler", Classes = { "sectionTitle" } },
+                        new DockPanel
+                        {
+                            Children =
+                            {
+                                new TextBlock { Text = "Profil Adı:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) },
+                                _profileNameBox
+                            }
+                        },
+                        new TextBlock { Text = "Uygulandığı Günler:", Classes = { "muted" } },
+                        daysPanel,
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 10,
+                            Children =
+                            {
+                                _useTeacherBellCheck,
+                                new TextBlock { Text = "Gecikme/Fark (dk):", VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } },
+                                _teacherOffsetUpDown
+                            }
+                        }
+                    }
+                }),
+                UiHelpers.CreateCard(new StackPanel
+                {
+                    Spacing = 10,
+                    Children =
+                    {
+                        new TextBlock { Text = "⚡ Hızlı Saat Sihirbazı", Classes = { "sectionTitle" } },
+                        new TextBlock { Text = "Başlangıç saatini ve süreleri girin; tüm giriş, öğretmen ve çıkış zilleri otomatik hesaplansın.", Classes = { "muted" }, TextWrapping = TextWrapping.Wrap },
+                        wizGrid,
+                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { runWizBtn } },
+                        presetsRow
+                    }
+                })
+            }
+        };
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("290,14,*") };
+        Grid.SetColumn(leftCol, 0);
+        Grid.SetColumn(rightCol, 2);
+        grid.Children.Add(leftCol);
+        grid.Children.Add(rightCol);
+        return grid;
+    }
+
+    // ─── Tab 3: Sound Pads & Special Bells ───
+
+    private Control BuildSoundsAndSpecialTab()
+    {
+        var sounds = BellSoundSynthesizer.EnsureBuiltInSounds();
+
+        var padGrid = new UniformGrid { Columns = 4 };
+        Button MakePad(string emoji, string title, string sub, string hex, Func<string> pathResolver)
+        {
+            var b = new Button
+            {
+                Margin = new Thickness(4),
+                Padding = new Thickness(12, 14),
+                Background = new SolidColorBrush(Color.Parse(hex)),
+                Foreground = Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Content = new StackPanel
+                {
+                    Spacing = 4,
+                    Children =
+                    {
+                        new TextBlock { Text = emoji, FontSize = 22, HorizontalAlignment = HorizontalAlignment.Center },
+                        new TextBlock { Text = title, FontWeight = FontWeight.Bold, FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center },
+                        new TextBlock { Text = sub, FontSize = 11, Opacity = 0.88, HorizontalAlignment = HorizontalAlignment.Center }
+                    }
+                }
+            };
+            b.Click += (_, _) => _audio.PlayFile(pathResolver(), title, _plan.VolumePercent, _plan.MaxBellDurationSeconds);
+            return b;
+        }
+
+        padGrid.Children.Add(MakePad("🔔", "Öğrenci Giriş", "Canlı Zil Çal", "#2563EB", () => _plan.EntryAudioPath));
+        padGrid.Children.Add(MakePad("👩‍🏫", "Öğretmen Zili", "Öğretmen Girişi", "#0284C7", () => string.IsNullOrWhiteSpace(_plan.TeacherAudioPath) ? _plan.EntryAudioPath : _plan.TeacherAudioPath));
+        padGrid.Children.Add(MakePad("🚶", "Teneffüs / Çıkış", "Ders Bitiş Zili", "#16A34A", () => _plan.ExitAudioPath));
+        padGrid.Children.Add(MakePad("🎺", "Tören Sinyali", "Duyuru / Çağrı", "#D97706", () => sounds.Count > 3 ? sounds[3].RelativePath : _plan.EntryAudioPath));
+
+        var padCard = UiHelpers.CreateCard(new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new DockPanel
+                {
+                    Children =
+                    {
+                        _audioStatusText.Also(t => { t.Classes.Add("muted"); t.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(t, Dock.Right); }),
+                        new TextBlock { Text = "Canlı Hızlı Çalma Pad'i (Manuel Tetikleme)", Classes = { "sectionTitle" } }
+                    }
+                },
+                padGrid
+            }
+        });
+
+        var specialCard = UiHelpers.CreateCard(new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new DockPanel
+                {
+                    Children =
+                    {
+                        UiHelpers.MakeButton("+ Özel Zil / Marş Ekle", "primary", AddSpecialBell).Also(b => DockPanel.SetDock(b, Dock.Right)),
+                        new TextBlock { Text = "Özel Ziller, İstiklal Marşı & Sabit Anonslar", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center }
+                    }
+                },
+                _specialBellsHost
+            }
+        });
+
+        return new ScrollViewer
+        {
+            Content = new StackPanel
+            {
+                Spacing = 12,
+                Children =
+                {
+                    padCard,
+                    UiHelpers.CreateCard(new StackPanel
+                    {
+                        Spacing = 10,
+                        Children =
+                        {
+                            new TextBlock { Text = "Otomatik Zil Ses Dosyaları", Classes = { "sectionTitle" } },
+                            _soundAssignHost
+                        }
+                    }),
+                    specialCard
+                }
+            }
+        };
+    }
+
+    private void RebuildSoundAssignments()
+    {
+        _soundAssignHost.Children.Clear();
+        var builtIns = BellSoundSynthesizer.EnsureBuiltInSounds();
+
+        void AddSlotRow(string label, string currentPath, Action<string> setter)
+        {
+            var curText = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(currentPath) ? "(Atanmadı)" : Path.GetFileName(currentPath),
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Width = 220,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+
+            var builtInCombo = new ComboBox { PlaceholderText = "Dahili Ses Seç...", Width = 230 };
+            foreach (var s in builtIns)
+            {
+                builtInCombo.Items.Add(new ComboBoxItem { Content = s.DisplayName, Tag = s.RelativePath });
+            }
+            builtInCombo.SelectionChanged += (_, _) =>
+            {
+                if (builtInCombo.SelectedItem is ComboBoxItem ci && ci.Tag is string rp)
+                {
+                    setter(rp);
+                    curText.Text = Path.GetFileName(rp);
+                }
+            };
+
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = label, Width = 140, VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.Medium },
+                    curText,
+                    builtInCombo,
+                    UiHelpers.MakeButton("Dosya Seç...", null, () => _ = PickCustomAudioAsync(setter, curText)),
+                    UiHelpers.MakeButton("▶ Dinle", "success", () => _audio.PlayFile(currentPath, label, _plan.VolumePercent, 10))
+                }
+            };
+            _soundAssignHost.Children.Add(row);
+        }
+
+        AddSlotRow("Öğrenci Giriş:", _plan.EntryAudioPath, p => _plan.EntryAudioPath = p);
+        AddSlotRow("Öğretmen Giriş:", _plan.TeacherAudioPath, p => _plan.TeacherAudioPath = p);
+        AddSlotRow("Teneffüs / Çıkış:", _plan.ExitAudioPath, p => _plan.ExitAudioPath = p);
+    }
+
+    private void RebuildSpecialBells()
+    {
+        _specialBellsHost.Children.Clear();
+        if (_plan.SpecialBells.Count == 0)
+        {
+            _specialBellsHost.Children.Add(new TextBlock { Text = "Henüz özel zil / İstiklal Marşı eklenmedi.", Classes = { "muted" } });
             return;
         }
 
-        var todayProf = _bell.ResolveProfileForDay(now);
-        _activeProfileBadge.Text = todayProf is not null
-            ? $"Bugün Aktif Profil: {todayProf.Name}"
-            : "Bugün için aktif ders zili yok";
-        _activeProfileBadge.Foreground = new SolidColorBrush(Color.Parse(todayProf is not null ? "#16A34A" : "#64748B"));
+        for (int i = 0; i < _plan.SpecialBells.Count; i++)
+        {
+            var sb = _plan.SpecialBells[i];
+            int idx = i;
 
-        var next = _bell.GetNextBell(now);
-        if (next is null)
-        {
-            _nextBellTitleLabel.Text = "Planlı zil bulunamadı";
-            _nextBellCountdownLabel.Text = "--:--:--";
-        }
-        else
-        {
-            var dayTag = next.TriggerAt.Date == now.Date ? "Bugün" : next.TriggerAt.ToString("ddd", TrCulture);
-            _nextBellTitleLabel.Text = $"{next.Title} ({next.KindLabel}) • {dayTag} {next.TriggerAt:HH:mm}";
-            int totalHours = (int)Math.Floor(next.Remaining.TotalHours);
-            _nextBellCountdownLabel.Text = $"{totalHours:D2}:{next.Remaining.Minutes:D2}:{next.Remaining.Seconds:D2}";
+            var cb = new CheckBox { IsChecked = sb.Enabled, VerticalAlignment = VerticalAlignment.Center };
+            cb.IsCheckedChanged += (_, _) => sb.Enabled = cb.IsChecked == true;
+
+            var titleTb = new TextBox { Text = sb.Title, Width = 180 };
+            titleTb.LostFocus += (_, _) => sb.Title = titleTb.Text?.Trim() ?? sb.Title;
+
+            var timeTb = new TextBox { Text = sb.Time, Width = 78, HorizontalContentAlignment = HorizontalAlignment.Center };
+            timeTb.LostFocus += (_, _) =>
+            {
+                if (BellTimeHelper.TryNormalizeHHmm(timeTb.Text, out var norm, out _))
+                {
+                    sb.Time = norm;
+                    timeTb.Text = norm;
+                    UpdateLiveClockAndTimeline();
+                }
+            };
+
+            var daysRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+            for (int d = 0; d < 7; d++)
+            {
+                int dayIdx = d;
+                var tb = new ToggleButton
+                {
+                    Content = DayShorts[d][..2],
+                    Padding = new Thickness(6, 4),
+                    FontSize = 11,
+                    IsChecked = dayIdx < sb.ActiveWeekdays.Length && sb.ActiveWeekdays[dayIdx]
+                };
+                tb.IsCheckedChanged += (_, _) =>
+                {
+                    if (dayIdx < sb.ActiveWeekdays.Length) sb.ActiveWeekdays[dayIdx] = tb.IsChecked == true;
+                    UpdateLiveClockAndTimeline();
+                };
+                daysRow.Children.Add(tb);
+            }
+
+            var audioName = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(sb.AudioPath) ? "(Ses yok)" : Path.GetFileName(sb.AudioPath),
+                Classes = { "muted" },
+                VerticalAlignment = VerticalAlignment.Center,
+                Width = 130,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+
+            var row = new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(10, 8),
+                Child = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    Children =
+                    {
+                        cb,
+                        titleTb,
+                        timeTb,
+                        daysRow,
+                        audioName,
+                        UiHelpers.MakeButton("Ses Seç", null, () => _ = PickCustomAudioAsync(p => sb.AudioPath = p, audioName)),
+                        UiHelpers.MakeButton("▶", "success", () => _audio.PlayFile(sb.AudioPath, sb.Title, _plan.VolumePercent, _plan.MaxBellDurationSeconds)),
+                        UiHelpers.MakeButton("Sil", "danger", () => { _plan.SpecialBells.RemoveAt(idx); RebuildSpecialBells(); UpdateLiveClockAndTimeline(); })
+                    }
+                }
+            };
+            _specialBellsHost.Children.Add(row);
         }
     }
 
-    private static BellPlan DeepClonePlan(BellPlan src) => new()
+    // ─── Clock, Countdown & Live Proportional Daily Timeline ───
+
+    private void UpdateLiveClockAndTimeline()
+    {
+        var now = DateTime.Now;
+        _clockText.Text = now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+
+        var activeForToday = _bell.ResolveProfileForDay(now);
+        string activeName = activeForToday?.Name ?? SelectedProfile?.Name ?? "Varsayılan";
+        _dateProfileText.Text = $"{now.ToString("dd MMMM yyyy dddd", TrCulture)}  •  Aktif Profil: {activeName}";
+
+        var next = _bell.GetNextBell(now);
+        if (!_plan.Active || next is null)
+        {
+            _nextTitleText.Text = _plan.Active ? "Yaklaşan zil bulunamadı" : "Zil Sistemi Beklemede (Kapalı)";
+            _nextSubText.Text = _plan.Active ? "Aktif gün veya ders saati ekleyin" : "Başlatmak için üstteki anahtarı açın";
+            _countdownText.Text = "--:--:--";
+        }
+        else
+        {
+            _nextTitleText.Text = $"{next.Title} ({next.KindLabel})";
+            _nextSubText.Text = $"{next.ProfileName} • Hedef Saat: {next.TriggerAt:HH:mm}";
+            var rem = next.Remaining < TimeSpan.Zero ? TimeSpan.Zero : next.Remaining;
+            _countdownText.Text = $"{(int)rem.TotalHours:D2}:{rem.Minutes:D2}:{rem.Seconds:D2}";
+        }
+
+        RebuildTimelineBar(now);
+    }
+
+    private void RebuildTimelineBar(DateTime? nowOpt = null)
+    {
+        var now = nowOpt ?? DateTime.Now;
+        var prof = SelectedProfile;
+        _timelineTrack.Children.Clear();
+        _timelineTrack.ColumnDefinitions.Clear();
+        _timelineNeedleGrid.Children.Clear();
+        _timelineNeedleGrid.ColumnDefinitions.Clear();
+
+        if (prof is null || prof.Periods.Count == 0)
+        {
+            _timelineSpanLabel.Text = "Ders saati tanımlı değil";
+            return;
+        }
+
+        var blocks = new List<(TimeSpan Start, TimeSpan End, bool IsLesson, string Label)>();
+        foreach (var p in prof.Periods.OrderBy(x => x.Number))
+        {
+            if (!p.Enabled) continue;
+            if (BellTimeHelper.TryNormalizeHHmm(p.EntryTime, out _, out var s) &&
+                BellTimeHelper.TryNormalizeHHmm(p.ExitTime, out _, out var e) &&
+                e > s)
+            {
+                blocks.Add((s, e, true, $"{p.Number}"));
+            }
+        }
+        if (blocks.Count == 0)
+        {
+            _timelineSpanLabel.Text = "Aktif ders yok";
+            return;
+        }
+
+        var minT = blocks.Min(b => b.Start);
+        var maxT = blocks.Max(b => b.End);
+        double totalMin = Math.Max(1.0, (maxT - minT).TotalMinutes);
+        _timelineSpanLabel.Text = $"{minT:hh\\:mm} – {maxT:hh\\:mm}";
+
+        var cursor = minT;
+        int col = 0;
+        foreach (var b in blocks)
+        {
+            if (b.Start > cursor)
+            {
+                double gap = (b.Start - cursor).TotalMinutes;
+                bool isLunch = gap >= 25;
+                _timelineTrack.ColumnDefinitions.Add(new ColumnDefinition(gap, GridUnitType.Star));
+                var gBorder = new Border
+                {
+                    Background = new SolidColorBrush(Color.Parse(isLunch ? "#FDE68A" : "#E2E8F0"))
+                };
+                ToolTip.SetTip(gBorder, isLunch ? $"Öğle Arası ({gap:0} dk)" : $"Teneffüs ({gap:0} dk)");
+                Grid.SetColumn(gBorder, col++);
+                _timelineTrack.Children.Add(gBorder);
+            }
+
+            double len = (b.End - b.Start).TotalMinutes;
+            _timelineTrack.ColumnDefinitions.Add(new ColumnDefinition(len, GridUnitType.Star));
+            bool isNowInside = now.TimeOfDay >= b.Start && now.TimeOfDay <= b.End;
+            var lBorder = new Border
+            {
+                Background = new SolidColorBrush(Color.Parse(isNowInside ? "#16A34A" : "#2563EB")),
+                BorderBrush = Brushes.White,
+                BorderThickness = new Thickness(0.5, 0),
+                Child = new TextBlock
+                {
+                    Text = b.Label,
+                    Foreground = Brushes.White,
+                    FontSize = 10.5,
+                    FontWeight = FontWeight.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            ToolTip.SetTip(lBorder, $"{b.Label}. Ders: {b.Start:hh\\:mm} - {b.End:hh\\:mm}");
+            Grid.SetColumn(lBorder, col++);
+            _timelineTrack.Children.Add(lBorder);
+            cursor = b.End;
+        }
+
+        // Current-time needle overlay via percentage Grid columns
+        double frac = Math.Clamp((now.TimeOfDay - minT).TotalMinutes / totalMin, 0.0, 1.0);
+        if (now.TimeOfDay >= minT && now.TimeOfDay <= maxT)
+        {
+            _timelineNeedleGrid.ColumnDefinitions.Add(new ColumnDefinition(Math.Max(0.001, frac), GridUnitType.Star));
+            _timelineNeedleGrid.ColumnDefinitions.Add(new ColumnDefinition(2, GridUnitType.Pixel));
+            _timelineNeedleGrid.ColumnDefinitions.Add(new ColumnDefinition(Math.Max(0.001, 1.0 - frac), GridUnitType.Star));
+            var needle = new Border { Background = new SolidColorBrush(Color.Parse("#EF4444")), Width = 2 };
+            Grid.SetColumn(needle, 1);
+            _timelineNeedleGrid.Children.Add(needle);
+        }
+    }
+
+    // ─── Profile & Period Operations ───
+
+    private BellProfile? SelectedProfile =>
+        _plan.Profiles.FirstOrDefault(p => p.Id == _selectedProfileId) ?? _plan.Profiles.FirstOrDefault();
+
+    private void RefreshProfileSelectors()
+    {
+        _suppressUiEvents = true;
+        _dailyProfileCombo.Items.Clear();
+        _profileListBox.Items.Clear();
+
+        int selIdx = 0;
+        for (int i = 0; i < _plan.Profiles.Count; i++)
+        {
+            var p = _plan.Profiles[i];
+            if (p.Id == _selectedProfileId) selIdx = i;
+
+            var activeDays = string.Join(",", Enumerable.Range(0, 7).Where(d => d < p.ActiveWeekdays.Length && p.ActiveWeekdays[d]).Select(d => DayShorts[d]));
+            string subtitle = string.IsNullOrEmpty(activeDays) ? "Manuel Profil" : activeDays;
+
+            _dailyProfileCombo.Items.Add(new ComboBoxItem { Content = $"{p.Name} ({subtitle})", Tag = p.Id });
+            _profileListBox.Items.Add(new ListBoxItem
+            {
+                Tag = p.Id,
+                Content = new StackPanel
+                {
+                    Spacing = 2,
+                    Children =
+                    {
+                        new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold },
+                        new TextBlock { Text = $"{p.Periods.Count} ders • {subtitle}", FontSize = 11, Classes = { "muted" } }
+                    }
+                }
+            });
+        }
+
+        if (_plan.Profiles.Count > 0)
+        {
+            _dailyProfileCombo.SelectedIndex = selIdx;
+            _profileListBox.SelectedIndex = selIdx;
+            _selectedProfileId = _plan.Profiles[selIdx].Id;
+        }
+        _suppressUiEvents = false;
+    }
+
+    private void LoadSelectedProfileToUi()
+    {
+        var prof = SelectedProfile;
+        if (prof is null) return;
+
+        _suppressUiEvents = true;
+        _profileNameBox.Text = prof.Name;
+        for (int d = 0; d < 7; d++)
+        {
+            _profileDayChips[d].IsChecked = d < prof.ActiveWeekdays.Length && prof.ActiveWeekdays[d];
+        }
+        _useTeacherBellCheck.IsChecked = prof.UseTeacherBell;
+        _teacherOffsetUpDown.Value = Math.Clamp(prof.TeacherBellOffsetMinutes, 1, 15);
+        _teacherOffsetUpDown.IsEnabled = prof.UseTeacherBell;
+
+        _wizStartBox.Text = string.IsNullOrWhiteSpace(prof.FirstLessonStart) ? "08:30" : prof.FirstLessonStart;
+        _wizCountUpDown.Value = Math.Clamp(prof.Periods.Count > 0 ? prof.Periods.Count : 8, 1, 16);
+        _wizLessonMinUpDown.Value = Math.Clamp(prof.LessonDurationMinutes, 10, 120);
+        _wizBreakMinUpDown.Value = Math.Clamp(prof.BreakDurationMinutes, 1, 60);
+        _wizLunchAfterUpDown.Value = Math.Clamp(prof.LunchAfterPeriod, 0, 12);
+        _wizLunchMinUpDown.Value = Math.Clamp(prof.LunchDurationMinutes, 10, 180);
+        _suppressUiEvents = false;
+
+        RebuildPeriodsList();
+    }
+
+    private void ShiftAllPeriods(int deltaMin)
+    {
+        if (SelectedProfile is not { } prof) return;
+        foreach (var p in prof.Periods)
+        {
+            p.EntryTime = BellTimeHelper.AddMinutes(p.EntryTime, deltaMin);
+            if (!string.IsNullOrWhiteSpace(p.TeacherEntryTime))
+                p.TeacherEntryTime = BellTimeHelper.AddMinutes(p.TeacherEntryTime, deltaMin);
+            p.ExitTime = BellTimeHelper.AddMinutes(p.ExitTime, deltaMin);
+        }
+        RebuildPeriodsList();
+        UpdateLiveClockAndTimeline();
+    }
+
+    private void AddNewPeriod()
+    {
+        if (SelectedProfile is not { } prof) return;
+        int nextNum = prof.Periods.Count + 1;
+        string lastExit = prof.Periods.LastOrDefault()?.ExitTime ?? "08:30";
+        string entry = BellTimeHelper.AddMinutes(lastExit, prof.Periods.Count == 0 ? 0 : Math.Max(1, prof.BreakDurationMinutes));
+        string exit = BellTimeHelper.AddMinutes(entry, Math.Max(10, prof.LessonDurationMinutes));
+        prof.Periods.Add(new BellPeriod
+        {
+            Number = nextNum,
+            Title = $"{nextNum}. Ders",
+            EntryTime = entry,
+            TeacherEntryTime = BellTimeHelper.AddMinutes(entry, Math.Max(1, prof.TeacherBellOffsetMinutes)),
+            ExitTime = exit,
+            Enabled = true
+        });
+        RebuildPeriodsList();
+        UpdateLiveClockAndTimeline();
+    }
+
+    private void SetAllPeriodsEnabled(bool enabled)
+    {
+        if (SelectedProfile is not { } prof) return;
+        foreach (var p in prof.Periods) p.Enabled = enabled;
+        RebuildPeriodsList();
+        UpdateLiveClockAndTimeline();
+    }
+
+    private void AddNewProfile()
+    {
+        var np = BellProfile.CreateNormalDay(8);
+        np.Id = "prof_" + Guid.NewGuid().ToString("N")[..6];
+        np.Name = $"Özel Profil {_plan.Profiles.Count + 1}";
+        np.ActiveWeekdays = new bool[7];
+        _plan.Profiles.Add(np);
+        _selectedProfileId = np.Id;
+        RefreshProfileSelectors();
+        LoadSelectedProfileToUi();
+    }
+
+    private void DeleteSelectedProfile()
+    {
+        if (_plan.Profiles.Count <= 1 || SelectedProfile is not { } prof) return;
+        _plan.Profiles.Remove(prof);
+        _selectedProfileId = _plan.Profiles[0].Id;
+        if (_plan.ActiveProfileId == prof.Id) _plan.ActiveProfileId = _selectedProfileId;
+        RefreshProfileSelectors();
+        LoadSelectedProfileToUi();
+    }
+
+    private void RunWizardForProfile()
+    {
+        if (SelectedProfile is not { } prof) return;
+        prof.FirstLessonStart = _wizStartBox.Text?.Trim() ?? "08:30";
+        prof.LessonDurationMinutes = (int)(_wizLessonMinUpDown.Value ?? 40);
+        prof.BreakDurationMinutes = (int)(_wizBreakMinUpDown.Value ?? 10);
+        prof.LunchAfterPeriod = (int)(_wizLunchAfterUpDown.Value ?? 4);
+        prof.LunchDurationMinutes = (int)(_wizLunchMinUpDown.Value ?? 45);
+        prof.GeneratePeriods((int)(_wizCountUpDown.Value ?? 8));
+        LoadSelectedProfileToUi();
+        UpdateLiveClockAndTimeline();
+    }
+
+    private void LoadPresetIntoSelectedProfile(BellProfile template)
+    {
+        if (SelectedProfile is not { } prof) return;
+        prof.FirstLessonStart = template.FirstLessonStart;
+        prof.LessonDurationMinutes = template.LessonDurationMinutes;
+        prof.BreakDurationMinutes = template.BreakDurationMinutes;
+        prof.LunchAfterPeriod = template.LunchAfterPeriod;
+        prof.LunchDurationMinutes = template.LunchDurationMinutes;
+        prof.Periods = template.Periods.Select(p => p.Clone()).ToList();
+        LoadSelectedProfileToUi();
+        UpdateLiveClockAndTimeline();
+    }
+
+    private void AddSpecialBell()
+    {
+        var sounds = BellSoundSynthesizer.EnsureBuiltInSounds();
+        _plan.SpecialBells.Add(new ScheduledSpecialBell
+        {
+            Title = "İstiklal Marşı / Özel Zil",
+            Time = "08:25",
+            AudioPath = sounds.Count > 3 ? sounds[3].RelativePath : _plan.EntryAudioPath,
+            Enabled = true
+        });
+        RebuildSpecialBells();
+        UpdateLiveClockAndTimeline();
+    }
+
+    private async Task PickCustomAudioAsync(Action<string> applyPath, TextBlock labelToUpdate)
+    {
+        var path = await UiHelpers.PickOpenFileAsync(this, "Ses Dosyası Seç", ("Ses Dosyaları", new[] { "*.mp3", "*.wav", "*.ogg", "*.m4a", "*.flac" }));
+        if (string.IsNullOrEmpty(path)) return;
+        applyPath(path);
+        labelToUpdate.Text = Path.GetFileName(path);
+    }
+
+    private void SavePlanToEngine(bool showPopup)
+    {
+        if (SelectedProfile is { } sp)
+        {
+            _plan.ActiveProfileId = sp.Id;
+            _plan.Periods = sp.Periods.Select(p => p.Clone()).ToList();
+            _plan.PeriodCount = sp.Periods.Count;
+        }
+        _bell.SetPlan(_plan, persist: true);
+        _audio.VolumePercent = _plan.VolumePercent;
+        _audio.MaxDurationSeconds = _plan.MaxBellDurationSeconds;
+        RefreshProfileSelectors();
+
+        if (showPopup && TopLevel.GetTopLevel(this) is Window w)
+        {
+            _ = UiHelpers.ShowInfoAsync(w, "Zil Planı Kaydedildi", "Tüm zil profilleri, ders saatleri ve ses ayarları diske kaydedildi.");
+        }
+    }
+
+    private void OnAudioStatusChanged(string msg, bool active)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            _audioStatusText.Text = string.IsNullOrWhiteSpace(msg) ? string.Empty : $"Durum: {msg}";
+        });
+    }
+
+    private static BellPlan ClonePlan(BellPlan src) => new()
     {
         Active = src.Active,
         PeriodCount = src.PeriodCount,
-        ActiveWeekdays = src.ActiveWeekdays is { Length: 7 } ? (bool[])src.ActiveWeekdays.Clone() : new bool[7],
+        ActiveWeekdays = (bool[])src.ActiveWeekdays.Clone(),
         EntryAudioPath = src.EntryAudioPath,
         TeacherAudioPath = src.TeacherAudioPath,
         ExitAudioPath = src.ExitAudioPath,
@@ -1066,7 +1284,7 @@ public class BellScheduleView : UserControl
         {
             Id = pr.Id,
             Name = pr.Name,
-            ActiveWeekdays = pr.ActiveWeekdays is { Length: 7 } ? (bool[])pr.ActiveWeekdays.Clone() : new bool[7],
+            ActiveWeekdays = (bool[])pr.ActiveWeekdays.Clone(),
             UseTeacherBell = pr.UseTeacherBell,
             TeacherBellOffsetMinutes = pr.TeacherBellOffsetMinutes,
             FirstLessonStart = pr.FirstLessonStart,
@@ -1081,9 +1299,18 @@ public class BellScheduleView : UserControl
             Id = sb.Id,
             Title = sb.Title,
             Time = sb.Time,
-            ActiveWeekdays = sb.ActiveWeekdays is { Length: 7 } ? (bool[])sb.ActiveWeekdays.Clone() : new bool[7],
+            ActiveWeekdays = (bool[])sb.ActiveWeekdays.Clone(),
             AudioPath = sb.AudioPath,
             Enabled = sb.Enabled
         }).ToList()
     };
+}
+
+internal static class BellControlExtensions
+{
+    public static T Also<T>(this T control, Action<T> configure)
+    {
+        configure(control);
+        return control;
+    }
 }

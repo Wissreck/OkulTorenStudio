@@ -1,199 +1,361 @@
-using System.Text.Json;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using OkulTorenStudio.Core.Config;
-using OkulTorenStudio.Core.IO;
-using OkulTorenStudio.Core.Models;
 
 namespace OkulTorenStudio.Core.Petition;
 
+public record RenderedPetitionDocument(
+    string DocumentTitle,
+    string InstitutionHeader,
+    string SubjectLine,
+    string DateLine,
+    string BodyText,
+    string SignerName,
+    string SignerTitle,
+    string FooterLeftText);
+
 public class PetitionTemplate
 {
-    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..10];
-    public string Name { get; set; } = "Yeni Dilekçe";
-    public string InstitutionHeader { get; set; } = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜNE";
-    public string BodyTemplate { get; set; } =
-        "{{TARIH}}\n\n" +
-        "Okulunuzda {{UNVAN_SINIF}} olarak görev yapmakta / öğrenim görmekteyim. " +
-        "{{KONU_ACIKLAMA}} hususunda gereğinin yapılmasını arz ederim.\n\n" +
-        "Ad Soyad: {{AD_SOYAD}}\nT.C. Kimlik / No: {{KIMLIK_NO}}\nTelefon: {{TELEFON}}";
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Category { get; set; } = "Resmi Yazı";
+    public string InstitutionHeader { get; set; } = "{{OKUL_ADI}} MÜDÜRLÜĞÜNE";
+    public string SubjectTemplate { get; set; } = string.Empty;
+    public string DateTemplate { get; set; } = "{{TARIH}}";
+    public string BodyTemplate { get; set; } = string.Empty;
+    public string SignerNameTemplate { get; set; } = "{{AD_SOYAD}}";
+    public string SignerTitleTemplate { get; set; } = string.Empty;
+    public string FooterLeftTemplate { get; set; } = string.Empty;
+    public bool ShowSchoolLogo { get; set; } = true;
 
     public List<string> ExtractPlaceholders()
     {
-        var combined = InstitutionHeader + "\n" + BodyTemplate;
-        var matches = Regex.Matches(combined, @"\{\{([A-Za-z0-9_ÇĞİÖŞÜçğıöşü]+)\}\}");
-        return matches.Select(m => m.Groups[1].Value).Distinct().ToList();
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string[] sources =
+        {
+            InstitutionHeader,
+            SubjectTemplate,
+            DateTemplate,
+            BodyTemplate,
+            SignerNameTemplate,
+            SignerTitleTemplate,
+            FooterLeftTemplate
+        };
+
+        foreach (var src in sources)
+        {
+            if (string.IsNullOrEmpty(src)) continue;
+            foreach (Match m in Regex.Matches(src, @"\{\{([A-Z0-9_]+)\}\}"))
+            {
+                var key = m.Groups[1].Value;
+                if (seen.Add(key)) list.Add(key);
+            }
+        }
+        return list;
+    }
+
+    public RenderedPetitionDocument RenderStructured(Dictionary<string, string> values)
+    {
+        string ReplaceKeys(string input)
+        {
+            if (string.IsNullOrEmpty(input)) return string.Empty;
+            string s = input;
+            foreach (var kv in values)
+            {
+                s = s.Replace("{{" + kv.Key + "}}", kv.Value ?? string.Empty, StringComparison.Ordinal);
+            }
+            if (!values.ContainsKey("TARIH") || string.IsNullOrWhiteSpace(values["TARIH"]))
+            {
+                s = s.Replace("{{TARIH}}", DateTime.Now.ToString("dd.MM.yyyy"), StringComparison.Ordinal);
+            }
+            return s;
+        }
+
+        return new RenderedPetitionDocument(
+            DocumentTitle: Name,
+            InstitutionHeader: ReplaceKeys(InstitutionHeader).Trim(),
+            SubjectLine: ReplaceKeys(SubjectTemplate).Trim(),
+            DateLine: ReplaceKeys(DateTemplate).Trim(),
+            BodyText: ReplaceKeys(BodyTemplate).Trim(),
+            SignerName: ReplaceKeys(SignerNameTemplate).Trim(),
+            SignerTitle: ReplaceKeys(SignerTitleTemplate).Trim(),
+            FooterLeftText: ReplaceKeys(FooterLeftTemplate).Trim());
     }
 
     public (string Header, string Body) RenderParts(Dictionary<string, string> values)
     {
-        string Replace(string text) => Regex.Replace(text, @"\{\{([A-Za-z0-9_ÇĞİÖŞÜçğıöşü]+)\}\}", m =>
-        {
-            var key = m.Groups[1].Value;
-            return values.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : $"[{key}]";
-        });
+        var doc = RenderStructured(values);
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(doc.SubjectLine))
+            parts.Add(doc.SubjectLine);
+        if (!string.IsNullOrWhiteSpace(doc.BodyText))
+            parts.Add(doc.BodyText);
 
-        return (Replace(InstitutionHeader), Replace(BodyTemplate));
+        var sigBlock = new List<string>();
+        if (!string.IsNullOrWhiteSpace(doc.DateLine)) sigBlock.Add(doc.DateLine);
+        if (!string.IsNullOrWhiteSpace(doc.SignerName)) sigBlock.Add(doc.SignerName);
+        if (!string.IsNullOrWhiteSpace(doc.SignerTitle)) sigBlock.Add(doc.SignerTitle);
+        if (sigBlock.Count > 0) parts.Add(string.Join("\n", sigBlock));
+
+        if (!string.IsNullOrWhiteSpace(doc.FooterLeftText))
+            parts.Add(doc.FooterLeftText);
+
+        return (doc.InstitutionHeader, string.Join("\n\n", parts));
     }
 
     public string Render(Dictionary<string, string> values)
     {
         var (hdr, body) = RenderParts(values);
-        return hdr + "\n\n" + body;
+        return string.IsNullOrWhiteSpace(hdr) ? body : $"{hdr}\n\n{body}";
     }
 }
 
 public static class PetitionStore
 {
+    public static string GetStorePath(string? dataDir = null)
+    {
+        var dir = string.IsNullOrWhiteSpace(dataDir) ? AppStoragePaths.GetDataDirectory() : Path.GetFullPath(dataDir);
+        return Path.Combine(dir, "petitions.json");
+    }
+
     public static List<PetitionTemplate> CreateBuiltInTemplates() => new()
     {
         new PetitionTemplate
         {
             Id = "mazeret-izni",
-            Name = "Öğretmen Mazeret İzni Dilekçesi",
-            InstitutionHeader = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜNE",
+            Name = "Personel Mazeret İzni Dilekçesi",
+            Category = "Personel / İzin",
+            InstitutionHeader = "{{OKUL_ADI}} MÜDÜRLÜĞÜNE\n{{ILCE}} / {{IL}}",
+            SubjectTemplate = "Mazeret İzni Talebi",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Tarih: {{TARIH}}\n\n" +
-                "Okulunuzda {{BRANS}} öğretmeni olarak görev yapmaktayım. {{MAZERET}} sebebiyle {{BASLANGIC_TARIHI}} - {{BITIS_TARIHI}} tarihleri arasında {{GUN_SAYISI}} gün mazeret izni kullanmak istiyorum.\n\n" +
-                "Gereğini bilgilerinize arz ederim.\n\n" +
-                "Ad Soyad: {{AD_SOYAD}}\nT.C. Kimlik No: {{TC_NO}}\nTelefon: {{TELEFON}}"
+                "Kurumunuzda {{BRANS}} öğretmeni / personeli olarak görev yapmaktayım.\n\n" +
+                "{{MAZERET_SEBEBI}} sebebiyle {{BASLANGIC_TARIHI}} - {{BITIS_TARIHI}} tarihleri arasında {{GUN_SAYISI}} gün süreyle mazeret izni kullanmak istiyorum.\n\n" +
+                "Gereğini bilgilerinize arz ederim.",
+            SignerNameTemplate = "{{AD_SOYAD}}",
+            SignerTitleTemplate = "{{BRANS}} Öğretmeni",
+            FooterLeftTemplate = "T.C. Kimlik No: {{TC_NO}}\nTelefon: {{TELEFON}}\nAdres: {{ADRES}}"
         },
         new PetitionTemplate
         {
             Id = "veli-izin",
-            Name = "Veli İzin / Gezi Muvafakatnamesi",
-            InstitutionHeader = "{{OKUL_ADI}} MÜDÜRLÜĞÜNE",
+            Name = "Veli Etkinlik / Gezi Muvafakatnamesi",
+            Category = "Veli / Öğrenci",
+            InstitutionHeader = "{{OKUL_ADI}} MÜDÜRLÜĞÜNE\n{{ILCE}} / {{IL}}",
+            SubjectTemplate = "Veli Etkinlik ve Gezi İzin Muvafakatnamesi",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Tarih: {{TARIH}}\n\n" +
-                "Velisi bulunduğum {{SINIF}} sınıfı {{OGRENCI_NO}} numaralı öğrenciniz {{OGRENCI_AD_SOYAD}}'ın {{ETKINLIK_TARIHI}} tarihinde düzenlenecek {{ETKINLIK_ADI}} etkinliğine katılmasına muvafakat ediyorum.\n\n" +
-                "Veli Ad Soyad: {{VELI_AD_SOYAD}}\nTelefon: {{TELEFON}}\nİmza:"
+                "Okulunuz {{SINIF}} sınıfı {{OGRENCI_NO}} numaralı öğrencisi {{OGRENCI_AD}}'nin, " +
+                "{{ETKINLIK_TARIHI}} tarihinde düzenlenecek \"{{ETKINLIK_ADI}}\" etkinliğine " +
+                "katılmasına velisi olarak izin ve onay veriyorum.\n\n" +
+                "Etkinlik süresince okul kurallarına uyacağını ve acil durumlarda aşağıdaki iletişim numaramdan ulaşabileceğinizi beyan ederim.",
+            SignerNameTemplate = "{{VELI_AD_SOYAD}}",
+            SignerTitleTemplate = "Öğrenci Velisi",
+            FooterLeftTemplate = "Acil İletişim Tel: {{VELI_TELEFON}}\nÖğrenci: {{OGRENCI_AD}} ({{SINIF}})"
         },
         new PetitionTemplate
         {
             Id = "ogrenci-belgesi",
-            Name = "Öğrenci Belgesi Talep Dilekçesi",
-            InstitutionHeader = "{{OKUL_ADI}} MÜDÜRLÜĞÜNE",
+            Name = "Resmi Öğrenci Durum Belgesi",
+            Category = "Öğrenci İşleri",
+            InstitutionHeader = "T.C.\n{{IL}} VALİLİĞİ\n{{OKUL_ADI}} MÜDÜRLÜĞÜ",
+            SubjectTemplate = "Öğrenci Belgesi ({{EGITIM_YILI}} Eğitim-Öğretim Yılı)",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Tarih: {{TARIH}}\n\n" +
-                "Okulunuz {{SINIF}} sınıfı {{OGRENCI_NO}} numaralı öğrencisi {{OGRENCI_AD_SOYAD}} için {{TALEP_NEDENI}} amacıyla kullanılmak üzere onaylı öğrenci belgesi verilmesini arz ederim.\n\n" +
-                "Ad Soyad: {{BASVURAN_AD_SOYAD}}\nTelefon: {{TELEFON}}"
+                "Aşağıda kimlik ve okul bilgileri yazılı öğrencinin, {{EGITIM_YILI}} eğitim-öğretim yılında " +
+                "{{OKUL_ADI}} bünyesinde öğrenimine aktif olarak devam ettiği tespit edilmiştir.\n\n" +
+                "Öğrenci Adı Soyadı : {{OGRENCI_AD}}\n" +
+                "T.C. Kimlik No     : {{TC_NO}}\n" +
+                "Sınıfı / Okul No   : {{SINIF}} / {{OGRENCI_NO}}\n\n" +
+                "İşbu belge ilgilinin talebi üzerine resmi makamlara ibraz edilmek üzere düzenlenmiştir.",
+            SignerNameTemplate = "{{MUDUR_ADI}}",
+            SignerTitleTemplate = "Okul Müdürü",
+            FooterLeftTemplate = "Düzenleyen: {{MUDUR_YARDIMCISI}} (Md. Yrd.)\nTel: {{TELEFON}} • {{WEB}}"
         },
         new PetitionTemplate
         {
-            Id = "resmi-ust-yazi",
-            Name = "Resmî Üst Yazı (İlçe MEM / Kurumlara)",
+            Id = "disiplin-tutanak",
+            Name = "Olay Tespit ve Görüşme Tutanağı",
+            Category = "Tutanak / İdare",
+            InstitutionHeader = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜ\nOLAY TESPİT TUTANAĞI",
+            SubjectTemplate = "{{OLAY_TARIHI}} Tarihli Durum Tespit Tutanağı",
+            DateTemplate = "{{OLAY_TARIHI}}",
+            BodyTemplate =
+                "{{OLAY_TARIHI}} tarihinde saat {{OLAY_SAATI}} sıralarında {{OLAY_YERI}} bölgesinde " +
+                "aşağıdaki hususlar tespit edilmiştir:\n\n" +
+                "{{OLAY_OZETI}}\n\n" +
+                "İşbu tutanak tarafımızdan okunarak doğruluğu imza altına alınmıştır.",
+            SignerNameTemplate = "{{TANIK_1}}",
+            SignerTitleTemplate = "Nöbetçi Öğretmen / Görevli",
+            FooterLeftTemplate = "Diğer İmza / Onay: {{MUDUR_YARDIMCISI}}\nTarih / Saat: {{OLAY_TARIHI}} - {{OLAY_SAATI}}"
+        },
+        new PetitionTemplate
+        {
+            Id = "komisyon-onayi",
+            Name = "Komisyon / Kurul Görevlendirme Oluru",
+            Category = "Resmi Yazı / Olur",
             InstitutionHeader = "T.C.\n{{ILCE}} KAYMAKAMLIĞI\n{{OKUL_ADI}} MÜDÜRLÜĞÜ",
+            SubjectTemplate = "{{KOMISYON_ADI}} Görevlendirme Oluru",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Sayı: {{SAYI_NO}}\nKonu: {{KONU}}\nTarih: {{TARIH}}\n\n" +
-                "{{ALICI_MAKAM}}\n\n" +
-                "{{YAZI_METNI}}\n\n" +
-                "Bilgilerinize arz / rica ederim.\n\n" +
-                "{{MUDUR_ADI}}\nOkul Müdürü"
+                "{{EGITIM_YILI}} eğitim-öğretim yılında okulumuzda yürütülecek \"{{KOMISYON_ADI}}\" çalışmalarını planlamak ve " +
+                "icra etmek üzere aşağıda isimleri belirtilen öğretmenlerin görevlendirilmesi hususunu olurlarınıza arz ederim.\n\n" +
+                "Komisyon Başkanı : {{KOMISYON_BASKANI}}\n" +
+                "Komisyon Üyeleri : {{UYELER}}\n\n" +
+                "OLUR",
+            SignerNameTemplate = "{{MUDUR_ADI}}",
+            SignerTitleTemplate = "Okul Müdürü",
+            FooterLeftTemplate = "Sayı: E-{{EGITIM_YILI}}/{{BELGE_NO}}\nEk: Görev Dağılım Çizelgesi"
         },
         new PetitionTemplate
         {
-            Id = "toplanti-tutanagi",
-            Name = "Kurul / Zümre / Olay Tutanağı",
+            Id = "toren-program-ust-yazi",
+            Name = "Tören / Kutlama Programı Üst Yazısı",
+            Category = "Tören / Protokol",
             InstitutionHeader = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜ",
+            SubjectTemplate = "{{TOREN_ADI}} Kutlama / Anma Programı",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "TUTANAK\nTarih / Saat: {{TARIH}} — {{SAAT}}\nYer: {{YER}}\n\n" +
-                "Konu: {{KONU}}\n\n" +
-                "{{TUTANAK_METNI}}\n\n" +
-                "İşbu tutanak tarafımızca okunarak imza altına alınmıştır.\n\n" +
-                "Başkan / İlgili 1: {{IMZA_1}}        Üye / İlgili 2: {{IMZA_2}}"
+                "{{TOREN_TARIHI}} tarihinde saat {{SAAT}} itibarıyla {{SALON}} içerisinde gerçekleştirilecek " +
+                "\"{{TOREN_ADI}}\" programına ait tören akış çizelgesi, konuşma sırası ve teknik ses-sahne görevlendirmeleri " +
+                "ekte sunulmuştur.\n\n" +
+                "Tüm öğretmen ve öğrencilerimize önemle duyurulur.",
+            SignerNameTemplate = "{{MUDUR_ADI}}",
+            SignerTitleTemplate = "Okul Müdürü",
+            FooterLeftTemplate = "Yer: {{SALON}}\nSaat: {{SAAT}}\nKoordinatör: {{KOORDINATOR}}"
         },
         new PetitionTemplate
         {
-            Id = "gorevlendirme",
-            Name = "Öğretmen / Personel Görevlendirme Yazısı",
-            InstitutionHeader = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜ",
+            Id = "zimmet-teslim",
+            Name = "Demirbaş / Cihaz Teslim Tutanağı",
+            Category = "Demirbaş / Tutanak",
+            InstitutionHeader = "{{OKUL_ADI}} MÜDÜRLÜĞÜ\nDEMİRBAŞ TESLİM TUTANAĞI",
+            SubjectTemplate = "{{CIHAZ_ADI}} Teslim / Zimmet Tutanağı",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Sayın {{GOREVLI_AD_SOYAD}} ({{BRANS_UNVAN}})\nTarih: {{TARIH}}\n\n" +
-                "Okulumuzda {{ETKINLIK_TARIHI}} tarihinde gerçekleştirilecek {{GOREV_KONUSU}} kapsamında {{GOREV_TANIMI}} görevi tarafınıza tevdi edilmiştir.\n\n" +
-                "Bilgilerinizi ve gereğini rica ederim.\n\n" +
-                "{{MUDUR_ADI}}\nOkul Müdürü"
+                "Aşağıda seri numarası ve teknik özellikleri belirtilen kurum demirbaşı, {{TESLIM_TARIHI}} tarihinde " +
+                "eksiksiz, temiz ve çalışır durumda teslim edilmiştir.\n\n" +
+                "Ürün / Cihaz Adı : {{CIHAZ_ADI}}\n" +
+                "Seri / Demirbaş  : {{SERI_NO}}\n" +
+                "Teslim Eden      : {{TESLIM_EDEN}}\n\n" +
+                "İşbu teslim tutanağı iki nüsha olarak düzenlenip imza altına alınmıştır.",
+            SignerNameTemplate = "{{TESLIM_ALAN}}",
+            SignerTitleTemplate = "Teslim Alan Personel",
+            FooterLeftTemplate = "Teslim Eden: {{TESLIM_EDEN}}\nTarih: {{TESLIM_TARIHI}}"
         },
         new PetitionTemplate
         {
-            Id = "veli-toplanti-daveti",
-            Name = "Veli Toplantısı Davetiyesi",
-            InstitutionHeader = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜ",
-            BodyTemplate =
-                "Sayın Veli,\nTarih: {{TARIH}}\n\n" +
-                "{{EGITIM_YILI}} Eğitim-Öğretim Yılı {{SINIF}} sınıfı öğrencilerinin akademik ve sosyal gelişimlerini değerlendirmek amacıyla {{TOPLANTI_TARIHI}} günü saat {{TOPLANTI_SAATI}}'da {{TOPLANTI_YERI}}'nde Veli Toplantısı düzenlenecektir.\n\n" +
-                "Katılımınız öğrencimizin başarısı açısından büyük önem taşımaktadır.\n\n" +
-                "Sınıf Rehber Öğretmeni: {{OGRETMEN_ADI}}\n{{MUDUR_ADI}} — Okul Müdürü"
-        },
-        new PetitionTemplate
-        {
-            Id = "salon-tahsis",
-            Name = "Konferans Salonu / Tören Kullanım Talebi",
+            Id = "nobet-degisiklik",
+            Name = "Öğretmen Nöbet Değişiklik Dilekçesi",
+            Category = "Personel / Nöbet",
             InstitutionHeader = "{{OKUL_ADI}} MÜDÜRLÜĞÜNE",
+            SubjectTemplate = "Nöbet Görevi Değişikliği Talebi",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Tarih: {{TARIH}}\n\n" +
-                "{{KULUP_ZUMRE}} olarak {{ETKINLIK_TARIHI}} tarihinde {{BASLANGIC_SAATI}} - {{BITIS_SAATI}} saatleri arasında düzenlenecek {{ETKINLIK_ADI}} programı için okulumuz Konferans Salonu'nun ses ve projeksiyon sistemi ile birlikte tahsis edilmesini arz ederim.\n\n" +
-                "Sorumlu Öğretmen: {{AD_SOYAD}}\nTelefon: {{TELEFON}}"
+                "Okulunuz {{BRANS}} öğretmeni olarak görev yapmaktayım. {{MEVCUT_TARIH}} tarihinde {{NOBET_YERI}} bölgesinde " +
+                "bulunan nöbet görevimin, {{MAZERET_SEBEBI}} sebebiyle karşılıklı anlaşma çerçevesinde {{DEGISEN_OGRETMEN}} ile " +
+                "{{YENI_TARIH}} tarihine değiştirilmesini talep etmekteyiz.\n\n" +
+                "Gereğini bilgilerinize arz ederiz.",
+            SignerNameTemplate = "{{AD_SOYAD}}",
+            SignerTitleTemplate = "{{BRANS}} Öğretmeni",
+            FooterLeftTemplate = "Karşılıklı Onay: {{DEGISEN_OGRETMEN}}\nTelefon: {{TELEFON}}"
         },
         new PetitionTemplate
         {
-            Id = "saglik-izin-bildirimi",
-            Name = "Hastalık Raporu / Sevk Bildirim Dilekçesi",
-            InstitutionHeader = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜNE",
+            Id = "gezi-onayi",
+            Name = "Okul Gezisi Araç ve İdare Onay Yazısı",
+            Category = "Etkinlik / Onay",
+            InstitutionHeader = "T.C.\n{{ILCE}} KAYMAKAMLIĞI\n{{OKUL_ADI}} MÜDÜRLÜĞÜ",
+            SubjectTemplate = "{{GEZI_YERI}} Eğitim ve Kültür Gezisi Onayı",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Tarih: {{TARIH}}\n\n" +
-                "Okulunuzda {{BRANS}} öğretmeni olarak görev yapmaktayım. {{SAGLIK_KURUMU}} tarafından tarafıma {{BASLANGIC_TARIHI}} tarihinden itibaren {{GUN_SAYISI}} gün istirahat raporu düzenlenmiştir.\n\n" +
-                "Rapor örneği ekte sunulmuş olup gereğinin yapılmasını arz ederim.\n\n" +
-                "Ad Soyad: {{AD_SOYAD}}\nT.C. Kimlik No: {{TC_NO}}"
+                "Okulumuz {{KATILIMCI_SINIFLAR}} sınıfı öğrencilerinin sosyal ve kültürel gelişimlerini desteklemek amacıyla " +
+                "{{GEZI_TARIHI}} tarihinde {{GEZI_YERI}} istikametine düzenlenecek geziye " +
+                "kafile başkanı {{KAFILE_BASKANI}} rehberliğinde {{PLAKA}} plakalı araç ile gidilmesi uygun görülmüştür.\n\n" +
+                "Bilgilerinizi ve onayınızı arz ederim.",
+            SignerNameTemplate = "{{MUDUR_ADI}}",
+            SignerTitleTemplate = "Okul Müdürü",
+            FooterLeftTemplate = "Kafile Başkanı: {{KAFILE_BASKANI}}\nAraç Plakası: {{PLAKA}}"
         },
         new PetitionTemplate
         {
-            Id = "rehberlik-gorusme",
-            Name = "Öğrenci / Veli Rehberlik Görüşme Tutanağı",
-            InstitutionHeader = "T.C.\n{{OKUL_ADI}} REHBERLİK SERVİSİ",
+            Id = "veli-cagri",
+            Name = "Resmi Veli Görüşme Davetiyesi",
+            Category = "Veli / Rehberlik",
+            InstitutionHeader = "T.C.\n{{OKUL_ADI}} MÜDÜRLÜĞÜ\nREHBERLİK VE İDARE SERVİSİ",
+            SubjectTemplate = "Veli Görüşme Daveti ({{OGRENCI_AD}})",
+            DateTemplate = "{{TARIH}}",
             BodyTemplate =
-                "Görüşme Tarihi: {{TARIH}}\nÖğrenci: {{SINIF}} / {{OGRENCI_NO}} — {{OGRENCI_AD_SOYAD}}\nVeli: {{VELI_AD_SOYAD}} ({{TELEFON}})\n\n" +
-                "Görüşme Konusu ve Değerlendirme:\n{{GORUSME_NOTU}}\n\n" +
-                "Alınan Kararlar:\n{{KARARLAR}}\n\n" +
-                "Veli İmza:                        Rehber Öğretmen: {{REHBER_OGRETMEN}}"
+                "Sayın {{VELI_AD_SOYAD}},\n\n" +
+                "Okulumuz {{SINIF}} sınıfı öğrencisi {{OGRENCI_AD}}'nin eğitim-öğretim süreci, akademik gelişimi ve " +
+                "devam durumu hakkında birebir görüşme yapmak üzere {{DAVET_TARIHI}} tarihinde saat {{DAVET_SAATI}}'da " +
+                "okulumuza teşriflerinizi rica ederiz.",
+            SignerNameTemplate = "{{REHBER_OGRETMEN}}",
+            SignerTitleTemplate = "Sınıf Rehber Öğretmeni / İdare",
+            FooterLeftTemplate = "Okul Tel: {{TELEFON}}\nAdres: {{ADRES}}"
         }
     };
 
-    private static string StorePath => Path.Combine(ProjectSerializer.GetAppDataDirectory(), "petitions.json");
-
-    public static List<PetitionTemplate> LoadAll()
+    public static List<PetitionTemplate> LoadAll(string? dataDir = null)
     {
-        try
+        var path = GetStorePath(dataDir);
+        var builtIns = CreateBuiltInTemplates();
+        var byId = builtIns.ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase);
+
+        if (!File.Exists(path))
         {
-            if (File.Exists(StorePath))
+            SaveAll(builtIns, dataDir);
+            return builtIns;
+        }
+
+        var loaded = AppStoragePaths.ReadJsonOrDefault<List<PetitionTemplate>>(path, () => new List<PetitionTemplate>());
+        if (loaded.Count == 0)
+        {
+            SaveAll(builtIns, dataDir);
+            return builtIns;
+        }
+
+        bool updated = false;
+        foreach (var tpl in loaded)
+        {
+            if (byId.TryGetValue(tpl.Id, out var def))
             {
-                var list = JsonSerializer.Deserialize<List<PetitionTemplate>>(File.ReadAllText(StorePath), StudioJsonOptions.Default);
-                if (list is not null && list.Count > 0) return list;
+                if (string.IsNullOrWhiteSpace(tpl.SubjectTemplate) && !string.IsNullOrWhiteSpace(def.SubjectTemplate))
+                {
+                    tpl.SubjectTemplate = def.SubjectTemplate;
+                    tpl.Category = def.Category;
+                    tpl.DateTemplate = string.IsNullOrWhiteSpace(tpl.DateTemplate) ? def.DateTemplate : tpl.DateTemplate;
+                    tpl.SignerNameTemplate = string.IsNullOrWhiteSpace(tpl.SignerNameTemplate) ? def.SignerNameTemplate : tpl.SignerNameTemplate;
+                    tpl.SignerTitleTemplate = string.IsNullOrWhiteSpace(tpl.SignerTitleTemplate) ? def.SignerTitleTemplate : tpl.SignerTitleTemplate;
+                    tpl.FooterLeftTemplate = string.IsNullOrWhiteSpace(tpl.FooterLeftTemplate) ? def.FooterLeftTemplate : tpl.FooterLeftTemplate;
+                    updated = true;
+                }
             }
         }
-        catch { }
-        return CreateBuiltInTemplates();
+
+        if (MergeBuiltInTemplates(loaded) > 0 || updated)
+        {
+            SaveAll(loaded, dataDir);
+        }
+        return loaded;
     }
 
-    public static int MergeBuiltInTemplates(List<PetitionTemplate> existing)
+    public static int MergeBuiltInTemplates(List<PetitionTemplate> current)
     {
+        var existingIds = current.Select(t => t.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int added = 0;
-        var ids = new HashSet<string>(existing.Select(t => t.Id), StringComparer.OrdinalIgnoreCase);
-        foreach (var tpl in CreateBuiltInTemplates())
+        foreach (var builtIn in CreateBuiltInTemplates())
         {
-            if (ids.Add(tpl.Id))
+            if (!existingIds.Contains(builtIn.Id))
             {
-                existing.Add(tpl);
+                current.Add(builtIn);
                 added++;
             }
         }
         return added;
     }
 
-    public static void SaveAll(List<PetitionTemplate> templates)
-    {
-        try
-        {
-            AppStoragePaths.WriteJsonAtomic(StorePath, templates);
-        }
-        catch { }
-    }
+    public static void SaveAll(IReadOnlyList<PetitionTemplate> templates, string? dataDir = null) =>
+        AppStoragePaths.WriteJsonAtomic(GetStorePath(dataDir), templates);
 }

@@ -40,7 +40,7 @@ public class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "OkulTorenStudio v2.6.0 (.NET 8)";
+        Title = "OkulTorenStudio v2.7.0 (.NET 8)";
         Width = 1520;
         Height = 910;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;

@@ -1210,4 +1210,174 @@ public class StudioCoreTests
         Assert.Contains("<rect", svg);
         Assert.Contains("data:image/png;base64,", svg);
     }
+
+    [Fact]
+    public void TimetableSolver_HybridEngine_Solves40HourMebMiddleAndHighSchoolWithLocking()
+    {
+        foreach (var ds in new[] { TimetableDataset.CreateMebMiddleSchoolSample(), TimetableDataset.CreateMebHighSchoolSample() })
+        {
+            var sol = TimetableSolver.Solve(ds, 42);
+            Assert.True(sol.Success, $"{ds.Title}: {sol.Message}");
+            Assert.Equal(160, sol.PlacedHours);
+            Assert.Equal(160, sol.TotalRequestedHours);
+            Assert.InRange(sol.SoftScore, 60, 100);
+            Assert.Empty(sol.UnplacedCourses);
+
+            var teacherSlots = new HashSet<(string, int, int)>();
+            var classSlots = new HashSet<(string, int, int)>();
+            var roomSlots = new HashSet<(string, int, int)>();
+            var tMap = ds.Teachers.ToDictionary(t => t.Id);
+
+            foreach (var p in sol.Placements)
+            {
+                Assert.True(teacherSlots.Add((p.TeacherId, p.Day, p.Hour)));
+                Assert.True(classSlots.Add((p.ClassName, p.Day, p.Hour)));
+                if (!string.IsNullOrWhiteSpace(p.RoomName))
+                    Assert.True(roomSlots.Add((p.RoomName, p.Day, p.Hour)));
+                Assert.DoesNotContain((p.Day, p.Hour), tMap[p.TeacherId].ClosedSlots);
+            }
+        }
+
+        var middle = TimetableDataset.CreateMebMiddleSchoolSample();
+        var baseSol = TimetableSolver.Solve(middle, 99);
+        var lockedTarget = baseSol.Placements[0] with { Locked = true };
+
+        var lockedSol = TimetableSolver.Solve(middle, 123, new[] { lockedTarget });
+        Assert.True(lockedSol.Success, lockedSol.Message);
+        Assert.Contains(lockedSol.Placements, p =>
+            p.Locked
+            && p.ClassName == lockedTarget.ClassName
+            && p.SubjectName == lockedTarget.SubjectName
+            && p.TeacherId == lockedTarget.TeacherId
+            && p.Day == lockedTarget.Day
+            && p.Hour == lockedTarget.Hour);
+
+        int otherHour = (lockedTarget.Hour + 1) % middle.HoursPerDay;
+        Assert.False(TimetableSolver.TrySwapOrMoveSlot(middle, lockedSol, lockedTarget.ClassName, lockedTarget.Day, lockedTarget.Hour, lockedTarget.Day, otherHour, out var lockMsg));
+        Assert.Contains("Kilitli", lockMsg);
+    }
+
+    [Fact]
+    public void PetitionModelsAndRenderer_StructuredA4PreviewAndDocxExport_WorkCorrectly()
+    {
+        var profile = new SchoolProfile
+        {
+            SchoolName = "Atatürk Anadolu Lisesi",
+            Province = "Ankara",
+            District = "Çankaya",
+            PrincipalName = "Ahmet Yılmaz",
+            PrincipalTitle = "Okul Müdürü",
+            Phone = "0312 111 22 33",
+            Address = "Atatürk Bulvarı No: 1"
+        };
+
+        var tpl = PetitionStore.CreateBuiltInTemplates()[0];
+        var vals = profile.BuildDefaultPetitionValues();
+        vals["AD_SOYAD"] = "Mehmet Demir";
+        vals["BRANS"] = "Fizik";
+        vals["MAZERET_SEBEBI"] = "Ailevi mazeret";
+        vals["BASLANGIC_TARIHI"] = "09.12.2026";
+        vals["BITIS_TARIHI"] = "11.12.2026";
+        vals["GUN_SAYISI"] = "3";
+        vals["TC_NO"] = "12345678901";
+
+        var doc = tpl.RenderStructured(vals);
+        Assert.Contains("Atatürk Anadolu Lisesi", doc.InstitutionHeader);
+        Assert.Equal("Mazeret İzni Talebi", doc.SubjectLine);
+        Assert.Equal("Mehmet Demir", doc.SignerName);
+        Assert.Contains("12345678901", doc.FooterLeftText);
+
+        using var a4Bmp = OfficialDocumentPdfRenderer.RenderPetitionA4PreviewBitmap(profile, doc, showLogo: true, width: 794);
+        Assert.Equal(794, a4Bmp.Width);
+        Assert.InRange(a4Bmp.Height, 1120, 1126);
+
+        var dir = Path.Combine(Path.GetTempPath(), $"ot_v27_pet_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var pdfPath = Path.Combine(dir, "resmi.pdf");
+            var docxPath = Path.Combine(dir, "resmi.docx");
+            Assert.True(OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, doc, pdfPath, showLogo: true));
+            Assert.True(DocxExporter.ExportStructuredPetitionDocx(profile, doc, docxPath, out var err), err);
+
+            using var zip = ZipFile.OpenRead(docxPath);
+            using var sr = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
+            var xml = sr.ReadToEnd();
+            Assert.Contains("ATATÜRK ANADOLU LİSESİ MÜDÜRLÜĞÜNE", xml);
+            Assert.Contains("Mehmet Demir", xml);
+            Assert.Contains("12345678901", xml);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void SlideRenderer_DropShadowAndThumbnail_RenderValidBitmaps()
+    {
+        var slide = SlideData.CreateBlank("Gölge Test", PagePreset.Presentation_16_9);
+        slide.Background = new BackgroundStyle { Mode = BackgroundFillMode.LinearGradient, PrimaryColor = "#FFFFFF", SecondaryColor = "#E2E8F0" };
+
+        var el = new CanvasElementData
+        {
+            Name = "Kart",
+            Type = ElementType.Shape,
+            ShapeKind = ShapeKind.RoundedRect,
+            X = 240,
+            Y = 180,
+            Width = 800,
+            Height = 360,
+            FillColor = "#1D4ED8",
+            ShadowEnabled = true,
+            ShadowBlur = 16,
+            ShadowOffsetY = 8,
+            LineHeight = 1.45,
+            LetterSpacing = 1.5,
+            Text = "Cumhuriyet Bayramı\nTören Programı",
+            FontSize = 44,
+            Bold = true,
+            TextColor = "#FFFFFF",
+            TextAlignment = "Center"
+        };
+
+        var cloned = el.Clone();
+        Assert.True(cloned.ShadowEnabled);
+        Assert.Equal(1.45, cloned.LineHeight);
+        Assert.Equal(1.5, cloned.LetterSpacing);
+
+        slide.Elements.Add(cloned);
+        using var full = SlideRenderer.RenderSlideToBitmap(slide, 960, 540);
+        using var thumb = SlideRenderer.RenderThumbnail(slide, 220);
+
+        Assert.Equal(960, full.Width);
+        Assert.Equal(540, full.Height);
+        Assert.Equal(220, thumb.Width);
+        Assert.Equal(124, thumb.Height);
+        Assert.NotEqual(full.GetPixel(0, 0), full.GetPixel(full.Width / 2, full.Height / 2));
+    }
+
+    [Fact]
+    public void OfficialDocumentPdfRenderer_LivePreviewBitmaps_RenderForTimetableExamAndDuty()
+    {
+        var profile = new SchoolProfile { SchoolName = "Örnek Anadolu Lisesi", Province = "İzmir", PrincipalName = "Selim Kaya" };
+        var ttDs = TimetableDataset.CreateMebMiddleSchoolSample();
+        var ttSol = TimetableSolver.Solve(ttDs, 42);
+        using var ttBmp = OfficialDocumentPdfRenderer.RenderTimetablePreviewBitmap(profile, ttDs, ttSol, "All", 0, 842);
+        Assert.Equal(842, ttBmp.Width);
+        Assert.True(ttBmp.Width > ttBmp.Height);
+
+        var exDs = ExamSeatingDataset.CreateSample();
+        var exSol = ExamSeatingSolver.Solve(exDs.Halls, exDs.Students);
+        using var exGridBmp = OfficialDocumentPdfRenderer.RenderExamHallPreviewBitmap(profile, exDs, exSol, 0, doorListMode: false, width: 842);
+        using var exDoorBmp = OfficialDocumentPdfRenderer.RenderExamHallPreviewBitmap(profile, exDs, exSol, 0, doorListMode: true, width: 595);
+        Assert.True(exGridBmp.Width > exGridBmp.Height);
+        Assert.True(exDoorBmp.Height > exDoorBmp.Width);
+
+        var duDs = DutyRosterDataset.CreateSample();
+        var duSol = DutyRosterSolver.Solve(duDs);
+        using var duBmp = OfficialDocumentPdfRenderer.RenderDutyRosterPreviewBitmap(profile, duDs, duSol, 842);
+        Assert.Equal(842, duBmp.Width);
+        Assert.True(duBmp.Width > duBmp.Height);
+    }
 }

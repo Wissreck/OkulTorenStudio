@@ -1,6 +1,6 @@
 using System.Globalization;
-using System.Text;
 using OkulTorenStudio.Core.Config;
+using OkulTorenStudio.Core.Petition;
 using OkulTorenStudio.Core.School;
 using OkulTorenStudio.Core.Timetable;
 using SkiaSharp;
@@ -12,381 +12,570 @@ public static class OfficialDocumentPdfRenderer
     private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
     private static readonly string[] DayNames = { "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar" };
 
-    private static SKTypeface ResolveUnicodeTypeface(bool bold = false, bool italic = false)
-    {
-        var style = new SKFontStyle(
-            bold ? SKFontStyleWeight.Bold : SKFontStyleWeight.Normal,
-            SKFontStyleWidth.Normal,
-            italic ? SKFontStyleSlant.Italic : SKFontStyleSlant.Upright);
+    // ──────────────────────────────────────────────────────────────
+    // 1. RESMİ DİLEKÇE & BELGE (Single-source A4 Canvas + PDF)
+    // ──────────────────────────────────────────────────────────────
 
-        var fm = SKFontManager.Default;
-        foreach (var family in new[] { "DejaVu Sans", "Liberation Sans", "Noto Sans", "Segoe UI", "Arial", "Ubuntu", "Inter" })
-        {
-            var tf = fm.MatchFamily(family, style);
-            if (tf is not null) return tf;
-        }
-        return SKTypeface.Default;
-    }
-
-    private static void DrawOfficialHeader(
-        SKCanvas canvas,
-        float pageW,
-        float margin,
+    public static SKBitmap RenderPetitionA4PreviewBitmap(
         SchoolProfile profile,
-        string title,
-        string subtitle)
+        RenderedPetitionDocument doc,
+        bool showLogo = true,
+        int width = 794)
     {
-        float y = margin;
-        float textLeft = margin;
-        float rightEdge = pageW - margin;
+        const float a4W = 595f;
+        const float a4H = 842f;
+        int w = Math.Clamp(width, 320, 1800);
+        int h = (int)Math.Round(w * (a4H / a4W));
 
-        // Optional school logo on top-left
-        if (!string.IsNullOrWhiteSpace(profile.LogoBase64))
-        {
-            try
-            {
-                var bytes = Convert.FromBase64String(profile.LogoBase64);
-                using var logoBmp = SKBitmap.Decode(bytes);
-                if (logoBmp is not null)
-                {
-                    const float box = 42f;
-                    float scale = Math.Min(box / Math.Max(1, logoBmp.Width), box / Math.Max(1, logoBmp.Height));
-                    float dw = logoBmp.Width * scale;
-                    float dh = logoBmp.Height * scale;
-                    using var lp = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-                    canvas.DrawBitmap(logoBmp, new SKRect(margin, y - 4f, margin + dw, y - 4f + dh), lp);
-                    textLeft = margin + dw + 12f;
-                }
-            }
-            catch { }
-        }
-
-        using var tfRegular = ResolveUnicodeTypeface(bold: false);
-        using var tfBold = ResolveUnicodeTypeface(bold: true);
-        using var schoolPaint = new SKPaint { IsAntialias = true, Typeface = tfBold, TextSize = 9.5f, Color = new SKColor(0x47, 0x55, 0x69) };
-        using var titlePaint = new SKPaint { IsAntialias = true, Typeface = tfBold, TextSize = 13.5f, Color = new SKColor(0x0F, 0x17, 0x2A) };
-        using var subPaint = new SKPaint { IsAntialias = true, Typeface = tfRegular, TextSize = 9f, Color = new SKColor(0x47, 0x55, 0x69) };
-
-        var schoolLine = profile.IsConfigured
-            ? $"{profile.SchoolName.ToUpper(TrCulture)}{(string.IsNullOrWhiteSpace(profile.District) ? "" : $"  •  {profile.District}/{profile.Province}")}"
-            : "T.C. MİLLÎ EĞİTİM BAKANLIĞI";
-
-        canvas.DrawText(schoolLine, textLeft, y + 8f, schoolPaint);
-        canvas.DrawText(title, textLeft, y + 24f, titlePaint);
-        if (!string.IsNullOrWhiteSpace(subtitle))
-        {
-            canvas.DrawText(subtitle, textLeft, y + 37f, subPaint);
-        }
-
-        // Right-aligned date & academic year
-        var yearText = string.IsNullOrWhiteSpace(profile.AcademicYear)
-            ? SchoolProfile.GetDefaultAcademicYear()
-            : profile.AcademicYear;
-        var right1 = $"{yearText} Eğitim Yılı";
-        var right2 = $"Tarih: {DateTime.Now:dd.MM.yyyy}";
-        canvas.DrawText(right1, rightEdge - subPaint.MeasureText(right1), y + 10f, subPaint);
-        canvas.DrawText(right2, rightEdge - subPaint.MeasureText(right2), y + 23f, subPaint);
-
-        using var rulePaint = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), StrokeWidth = 1.4f };
-        canvas.DrawLine(margin, y + 45f, rightEdge, y + 45f, rulePaint);
-    }
-
-    private static void DrawApprovalSignature(
-        SKCanvas canvas,
-        float pageW,
-        float y,
-        float margin,
-        SchoolProfile profile,
-        string? leftNote = null)
-    {
-        using var tfRegular = ResolveUnicodeTypeface(bold: false);
-        using var tfBold = ResolveUnicodeTypeface(bold: true);
-        using var pReg = new SKPaint { IsAntialias = true, Typeface = tfRegular, TextSize = 9.5f, Color = new SKColor(0x33, 0x41, 0x55) };
-        using var pBold = new SKPaint { IsAntialias = true, Typeface = tfBold, TextSize = 10f, Color = new SKColor(0x0F, 0x17, 0x2A) };
-
-        if (!string.IsNullOrWhiteSpace(leftNote))
-        {
-            canvas.DrawText(leftNote, margin, y + 14f, pReg);
-        }
-
-        float centerX = pageW - margin - 88f;
-        var approval = "Uygundur";
-        var dateLine = $"{DateTime.Now:dd.MM.yyyy}";
-        var principalName = string.IsNullOrWhiteSpace(profile.PrincipalName) ? "........................" : profile.PrincipalName.Trim();
-        var principalTitle = string.IsNullOrWhiteSpace(profile.PrincipalTitle) ? "Okul Müdürü" : profile.PrincipalTitle.Trim();
-
-        canvas.DrawText(approval, centerX - pReg.MeasureText(approval) / 2f, y + 10f, pReg);
-        canvas.DrawText(dateLine, centerX - pReg.MeasureText(dateLine) / 2f, y + 23f, pReg);
-        canvas.DrawText(principalName, centerX - pBold.MeasureText(principalName) / 2f, y + 42f, pBold);
-        canvas.DrawText(principalTitle, centerX - pReg.MeasureText(principalTitle) / 2f, y + 54f, pReg);
-    }
-
-    private static void DrawFooter(SKCanvas canvas, float pageW, float pageH, float margin, SchoolProfile profile, int pageNum)
-    {
-        using var tf = ResolveUnicodeTypeface();
-        using var p = new SKPaint { IsAntialias = true, Typeface = tf, TextSize = 8f, Color = new SKColor(0x64, 0x74, 0x8B) };
-        float y = pageH - 18f;
-
-        var leftParts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(profile.Phone)) leftParts.Add($"Tel: {profile.Phone}");
-        if (!string.IsNullOrWhiteSpace(profile.Email)) leftParts.Add(profile.Email);
-        if (!string.IsNullOrWhiteSpace(profile.Website)) leftParts.Add(profile.Website);
-        var leftText = leftParts.Count > 0 ? string.Join("  •  ", leftParts) : "OkulTorenStudio Resmî Çıktı";
-        canvas.DrawText(leftText, margin, y, p);
-
-        var pg = $"Sayfa {pageNum}";
-        canvas.DrawText(pg, pageW - margin - p.MeasureText(pg), y, p);
+        var bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+        canvas.Save();
+        canvas.Scale(w / a4W, h / a4H);
+        DrawFormalA4PetitionPage(canvas, a4W, a4H, profile, doc, showLogo, 0, out _);
+        canvas.Restore();
+        return bmp;
     }
 
     public static bool ExportOfficialPetitionPdf(
         SchoolProfile profile,
         string docTitle,
-        string renderedHeader,
-        string renderedBody,
+        string institutionHeader,
+        string bodyText,
         string filePath)
     {
-        var full = Path.GetFullPath(filePath);
-        var parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        var doc = new RenderedPetitionDocument(
+            DocumentTitle: docTitle,
+            InstitutionHeader: institutionHeader,
+            SubjectLine: docTitle,
+            DateLine: DateTime.Now.ToString("dd.MM.yyyy"),
+            BodyText: bodyText,
+            SignerName: profile.PrincipalName,
+            SignerTitle: profile.PrincipalTitle,
+            FooterLeftText: string.IsNullOrWhiteSpace(profile.Phone) ? profile.Address : $"Tel: {profile.Phone}");
+        return ExportOfficialPetitionPdf(profile, doc, filePath, showLogo: true);
+    }
 
-        using var fs = new FileStream(full, FileMode.Create, FileAccess.Write);
-        using var doc = SKDocument.CreatePdf(fs);
-
-        const float pageW = 595f;
-        const float pageH = 842f;
-        const float margin = 52f;
-        float maxW = pageW - margin * 2;
-
-        using var tfReg = ResolveUnicodeTypeface(bold: false);
-        using var tfBold = ResolveUnicodeTypeface(bold: true);
-        using var hdrPaint = new SKPaint { IsAntialias = true, Typeface = tfBold, TextSize = 12f, Color = new SKColor(0x0F, 0x17, 0x2A) };
-        using var bodyPaint = new SKPaint { IsAntialias = true, Typeface = tfReg, TextSize = 10.5f, Color = new SKColor(0x1E, 0x29, 0x3B) };
-
-        var bodyLines = WrapLines(renderedBody ?? string.Empty, bodyPaint, maxW);
-        int idx = 0;
-        int pageNum = 0;
-        bool firstPage = true;
-
-        while (idx < bodyLines.Count || firstPage)
+    public static bool ExportOfficialPetitionPdf(
+        SchoolProfile profile,
+        RenderedPetitionDocument doc,
+        string filePath,
+        bool showLogo = true)
+    {
+        try
         {
-            pageNum++;
-            using var canvas = doc.BeginPage(pageW, pageH);
-            canvas.Clear(SKColors.White);
+            var full = Path.GetFullPath(filePath);
+            var dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            float y = margin;
-            if (firstPage)
+            const float pageW = 595f;
+            const float pageH = 842f;
+            var temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+
+            using (var pdf = SKDocument.CreatePdf(temp))
             {
-                if (!string.IsNullOrWhiteSpace(profile.LogoBase64))
+                int page = 0;
+                while (true)
                 {
-                    try
-                    {
-                        var bytes = Convert.FromBase64String(profile.LogoBase64);
-                        using var logoBmp = SKBitmap.Decode(bytes);
-                        if (logoBmp is not null)
-                        {
-                            float scale = Math.Min(44f / logoBmp.Width, 44f / logoBmp.Height);
-                            float dw = logoBmp.Width * scale;
-                            float dh = logoBmp.Height * scale;
-                            using var lp = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-                            canvas.DrawBitmap(logoBmp, new SKRect(margin, y, margin + dw, y + dh), lp);
-                        }
-                    }
-                    catch { }
+                    using var canvas = pdf.BeginPage(pageW, pageH);
+                    canvas.Clear(SKColors.White);
+                    bool more = DrawFormalA4PetitionPage(canvas, pageW, pageH, profile, doc, showLogo, page, out int consumed);
+                    pdf.EndPage();
+                    if (!more || consumed == 0) break;
+                    page++;
+                    if (page > 12) break;
                 }
+                pdf.Close();
+            }
 
-                var hdrLines = (renderedHeader ?? string.Empty).Replace("\r\n", "\n").Split('\n');
-                foreach (var hl in hdrLines)
+            File.Move(temp, full, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool DrawFormalA4PetitionPage(
+        SKCanvas canvas,
+        float pageW,
+        float pageH,
+        SchoolProfile profile,
+        RenderedPetitionDocument doc,
+        bool showLogo,
+        int pageIndex,
+        out int totalLinesDrawn)
+    {
+        totalLinesDrawn = 0;
+        const float marginX = 56f;
+        const float marginTop = 48f;
+        const float marginBottom = 46f;
+        float contentW = pageW - marginX * 2f;
+
+        using var hdrPaint = new SKPaint
+        {
+            Color = new SKColor(0x0F, 0x17, 0x2A),
+            IsAntialias = true,
+            Typeface = SlideRenderer.ResolveTypeface(null, true, false),
+            TextSize = 12.2f
+        };
+        using var boldPaint = new SKPaint
+        {
+            Color = new SKColor(0x0F, 0x17, 0x2A),
+            IsAntialias = true,
+            Typeface = SlideRenderer.ResolveTypeface(null, true, false),
+            TextSize = 10.6f
+        };
+        using var bodyPaint = new SKPaint
+        {
+            Color = new SKColor(0x1E, 0x29, 0x3B),
+            IsAntialias = true,
+            Typeface = SlideRenderer.ResolveTypeface(null, false, false),
+            TextSize = 10.8f
+        };
+        using var mutedPaint = new SKPaint
+        {
+            Color = new SKColor(0x47, 0x55, 0x69),
+            IsAntialias = true,
+            Typeface = SlideRenderer.ResolveTypeface(null, false, false),
+            TextSize = 9.5f
+        };
+        using var rulePaint = new SKPaint
+        {
+            Color = new SKColor(0xCB, 0xD5, 0xE1),
+            StrokeWidth = 0.9f
+        };
+
+        float y = marginTop;
+
+        if (pageIndex == 0)
+        {
+            if (showLogo && TryLoadLogoBitmap(profile, out var logoBmp) && logoBmp is not null)
+            {
+                using (logoBmp)
                 {
-                    var t = hl.Trim();
-                    if (t.Length == 0) continue;
-                    float tw = hdrPaint.MeasureText(t);
-                    canvas.DrawText(t, (pageW - tw) / 2f, y + 14f, hdrPaint);
+                    const float logoSize = 38f;
+                    var dest = new SKRect(pageW * 0.5f - logoSize * 0.5f, y, pageW * 0.5f + logoSize * 0.5f, y + logoSize);
+                    canvas.DrawBitmap(logoBmp, dest, new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High });
+                    y += logoSize + 10f;
+                }
+            }
+
+            // Centered uppercase Makam Başlığı
+            var hdrText = (doc.InstitutionHeader ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(hdrText) && profile.IsConfigured)
+            {
+                hdrText = $"{profile.SchoolName} MÜDÜRLÜĞÜNE";
+            }
+            foreach (var rawLine in hdrText.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                foreach (var wline in WrapParagraph(rawLine.ToUpper(TrCulture), hdrPaint, contentW))
+                {
+                    float lw = hdrPaint.MeasureText(wline);
+                    canvas.DrawText(wline, (pageW - lw) * 0.5f, y + 12f, hdrPaint);
                     y += 17f;
                 }
-
-                y = Math.Max(y + 8f, margin + 52f);
-                using var rule = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), StrokeWidth = 1f };
-                canvas.DrawLine(margin, y, pageW - margin, y, rule);
-                y += 22f;
-                firstPage = false;
             }
 
-            while (idx < bodyLines.Count && y < pageH - margin - 26f)
+            y += 14f;
+            canvas.DrawLine(marginX, y, pageW - marginX, y, rulePaint);
+            y += 20f;
+
+            // Left: Konu | Right: Tarih
+            float subjEndY = y;
+            if (!string.IsNullOrWhiteSpace(doc.DateLine))
             {
-                canvas.DrawText(bodyLines[idx], margin, y, bodyPaint);
-                y += 15.5f;
-                idx++;
+                string dText = doc.DateLine.Trim();
+                float dw = bodyPaint.MeasureText(dText);
+                canvas.DrawText(dText, pageW - marginX - dw, y, bodyPaint);
             }
 
-            DrawFooter(canvas, pageW, pageH, margin, profile, pageNum);
-            doc.EndPage();
+            if (!string.IsNullOrWhiteSpace(doc.SubjectLine))
+            {
+                string prefix = "Konu: ";
+                float pw = boldPaint.MeasureText(prefix);
+                canvas.DrawText(prefix, marginX, y, boldPaint);
+
+                float availSubjW = contentW - pw - 105f;
+                var subjLines = WrapParagraph(doc.SubjectLine, bodyPaint, Math.Max(180f, availSubjW));
+                float sy = y;
+                foreach (var sl in subjLines)
+                {
+                    canvas.DrawText(sl, marginX + pw, sy, bodyPaint);
+                    sy += 15f;
+                }
+                subjEndY = Math.Max(y + 16f, sy);
+            }
+            else
+            {
+                subjEndY = y + 16f;
+            }
+
+            y = subjEndY + 18f;
+        }
+        else
+        {
+            canvas.DrawText($"{doc.DocumentTitle} (Devam - Sayfa {pageIndex + 1})", marginX, y + 10f, mutedPaint);
+            y += 24f;
         }
 
-        doc.Close();
-        return true;
+        // Flatten body paragraphs into formatted lines with indent metadata
+        var formattedLines = BuildPetitionLines(doc.BodyText, bodyPaint, contentW);
+        const float lineStep = 17.2f;
+        const float bottomReserveForSignature = 148f;
+
+        // Calculate slice for multi-page PDF support
+        int linesPerFirstPage = Math.Max(4, (int)((pageH - marginBottom - bottomReserveForSignature - y) / lineStep));
+        int linesPerExtraPage = Math.Max(8, (int)((pageH - marginBottom - bottomReserveForSignature - 72f) / lineStep));
+        int startIdx = pageIndex == 0 ? 0 : linesPerFirstPage + (pageIndex - 1) * linesPerExtraPage;
+        int capacity = pageIndex == 0 ? linesPerFirstPage : linesPerExtraPage;
+        int endIdx = Math.Min(formattedLines.Count, startIdx + capacity);
+
+        for (int i = startIdx; i < endIdx; i++)
+        {
+            var (text, indentPx) = formattedLines[i];
+            if (!string.IsNullOrEmpty(text))
+            {
+                canvas.DrawText(text, marginX + indentPx, y, bodyPaint);
+            }
+            y += lineStep;
+            totalLinesDrawn++;
+        }
+
+        bool hasMorePages = endIdx < formattedLines.Count;
+
+        if (!hasMorePages)
+        {
+            float sigStartY = Math.Max(y + 24f, pageH - marginBottom - 122f);
+            float sigColLeft = pageW - marginX - 185f;
+            float sigColWidth = 185f;
+
+            if (!string.IsNullOrWhiteSpace(doc.DateLine))
+            {
+                float dw = mutedPaint.MeasureText(doc.DateLine);
+                canvas.DrawText(doc.DateLine, sigColLeft + (sigColWidth - dw) * 0.5f, sigStartY, mutedPaint);
+                sigStartY += 18f;
+            }
+
+            // İmza space / subtle guide
+            string signWord = "İmza";
+            float sw = mutedPaint.MeasureText(signWord);
+            canvas.DrawText(signWord, sigColLeft + (sigColWidth - sw) * 0.5f, sigStartY, mutedPaint);
+            sigStartY += 26f;
+
+            if (!string.IsNullOrWhiteSpace(doc.SignerName))
+            {
+                var nameLines = WrapParagraph(doc.SignerName, boldPaint, sigColWidth + 20f);
+                foreach (var nl in nameLines)
+                {
+                    float nw = boldPaint.MeasureText(nl);
+                    canvas.DrawText(nl, sigColLeft + (sigColWidth - nw) * 0.5f, sigStartY, boldPaint);
+                    sigStartY += 15f;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(doc.SignerTitle))
+            {
+                var titleLines = WrapParagraph(doc.SignerTitle, bodyPaint, sigColWidth + 20f);
+                foreach (var tl in titleLines)
+                {
+                    float tw = bodyPaint.MeasureText(tl);
+                    canvas.DrawText(tl, sigColLeft + (sigColWidth - tw) * 0.5f, sigStartY, bodyPaint);
+                    sigStartY += 14f;
+                }
+            }
+
+            // Bottom-left Adres / Ekler / İletişim
+            if (!string.IsNullOrWhiteSpace(doc.FooterLeftText))
+            {
+                var footerLines = new List<string>();
+                foreach (var raw in doc.FooterLeftText.Replace("\r\n", "\n").Split('\n'))
+                {
+                    footerLines.AddRange(WrapParagraph(raw, mutedPaint, contentW - 200f));
+                }
+                float fy = pageH - marginBottom - 18f - (footerLines.Count * 13.5f);
+                fy = Math.Max(y + 18f, Math.Min(fy, pageH - marginBottom - 26f));
+                foreach (var fl in footerLines.Take(4))
+                {
+                    canvas.DrawText(fl, marginX, fy, mutedPaint);
+                    fy += 13.5f;
+                }
+            }
+        }
+
+        DrawFooter(canvas, pageW, pageH, profile, pageIndex + 1);
+        return hasMorePages;
+    }
+
+    private static List<(string Line, float IndentPx)> BuildPetitionLines(string? bodyText, SKPaint paint, float maxWidth)
+    {
+        var result = new List<(string, float)>();
+        if (string.IsNullOrWhiteSpace(bodyText)) return result;
+
+        var paragraphs = bodyText.Replace("\r\n", "\n").Split('\n');
+        foreach (var rawPara in paragraphs)
+        {
+            if (string.IsNullOrWhiteSpace(rawPara))
+            {
+                result.Add((string.Empty, 0f));
+                continue;
+            }
+
+            bool isFormFieldLine = rawPara.Contains(':') && rawPara.IndexOf(':') < 28;
+            float firstIndent = isFormFieldLine ? 0f : 26f;
+
+            var words = rawPara.Split(' ');
+            var line = string.Empty;
+            bool first = true;
+
+            foreach (var word in words)
+            {
+                float limit = first ? maxWidth - firstIndent : maxWidth;
+                var candidate = string.IsNullOrEmpty(line) ? word : line + " " + word;
+                if (paint.MeasureText(candidate) <= limit)
+                {
+                    line = candidate;
+                }
+                else
+                {
+                    result.Add((line, first ? firstIndent : 0f));
+                    first = false;
+                    line = word;
+                }
+            }
+            if (!string.IsNullOrEmpty(line))
+            {
+                result.Add((line, first ? firstIndent : 0f));
+            }
+        }
+        return result;
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    // 2. HAFTALIK DERS PROGRAMI (Single-source Landscape A4 + PDF)
+    // ──────────────────────────────────────────────────────────────
+
+    public static List<string> GetTimetablePageTargets(TimetableDataset ds, TimetableSolution sol, string? filterKey)
+    {
+        if (!string.IsNullOrWhiteSpace(filterKey) &&
+            !string.Equals(filterKey, "All", StringComparison.OrdinalIgnoreCase))
+        {
+            return new List<string> { filterKey };
+        }
+
+        var classes = ds.Classes
+            .Concat(sol.Placements.Select(p => p.ClassName))
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(s => s)
+            .ToList();
+        return classes.Count > 0 ? classes : new List<string> { "Genel" };
+    }
+
+    public static SKBitmap RenderTimetablePreviewBitmap(
+        SchoolProfile profile,
+        TimetableDataset ds,
+        TimetableSolution sol,
+        string? filterKey = null,
+        int pageIndex = 0,
+        int width = 1040)
+    {
+        const float pageW = 842f;
+        const float pageH = 595f;
+        int w = Math.Clamp(width, 400, 1800);
+        int h = (int)Math.Round(w * (pageH / pageW));
+
+        var bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+        canvas.Save();
+        canvas.Scale(w / pageW, h / pageH);
+
+        var targets = GetTimetablePageTargets(ds, sol, filterKey);
+        int clamped = Math.Clamp(pageIndex, 0, Math.Max(0, targets.Count - 1));
+        DrawTimetableSinglePage(canvas, pageW, pageH, profile, ds, sol, targets[clamped], clamped + 1);
+
+        canvas.Restore();
+        return bmp;
     }
 
     public static bool ExportTimetablePdf(
         SchoolProfile profile,
         TimetableDataset ds,
         TimetableSolution sol,
-        string scopeMode,
+        string? filterKey,
         string filePath)
     {
-        var full = Path.GetFullPath(filePath);
-        var parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-
-        using var fs = new FileStream(full, FileMode.Create, FileAccess.Write);
-        using var doc = SKDocument.CreatePdf(fs);
-        const float pageW = 842f;
-        const float pageH = 595f;
-        const float margin = 36f;
-
-        var teacherMap = ds.Teachers.ToDictionary(t => t.Id, t => t.Name);
-        int pageNum = 0;
-
-        bool includeClasses = !string.Equals(scopeMode, "Teachers", StringComparison.OrdinalIgnoreCase);
-        bool includeTeachers = string.Equals(scopeMode, "Teachers", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(scopeMode, "All", StringComparison.OrdinalIgnoreCase);
-
-        if (includeClasses)
+        try
         {
-            foreach (var cls in ds.Classes)
+            var full = Path.GetFullPath(filePath);
+            var dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            const float pageW = 842f;
+            const float pageH = 595f;
+            var targets = GetTimetablePageTargets(ds, sol, filterKey);
+            var temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+
+            using (var pdf = SKDocument.CreatePdf(temp))
             {
-                pageNum++;
-                int totalHrs = sol.Placements.Count(p => p.ClassName == cls);
-                DrawTimetableMatrixPage(doc, pageW, pageH, margin, profile, ds,
-                    $"{ds.Title} — {cls} Sınıfı",
-                    $"Sınıf Ders Programı  •  Haftalık Toplam: {totalHrs} saat",
-                    (d, h) =>
-                    {
-                        var p = sol.Placements.FirstOrDefault(x => x.ClassName == cls && x.Day == d && x.Hour == h);
-                        if (p is null) return ("—", string.Empty);
-                        var tName = teacherMap.TryGetValue(p.TeacherId, out var n) ? n : p.TeacherId;
-                        var l2 = string.IsNullOrWhiteSpace(p.RoomName) ? tName : $"{tName} [{p.RoomName}]";
-                        return (p.SubjectName, l2);
-                    },
-                    $"Sınıf: {cls}  •  Haftalık Ders Yükü: {totalHrs} saat",
-                    pageNum);
+                for (int idx = 0; idx < targets.Count; idx++)
+                {
+                    using var canvas = pdf.BeginPage(pageW, pageH);
+                    canvas.Clear(SKColors.White);
+                    DrawTimetableSinglePage(canvas, pageW, pageH, profile, ds, sol, targets[idx], idx + 1);
+                    pdf.EndPage();
+                }
+                pdf.Close();
             }
-        }
 
-        if (includeTeachers)
+            File.Move(temp, full, overwrite: true);
+            return true;
+        }
+        catch
         {
-            foreach (var t in ds.Teachers)
-            {
-                pageNum++;
-                int totalHrs = sol.Placements.Count(p => p.TeacherId == t.Id);
-                DrawTimetableMatrixPage(doc, pageW, pageH, margin, profile, ds,
-                    $"{ds.Title} — {t.Name}",
-                    $"Öğretmen Ders Programı{(string.IsNullOrWhiteSpace(t.Branch) ? "" : $" ({t.Branch})")}  •  Haftalık: {totalHrs} saat",
-                    (d, h) =>
-                    {
-                        var p = sol.Placements.FirstOrDefault(x => x.TeacherId == t.Id && x.Day == d && x.Hour == h);
-                        if (p is null) return ("—", string.Empty);
-                        var l2 = string.IsNullOrWhiteSpace(p.RoomName) ? p.SubjectName : $"{p.SubjectName} [{p.RoomName}]";
-                        return (p.ClassName, l2);
-                    },
-                    $"Öğretmen: {t.Name}  •  Haftalık Ders: {totalHrs} saat",
-                    pageNum);
-            }
+            return false;
         }
-
-        if (pageNum == 0)
-        {
-            using var canvas = doc.BeginPage(pageW, pageH);
-            canvas.Clear(SKColors.White);
-            doc.EndPage();
-        }
-
-        doc.Close();
-        return true;
     }
 
-    private static void DrawTimetableMatrixPage(
-        SKDocument doc,
+    private static void DrawTimetableSinglePage(
+        SKCanvas canvas,
         float pageW,
         float pageH,
-        float margin,
         SchoolProfile profile,
         TimetableDataset ds,
-        string pageTitle,
-        string subtitle,
-        Func<int, int, (string Line1, string Line2)> cellSelector,
-        string leftNote,
+        TimetableSolution sol,
+        string target,
         int pageNum)
     {
-        using var canvas = doc.BeginPage(pageW, pageH);
-        canvas.Clear(SKColors.White);
-        DrawOfficialHeader(canvas, pageW, margin, profile, pageTitle, subtitle);
+        bool isTeacherMode = target.StartsWith("Teacher:", StringComparison.OrdinalIgnoreCase);
+        string targetId = isTeacherMode ? target["Teacher:".Length..] : target;
+        var teacherObj = isTeacherMode ? ds.Teachers.FirstOrDefault(t => t.Id == targetId) : null;
+        string displayName = isTeacherMode
+            ? $"ÖĞRETMEN DERS PROGRAMI — {(teacherObj?.Name ?? targetId).ToUpper(TrCulture)}"
+            : $"SINIF HAFTALIK DERS PROGRAMI — {target.ToUpper(TrCulture)}";
 
-        using var tfReg = ResolveUnicodeTypeface(false);
-        using var tfBold = ResolveUnicodeTypeface(true);
-        using var thPaint = new SKPaint { IsAntialias = true, Typeface = tfBold, TextSize = 9.5f, Color = SKColors.White };
-        using var c1Paint = new SKPaint { IsAntialias = true, Typeface = tfBold, TextSize = 9f, Color = new SKColor(0x0F, 0x17, 0x2A) };
-        using var c2Paint = new SKPaint { IsAntialias = true, Typeface = tfReg, TextSize = 7.8f, Color = new SKColor(0x47, 0x55, 0x69) };
-        using var borderPaint = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.8f };
-        using var hdrFill = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), Style = SKPaintStyle.Fill };
-        using var zebraFill = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill };
+        var tMap = ds.Teachers.ToDictionary(t => t.Id, t => t.Name);
+        float y = DrawOfficialHeader(canvas, pageW, profile, displayName, ds.Title);
 
-        float topY = margin + 56f;
-        float tableW = pageW - margin * 2;
         int days = Math.Clamp(ds.NumDays, 1, 7);
         int hours = Math.Clamp(ds.HoursPerDay, 1, 14);
-        float firstColW = 58f;
-        float dayColW = (tableW - firstColW) / days;
-        float hdrH = 26f;
-        float availH = pageH - topY - 96f;
-        float rowH = Math.Clamp((availH - hdrH) / hours, 24f, 44f);
+        const float marginX = 34f;
+        float tableW = pageW - marginX * 2f;
+        float hourColW = 58f;
+        float dayColW = (tableW - hourColW) / days;
+        float headerH = 26f;
+        float availH = pageH - y - 78f;
+        float rowH = Math.Clamp(availH / hours, 28f, 52f);
 
-        // Header Row
-        canvas.DrawRect(margin, topY, tableW, hdrH, hdrFill);
-        canvas.DrawRect(margin, topY, tableW, hdrH, borderPaint);
-        canvas.DrawText("Saat", margin + 12f, topY + 17f, thPaint);
+        using var hdrBg = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), Style = SKPaintStyle.Fill };
+        using var rowHourBg = new SKPaint { Color = new SKColor(0xF1, 0xF5, 0xF9), Style = SKPaintStyle.Fill };
+        using var emptyCellBg = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill };
+        using var borderP = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.8f };
+        using var hdrTextP = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.5f };
+        using var subjP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.6f };
+        using var subP = new SKPaint { Color = new SKColor(0x33, 0x41, 0x55), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 7.6f };
+        using var hourP = new SKPaint { Color = new SKColor(0x33, 0x41, 0x55), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.8f };
+
+        canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + headerH), hdrBg);
+        canvas.DrawRect(new SKRect(marginX, y, marginX + hourColW, y + headerH), borderP);
+        canvas.DrawText("Saat", marginX + 16f, y + 17f, hdrTextP);
+
         for (int d = 0; d < days; d++)
         {
-            float cx = margin + firstColW + d * dayColW;
-            canvas.DrawLine(cx, topY, cx, topY + hdrH, borderPaint);
-            var dn = DayNames[d % 7];
-            canvas.DrawText(dn, cx + (dayColW - thPaint.MeasureText(dn)) / 2f, topY + 17f, thPaint);
+            float cx = marginX + hourColW + d * dayColW;
+            canvas.DrawRect(new SKRect(cx, y, cx + dayColW, y + headerH), borderP);
+            string dName = DayNames[d % DayNames.Length];
+            float tw = hdrTextP.MeasureText(dName);
+            canvas.DrawText(dName, cx + (dayColW - tw) * 0.5f, y + 17f, hdrTextP);
         }
+        y += headerH;
 
-        // Body Rows
-        float y = topY + hdrH;
         for (int h = 0; h < hours; h++)
         {
-            if (h % 2 == 1) canvas.DrawRect(margin, y, tableW, rowH, zebraFill);
-            canvas.DrawRect(margin, y, tableW, rowH, borderPaint);
-
-            var hourLabel = $"{h + 1}. Ders";
-            canvas.DrawText(hourLabel, margin + 8f, y + rowH * 0.58f, c1Paint);
+            var hRect = new SKRect(marginX, y, marginX + hourColW, y + rowH);
+            canvas.DrawRect(hRect, rowHourBg);
+            canvas.DrawRect(hRect, borderP);
+            string hLabel = $"{h + 1}. Ders";
+            float hlw = hourP.MeasureText(hLabel);
+            canvas.DrawText(hLabel, hRect.Left + (hourColW - hlw) * 0.5f, hRect.MidY + 3f, hourP);
 
             for (int d = 0; d < days; d++)
             {
-                float cx = margin + firstColW + d * dayColW;
-                canvas.DrawLine(cx, y, cx, y + rowH, borderPaint);
-                var (l1, l2) = cellSelector(d, h);
-                var fit1 = FitText(l1, c1Paint, dayColW - 10f);
-                var fit2 = FitText(l2, c2Paint, dayColW - 10f);
+                float cx = marginX + hourColW + d * dayColW;
+                var cellRect = new SKRect(cx, y, cx + dayColW, y + rowH);
 
-                if (string.IsNullOrEmpty(fit2))
+                var placement = isTeacherMode
+                    ? sol.Placements.FirstOrDefault(p => p.TeacherId == targetId && p.Day == d && p.Hour == h)
+                    : sol.Placements.FirstOrDefault(p => p.ClassName == target && p.Day == d && p.Hour == h);
+
+                if (placement is not null)
                 {
-                    canvas.DrawText(fit1, cx + 6f, y + rowH * 0.58f, c1Paint);
+                    var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(placement.SubjectName, placement.ColorHex);
+                    var bgClr = SKColor.TryParse(bgHex, out var c1) ? c1 : new SKColor(0xEB, 0xF5, 0xFF);
+                    var accClr = SKColor.TryParse(accHex, out var c2) ? c2 : new SKColor(0x1D, 0x4E, 0xD8);
+                    using var fillP = new SKPaint { Color = bgClr, Style = SKPaintStyle.Fill };
+                    using var barP = new SKPaint { Color = accClr, Style = SKPaintStyle.Fill };
+                    canvas.DrawRect(cellRect, fillP);
+                    canvas.DrawRect(new SKRect(cx, y, cx + 3f, y + rowH), barP);
+
+                    string line1 = FitText(placement.SubjectName, subjP, dayColW - 10f);
+                    string line2 = isTeacherMode
+                        ? FitText(placement.ClassName + (string.IsNullOrWhiteSpace(placement.RoomName) ? "" : $" • {placement.RoomName}"), subP, dayColW - 10f)
+                        : FitText((tMap.GetValueOrDefault(placement.TeacherId, "")) + (string.IsNullOrWhiteSpace(placement.RoomName) ? "" : $" • {placement.RoomName}"), subP, dayColW - 10f);
+
+                    canvas.DrawText(line1, cx + 6f, y + rowH * 0.43f, subjP);
+                    canvas.DrawText(line2, cx + 6f, y + rowH * 0.78f, subP);
                 }
                 else
                 {
-                    canvas.DrawText(fit1, cx + 6f, y + rowH * 0.44f, c1Paint);
-                    canvas.DrawText(fit2, cx + 6f, y + rowH * 0.78f, c2Paint);
+                    canvas.DrawRect(cellRect, emptyCellBg);
                 }
-            }
 
+                canvas.DrawRect(cellRect, borderP);
+            }
             y += rowH;
         }
 
-        DrawApprovalSignature(canvas, pageW, y + 12f, margin, profile, leftNote);
-        DrawFooter(canvas, pageW, pageH, margin, profile, pageNum);
-        doc.EndPage();
+        DrawApprovalSignature(canvas, pageW, pageH - 64f, profile);
+        DrawFooter(canvas, pageW, pageH, profile, pageNum);
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    // 3. KELEBEK ORTAK SINAV OTURMA PLANI + KAPI LİSTESİ
+    // ──────────────────────────────────────────────────────────────
+
+    public static SKBitmap RenderExamHallPreviewBitmap(
+        SchoolProfile profile,
+        ExamSeatingDataset ds,
+        ExamSeatingResult res,
+        int hallIndex = 0,
+        bool doorListMode = false,
+        int width = 1040)
+    {
+        float pageW = doorListMode ? 595f : 842f;
+        float pageH = doorListMode ? 842f : 595f;
+        int w = Math.Clamp(width, 400, 1800);
+        int h = (int)Math.Round(w * (pageH / pageW));
+
+        var bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+        canvas.Save();
+        canvas.Scale(w / pageW, h / pageH);
+
+        if (ds.Halls.Count > 0)
+        {
+            var hall = ds.Halls[Math.Clamp(hallIndex, 0, ds.Halls.Count - 1)];
+            if (doorListMode)
+                DrawExamDoorListPage(canvas, pageW, pageH, profile, ds, res, hall, hallIndex + 1);
+            else
+                DrawExamSeatingHallPage(canvas, pageW, pageH, profile, ds, res, hall, hallIndex + 1);
+        }
+
+        canvas.Restore();
+        return bmp;
     }
 
     public static bool ExportExamSeatingPdf(
@@ -395,173 +584,182 @@ public static class OfficialDocumentPdfRenderer
         ExamSeatingResult res,
         string filePath)
     {
-        var full = Path.GetFullPath(filePath);
-        var parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-
-        using var fs = new FileStream(full, FileMode.Create, FileAccess.Write);
-        using var doc = SKDocument.CreatePdf(fs);
-        using var tfReg = ResolveUnicodeTypeface(false);
-        using var tfBold = ResolveUnicodeTypeface(true);
-
-        int pageNum = 0;
-        foreach (var hall in ds.Halls)
+        try
         {
-            // PAGE 1: Visual Seating Chart (Landscape)
-            pageNum++;
-            const float lW = 842f, lH = 595f, lMargin = 34f;
-            var seats = res.Assignments.Where(a => a.HallName == hall.Name).ToList();
+            var full = Path.GetFullPath(filePath);
+            var dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            using (var canvas = doc.BeginPage(lW, lH))
+            var temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+            using (var pdf = SKDocument.CreatePdf(temp))
             {
-                canvas.Clear(SKColors.White);
-                var sub = $"{ds.ExamDate}  {ds.SessionTime}  {(string.IsNullOrWhiteSpace(ds.SubjectName) ? "" : $"•  {ds.SubjectName}  ")}•  Doluluk: {seats.Count}/{hall.Capacity}";
-                DrawOfficialHeader(canvas, lW, lMargin, profile, $"{ds.ExamTitle} — {hall.Name} Oturma Planı", sub);
-
-                // Board bar
-                float boardY = lMargin + 54f;
-                using var boardFill = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true };
-                using var boardTxt = new SKPaint { Color = SKColors.White, Typeface = tfBold, TextSize = 9.5f, IsAntialias = true };
-                canvas.DrawRoundRect(new SKRect(lW * 0.28f, boardY, lW * 0.72f, boardY + 20f), 4f, 4f, boardFill);
-                const string boardLbl = "TAHTA / ÖĞRETMEN / GÖZETMEN MASASI";
-                canvas.DrawText(boardLbl, (lW - boardTxt.MeasureText(boardLbl)) / 2f, boardY + 13.5f, boardTxt);
-
-                float gridTop = boardY + 30f;
-                float gridW = lW - lMargin * 2;
-                float gridH = lH - gridTop - 88f;
-                int rows = Math.Max(1, hall.Rows);
-                int cols = Math.Max(1, hall.Cols);
-                const float gap = 8f;
-                float cellW = (gridW - gap * (cols - 1)) / cols;
-                float cellH = Math.Min(78f, (gridH - gap * (rows - 1)) / rows);
-
-                using var cardBorder = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true };
-                using var cardBg = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill, IsAntialias = true };
-                using var pCls = new SKPaint { Typeface = tfBold, TextSize = 8.5f, Color = new SKColor(0x1D, 0x4E, 0xD8), IsAntialias = true };
-                using var pName = new SKPaint { Typeface = tfBold, TextSize = 9f, Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true };
-                using var pNo = new SKPaint { Typeface = tfReg, TextSize = 8f, Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true };
-
-                for (int r = 0; r < rows; r++)
+                int page = 1;
+                foreach (var hall in ds.Halls)
                 {
-                    for (int c = 0; c < cols; c++)
+                    using (var canvas = pdf.BeginPage(842f, 595f))
                     {
-                        float x = lMargin + c * (cellW + gap);
-                        float y = gridTop + r * (cellH + gap);
-                        var rect = new SKRect(x, y, x + cellW, y + cellH);
-                        canvas.DrawRoundRect(rect, 5f, 5f, cardBg);
-                        canvas.DrawRoundRect(rect, 5f, 5f, cardBorder);
+                        canvas.Clear(SKColors.White);
+                        DrawExamSeatingHallPage(canvas, 842f, 595f, profile, ds, res, hall, page++);
+                        pdf.EndPage();
+                    }
 
-                        int order = r * cols + c + 1;
-                        var seat = seats.FirstOrDefault(a => a.Row == r && a.Col == c);
-                        if (seat is null)
-                        {
-                            var empty = $"#{order} (Boş)";
-                            canvas.DrawText(empty, x + 8f, y + cellH * 0.55f, pNo);
-                        }
-                        else
-                        {
-                            using var strip = new SKPaint { Color = GradeColor(seat.Student.GradeLevel), IsAntialias = true };
-                            canvas.DrawRoundRect(new SKRect(x, y, x + 4.5f, y + cellH), 2f, 2f, strip);
-
-                            var topText = $"#{order} • {seat.Student.ClassName}";
-                            var midText = FitText(seat.Student.Name, pName, cellW - 14f);
-                            var botText = $"No: {seat.Student.Number}";
-                            canvas.DrawText(FitText(topText, pCls, cellW - 14f), x + 9f, y + 14f, pCls);
-                            canvas.DrawText(midText, x + 9f, y + cellH * 0.56f, pName);
-                            canvas.DrawText(FitText(botText, pNo, cellW - 14f), x + 9f, y + cellH - 7f, pNo);
-                        }
+                    using (var canvas = pdf.BeginPage(595f, 842f))
+                    {
+                        canvas.Clear(SKColors.White);
+                        DrawExamDoorListPage(canvas, 595f, 842f, profile, ds, res, hall, page++);
+                        pdf.EndPage();
                     }
                 }
-
-                DrawApprovalSignature(canvas, lW, lH - 80f, lMargin, profile,
-                    $"Salon Gözetmeni Ad Soyad / İmza: ..............................................   ({hall.Name})");
-                DrawFooter(canvas, lW, lH, lMargin, profile, pageNum);
-                doc.EndPage();
+                pdf.Close();
             }
 
-            // PAGE 2+: Door Roster & Signature Sheet (Portrait)
-            const float pW = 595f, pH = 842f, pMargin = 40f;
-            var doorList = res.GetDoorList(hall);
-            int idx = 0;
+            File.Move(temp, full, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
-            while (idx < doorList.Count || doorList.Count == 0)
+    private static void DrawExamSeatingHallPage(
+        SKCanvas canvas, float pageW, float pageH,
+        SchoolProfile profile, ExamSeatingDataset ds, ExamSeatingResult res, ExamHall hall, int pageNum)
+    {
+        string subtitle = $"{ds.ExamDate} • Saat: {ds.SessionTime} • Salon: {hall.Name} ({hall.Rows}×{hall.Cols})";
+        float y = DrawOfficialHeader(canvas, pageW, profile, (ds.ExamTitle + " — OTURMA KROKİSİ").ToUpper(TrCulture), subtitle);
+
+        const float marginX = 36f;
+        float boardW = pageW - marginX * 2f;
+        using var boardBg = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), Style = SKPaintStyle.Fill };
+        using var boardText = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.5f };
+        canvas.DrawRoundRect(new SKRect(marginX + boardW * 0.25f, y, marginX + boardW * 0.75f, y + 22f), 5f, 5f, boardBg);
+        string lbl = "SINAV TAHTASI / GÖZETMEN MASASI (ÖN TARAF)";
+        canvas.DrawText(lbl, pageW * 0.5f - boardText.MeasureText(lbl) * 0.5f, y + 14.5f, boardText);
+        y += 32f;
+
+        int rows = Math.Max(1, hall.Rows);
+        int cols = Math.Max(1, hall.Cols);
+        float gap = 8f;
+        float cellW = (boardW - gap * (cols - 1)) / cols;
+        float availH = pageH - y - 80f;
+        float cellH = Math.Clamp((availH - gap * (rows - 1)) / rows, 34f, 72f);
+
+        using var cardBorder = new SKPaint { Color = new SKColor(0x94, 0xA3, 0xB8), Style = SKPaintStyle.Stroke, StrokeWidth = 0.9f, IsAntialias = true };
+        using var clsBadge = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.6f };
+        using var nameP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.8f };
+        using var numP = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 7.6f };
+
+        var seats = res.Assignments.Where(a => a.HallName == hall.Name).ToDictionary(a => (a.Row, a.Col));
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
             {
-                pageNum++;
-                using var canvas = doc.BeginPage(pW, pH);
-                canvas.Clear(SKColors.White);
-                DrawOfficialHeader(canvas, pW, pMargin, profile,
-                    $"{hall.Name} — Kapı ve Yoklama Listesi",
-                    $"{ds.ExamTitle}  •  {ds.ExamDate} {ds.SessionTime}  •  Öğrenci: {doorList.Count}");
+                float x = marginX + c * (cellW + gap);
+                float cy = y + r * (cellH + gap);
+                var rect = new SKRect(x, cy, x + cellW, cy + cellH);
 
-                float y = pMargin + 56f;
-                float tableW = pW - pMargin * 2;
-                float[] colWidths = { 34f, 92f, 64f, 185f, 58f, 82f };
-                string[] headers = { "Sıra", "Koltuk", "Okul No", "Adı Soyadı", "Sınıf", "İmza" };
-
-                using var hdrFill = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A) };
-                using var zebra = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC) };
-                using var border = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.7f };
-                using var thP = new SKPaint { Typeface = tfBold, TextSize = 9f, Color = SKColors.White, IsAntialias = true };
-                using var tdP = new SKPaint { Typeface = tfReg, TextSize = 9f, Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true };
-
-                const float hdrH = 22f;
-                const float rowH = 20f;
-
-                canvas.DrawRect(pMargin, y, tableW, hdrH, hdrFill);
-                canvas.DrawRect(pMargin, y, tableW, hdrH, border);
-                float hx = pMargin;
-                for (int c = 0; c < headers.Length; c++)
+                if (seats.TryGetValue((r, c), out var assign))
                 {
-                    if (c > 0) canvas.DrawLine(hx, y, hx, y + hdrH, border);
-                    canvas.DrawText(headers[c], hx + 5f, y + 14.5f, thP);
-                    hx += colWidths[c];
-                }
-                y += hdrH;
+                    var (bgHex, _) = TimetableCourse.ResolveSubjectColors(assign.Student.ClassName, null);
+                    var bgClr = SKColor.TryParse(bgHex, out var parsed) ? parsed : new SKColor(0xEB, 0xF5, 0xFF);
+                    using var fillP = new SKPaint { Color = bgClr, Style = SKPaintStyle.Fill, IsAntialias = true };
+                    canvas.DrawRoundRect(rect, 5f, 5f, fillP);
+                    canvas.DrawRoundRect(rect, 5f, 5f, cardBorder);
 
-                int rowNum = 0;
-                while (idx < doorList.Count && y + rowH < pH - 92f)
+                    int seatOrder = r * cols + c + 1;
+                    canvas.DrawText($"#{seatOrder} • {assign.Student.ClassName}", x + 6f, cy + 12f, clsBadge);
+                    canvas.DrawText(FitText(assign.Student.Name, nameP, cellW - 12f), x + 6f, cy + cellH * 0.56f, nameP);
+                    canvas.DrawText($"No: {assign.Student.Number}", x + 6f, cy + cellH - 6f, numP);
+                }
+                else
                 {
-                    var item = doorList[idx];
-                    if (rowNum % 2 == 1) canvas.DrawRect(pMargin, y, tableW, rowH, zebra);
-                    canvas.DrawRect(pMargin, y, tableW, rowH, border);
-
-                    string[] vals =
-                    {
-                        item.SeatOrder.ToString(),
-                        item.SeatLabel,
-                        item.Student.Number,
-                        item.Student.Name,
-                        item.Student.ClassName,
-                        string.Empty
-                    };
-
-                    float cx = pMargin;
-                    for (int c = 0; c < vals.Length; c++)
-                    {
-                        if (c > 0) canvas.DrawLine(cx, y, cx, y + rowH, border);
-                        canvas.DrawText(FitText(vals[c], tdP, colWidths[c] - 8f), cx + 4f, y + 13.5f, tdP);
-                        cx += colWidths[c];
-                    }
-
-                    y += rowH;
-                    idx++;
-                    rowNum++;
+                    using var emptyP = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill };
+                    canvas.DrawRoundRect(rect, 5f, 5f, emptyP);
+                    canvas.DrawRoundRect(rect, 5f, 5f, cardBorder);
+                    canvas.DrawText($"Sıra {r + 1}-{c + 1} (Boş)", x + 6f, cy + cellH * 0.55f, numP);
                 }
-
-                if (idx >= doorList.Count)
-                {
-                    DrawApprovalSignature(canvas, pW, Math.Min(y + 16f, pH - 84f), pMargin, profile,
-                        $"Toplam Öğrenci: {doorList.Count}  •  Salon Gözetmeni İmza: ........................");
-                }
-
-                DrawFooter(canvas, pW, pH, pMargin, profile, pageNum);
-                doc.EndPage();
-                if (doorList.Count == 0) break;
             }
         }
 
-        doc.Close();
-        return true;
+        DrawApprovalSignature(canvas, pageW, pageH - 64f, profile);
+        DrawFooter(canvas, pageW, pageH, profile, pageNum);
+    }
+
+    private static void DrawExamDoorListPage(
+        SKCanvas canvas, float pageW, float pageH,
+        SchoolProfile profile, ExamSeatingDataset ds, ExamSeatingResult res, ExamHall hall, int pageNum)
+    {
+        var list = res.GetDoorList(hall);
+        float y = DrawOfficialHeader(canvas, pageW, profile, $"KAPI ASKI LİSTESİ — {hall.Name.ToUpper(TrCulture)}",
+            $"{ds.ExamTitle} • {ds.ExamDate} • Saat: {ds.SessionTime} ({list.Count} Öğrenci)");
+
+        const float marginX = 36f;
+        float[] colWidths = { 34f, 108f, 64f, 180f, 68f, 69f };
+        string[] headers = { "Sıra", "Koltuk Yeri", "Okul No", "Adı Soyadı", "Sınıfı", "İmza" };
+        float tableW = colWidths.Sum();
+
+        using var hdrBg = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), Style = SKPaintStyle.Fill };
+        using var altBg = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill };
+        using var borderP = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.7f };
+        using var hdrText = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.8f };
+        using var rowText = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 8.5f };
+
+        float rowH = 20f;
+        canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + 22f), hdrBg);
+        float x = marginX;
+        for (int c = 0; c < headers.Length; c++)
+        {
+            canvas.DrawRect(new SKRect(x, y, x + colWidths[c], y + 22f), borderP);
+            canvas.DrawText(headers[c], x + 5f, y + 14.5f, hdrText);
+            x += colWidths[c];
+        }
+        y += 22f;
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (y + rowH > pageH - 72f) break;
+            var (order, label, st) = list[i];
+            if (i % 2 == 1) canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + rowH), altBg);
+
+            string[] vals = { order.ToString(), label, st.Number, st.Name, st.ClassName, "" };
+            x = marginX;
+            for (int c = 0; c < vals.Length; c++)
+            {
+                canvas.DrawRect(new SKRect(x, y, x + colWidths[c], y + rowH), borderP);
+                canvas.DrawText(FitText(vals[c], rowText, colWidths[c] - 8f), x + 4f, y + 13.5f, rowText);
+                x += colWidths[c];
+            }
+            y += rowH;
+        }
+
+        DrawApprovalSignature(canvas, pageW, pageH - 64f, profile);
+        DrawFooter(canvas, pageW, pageH, profile, pageNum);
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    // 4. ÖĞRETMEN NÖBET ÇİZELGESİ (Single-source Landscape A4 + PDF)
+    // ──────────────────────────────────────────────────────────────
+
+    public static SKBitmap RenderDutyRosterPreviewBitmap(
+        SchoolProfile profile,
+        DutyRosterDataset ds,
+        DutyRosterResult res,
+        int width = 1040)
+    {
+        const float pageW = 842f;
+        const float pageH = 595f;
+        int w = Math.Clamp(width, 400, 1800);
+        int h = (int)Math.Round(w * (pageH / pageW));
+
+        var bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+        canvas.Save();
+        canvas.Scale(w / pageW, h / pageH);
+        DrawDutyRosterPage(canvas, pageW, pageH, profile, ds, res);
+        canvas.Restore();
+        return bmp;
     }
 
     public static bool ExportDutyRosterPdf(
@@ -570,157 +768,204 @@ public static class OfficialDocumentPdfRenderer
         DutyRosterResult res,
         string filePath)
     {
-        var full = Path.GetFullPath(filePath);
-        var parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            var dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-        using var fs = new FileStream(full, FileMode.Create, FileAccess.Write);
-        using var doc = SKDocument.CreatePdf(fs);
-        const float pageW = 842f;
-        const float pageH = 595f;
-        const float margin = 36f;
+            var temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+            using (var pdf = SKDocument.CreatePdf(temp))
+            {
+                using var canvas = pdf.BeginPage(842f, 595f);
+                canvas.Clear(SKColors.White);
+                DrawDutyRosterPage(canvas, 842f, 595f, profile, ds, res);
+                pdf.EndPage();
+                pdf.Close();
+            }
 
-        using var tfReg = ResolveUnicodeTypeface(false);
-        using var tfBold = ResolveUnicodeTypeface(true);
+            File.Move(temp, full, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
-        using var canvas = doc.BeginPage(pageW, pageH);
-        canvas.Clear(SKColors.White);
-        DrawOfficialHeader(canvas, pageW, margin, profile, ds.Title,
-            $"Yürürlük Tarihi: {ds.EffectiveDate}  •  {res.Message}");
+    private static void DrawDutyRosterPage(
+        SKCanvas canvas, float pageW, float pageH,
+        SchoolProfile profile, DutyRosterDataset ds, DutyRosterResult res)
+    {
+        float y = DrawOfficialHeader(canvas, pageW, profile, ds.Title.ToUpper(TrCulture),
+            $"Yürürlük Tarihi: {ds.EffectiveDate} • Nöbet Dağılımı ({res.FilledSlots}/{res.TotalSlots})");
 
         int days = Math.Clamp(ds.NumDays, 1, 7);
+        const float marginX = 36f;
+        float tableW = pageW - marginX * 2f;
+        float locColW = 130f;
+        float dayColW = (tableW - locColW) / days;
+        float headerH = 26f;
         int locs = Math.Max(1, ds.Locations.Count);
-        float topY = margin + 56f;
-        float tableW = pageW - margin * 2;
-        float firstColW = 138f;
-        float dayColW = (tableW - firstColW) / days;
-        const float hdrH = 26f;
-        float availH = pageH - topY - 128f;
-        float rowH = Math.Clamp((availH - hdrH) / locs, 24f, 44f);
+        float rowH = Math.Clamp((pageH - y - 92f) / locs, 34f, 64f);
 
-        using var hdrFill = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A) };
-        using var zebraFill = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC) };
-        using var border = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.8f };
-        using var thP = new SKPaint { Typeface = tfBold, TextSize = 9.5f, Color = SKColors.White, IsAntialias = true };
-        using var tdBold = new SKPaint { Typeface = tfBold, TextSize = 9f, Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true };
-        using var tdSub = new SKPaint { Typeface = tfReg, TextSize = 7.8f, Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true };
+        using var hdrBg = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), Style = SKPaintStyle.Fill };
+        using var locBg = new SKPaint { Color = new SKColor(0xF1, 0xF5, 0xF9), Style = SKPaintStyle.Fill };
+        using var altBg = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill };
+        using var borderP = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.8f };
+        using var hdrText = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.5f };
+        using var boldP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.0f };
+        using var subP = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 7.8f };
 
-        canvas.DrawRect(margin, topY, tableW, hdrH, hdrFill);
-        canvas.DrawRect(margin, topY, tableW, hdrH, border);
-        canvas.DrawText("Nöbet Yeri", margin + 8f, topY + 17f, thP);
+        canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + headerH), hdrBg);
+        canvas.DrawRect(new SKRect(marginX, y, marginX + locColW, y + headerH), borderP);
+        canvas.DrawText("Nöbet Bölgesi", marginX + 10f, y + 17f, hdrText);
         for (int d = 0; d < days; d++)
         {
-            float cx = margin + firstColW + d * dayColW;
-            canvas.DrawLine(cx, topY, cx, topY + hdrH, border);
-            var dn = DayNames[d % 7];
-            canvas.DrawText(dn, cx + (dayColW - thP.MeasureText(dn)) / 2f, topY + 17f, thP);
+            float cx = marginX + locColW + d * dayColW;
+            canvas.DrawRect(new SKRect(cx, y, cx + dayColW, y + headerH), borderP);
+            string dName = DayNames[d % DayNames.Length];
+            canvas.DrawText(dName, cx + (dayColW - hdrText.MeasureText(dName)) * 0.5f, y + 17f, hdrText);
         }
+        y += headerH;
 
-        var teacherBranches = ds.Teachers.ToDictionary(t => t.Id, t => t.Branch);
-        float y = topY + hdrH;
-        for (int r = 0; r < ds.Locations.Count; r++)
+        var tBranch = ds.Teachers.ToDictionary(t => t.Id, t => t.Branch);
+        for (int i = 0; i < ds.Locations.Count; i++)
         {
-            var loc = ds.Locations[r];
-            if (r % 2 == 1) canvas.DrawRect(margin, y, tableW, rowH, zebraFill);
-            canvas.DrawRect(margin, y, tableW, rowH, border);
-            canvas.DrawText(FitText(loc, tdBold, firstColW - 12f), margin + 8f, y + rowH * 0.58f, tdBold);
+            var loc = ds.Locations[i];
+            var lRect = new SKRect(marginX, y, marginX + locColW, y + rowH);
+            canvas.DrawRect(lRect, locBg);
+            canvas.DrawRect(lRect, borderP);
+            canvas.DrawText(FitText(loc, boldP, locColW - 14f), marginX + 8f, lRect.MidY + 3.5f, boldP);
 
             for (int d = 0; d < days; d++)
             {
-                float cx = margin + firstColW + d * dayColW;
-                canvas.DrawLine(cx, y, cx, y + rowH, border);
+                float cx = marginX + locColW + d * dayColW;
+                var cell = new SKRect(cx, y, cx + dayColW, y + rowH);
+                if (i % 2 == 1) canvas.DrawRect(cell, altBg);
+
                 var assign = res.Assignments.FirstOrDefault(a => a.Day == d && a.Location == loc);
-                if (assign is null)
+                if (assign is not null)
                 {
-                    canvas.DrawText("(Atanmadı)", cx + 6f, y + rowH * 0.58f, tdSub);
+                    string br = tBranch.GetValueOrDefault(assign.TeacherId, string.Empty);
+                    canvas.DrawText(FitText(assign.TeacherName, boldP, dayColW - 12f), cx + 7f, y + rowH * 0.44f, boldP);
+                    if (!string.IsNullOrWhiteSpace(br))
+                        canvas.DrawText(FitText($"({br})", subP, dayColW - 12f), cx + 7f, y + rowH * 0.76f, subP);
                 }
-                else
-                {
-                    teacherBranches.TryGetValue(assign.TeacherId, out var branch);
-                    var fitName = FitText(assign.TeacherName, tdBold, dayColW - 10f);
-                    if (string.IsNullOrWhiteSpace(branch))
-                    {
-                        canvas.DrawText(fitName, cx + 6f, y + rowH * 0.58f, tdBold);
-                    }
-                    else
-                    {
-                        canvas.DrawText(fitName, cx + 6f, y + rowH * 0.44f, tdBold);
-                        canvas.DrawText(FitText(branch, tdSub, dayColW - 10f), cx + 6f, y + rowH * 0.78f, tdSub);
-                    }
-                }
+                canvas.DrawRect(cell, borderP);
             }
             y += rowH;
         }
 
-        // Teacher counts summary line
-        var counts = ds.Teachers
-            .Select(t => $"{t.Name}: {res.Assignments.Count(a => a.TeacherId == t.Id)}")
-            .ToList();
-        var summaryLine = "Haftalık Nöbet Dağılımı: " + string.Join("  •  ", counts);
-        var summaryWrapped = WrapLines(summaryLine, tdSub, tableW - 190f);
-        float sy = y + 14f;
-        foreach (var sl in summaryWrapped.Take(3))
-        {
-            canvas.DrawText(sl, margin, sy, tdSub);
-            sy += 11f;
-        }
-
-        DrawApprovalSignature(canvas, pageW, Math.Min(y + 12f, pageH - 80f), margin, profile, null);
-        DrawFooter(canvas, pageW, pageH, margin, profile, 1);
-        doc.EndPage();
-        doc.Close();
-        return true;
+        DrawApprovalSignature(canvas, pageW, pageH - 64f, profile);
+        DrawFooter(canvas, pageW, pageH, profile, 1);
     }
 
-    private static SKColor GradeColor(int grade) => (grade % 4) switch
+    // ──────────────────────────────────────────────────────────────
+    // Shared Official Header / Signature / Footer / Helpers
+    // ──────────────────────────────────────────────────────────────
+
+    private static float DrawOfficialHeader(SKCanvas canvas, float pageW, SchoolProfile profile, string title, string subtitle)
     {
-        0 => new SKColor(0x02, 0x84, 0xC7),
-        1 => new SKColor(0x25, 0x63, 0xEB),
-        2 => new SKColor(0x05, 0x96, 0x69),
-        _ => new SKColor(0x7C, 0x3A, 0xED)
-    };
+        const float marginX = 34f;
+        float topY = 26f;
+        float textX = marginX;
+
+        if (TryLoadLogoBitmap(profile, out var logoBmp) && logoBmp is not null)
+        {
+            using (logoBmp)
+            {
+                const float logoSize = 38f;
+                canvas.DrawBitmap(logoBmp, new SKRect(marginX, topY, marginX + logoSize, topY + logoSize),
+                    new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High });
+                textX = marginX + logoSize + 10f;
+            }
+        }
+
+        using var schoolP = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.0f };
+        using var titleP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 13.0f };
+        using var subP = new SKPaint { Color = new SKColor(0x33, 0x41, 0x55), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 9.2f };
+        using var lineP = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), StrokeWidth = 1.4f };
+
+        string topOrg = profile.IsConfigured
+            ? $"T.C. {profile.Province.ToUpper(TrCulture)} VALİLİĞİ • {profile.SchoolName.ToUpper(TrCulture)} MÜDÜRLÜĞÜ"
+            : "T.C. OKUL MÜDÜRLÜĞÜ";
+        canvas.DrawText(FitText(topOrg, schoolP, pageW - textX - marginX), textX, topY + 10f, schoolP);
+        canvas.DrawText(FitText(title, titleP, pageW - textX - marginX), textX, topY + 26f, titleP);
+        if (!string.IsNullOrWhiteSpace(subtitle))
+            canvas.DrawText(FitText(subtitle, subP, pageW - textX - marginX), textX, topY + 40f, subP);
+
+        float sepY = topY + 48f;
+        canvas.DrawLine(marginX, sepY, pageW - marginX, sepY, lineP);
+        return sepY + 12f;
+    }
+
+    private static void DrawApprovalSignature(SKCanvas canvas, float pageW, float topY, SchoolProfile profile)
+    {
+        float xCenter = pageW - 125f;
+        using var nameP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.2f };
+        using var titleP = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 8.4f };
+
+        string onay = "Uygundur • " + DateTime.Now.ToString("dd.MM.yyyy");
+        canvas.DrawText(onay, xCenter - titleP.MeasureText(onay) * 0.5f, topY + 10f, titleP);
+        string name = string.IsNullOrWhiteSpace(profile.PrincipalName) ? "Okul Müdürü" : profile.PrincipalName;
+        canvas.DrawText(name, xCenter - nameP.MeasureText(name) * 0.5f, topY + 25f, nameP);
+        string title = string.IsNullOrWhiteSpace(profile.PrincipalTitle) ? "Okul Müdürü" : profile.PrincipalTitle;
+        canvas.DrawText(title, xCenter - titleP.MeasureText(title) * 0.5f, topY + 37f, titleP);
+    }
+
+    private static void DrawFooter(SKCanvas canvas, float pageW, float pageH, SchoolProfile profile, int pageNum)
+    {
+        const float marginX = 36f;
+        using var lineP = new SKPaint { Color = new SKColor(0xE2, 0xE8, 0xF0), StrokeWidth = 0.8f };
+        using var footP = new SKPaint { Color = new SKColor(0x64, 0x74, 0x8B), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 8.0f };
+        float y = pageH - 22f;
+        canvas.DrawLine(marginX, y - 10f, pageW - marginX, y - 10f, lineP);
+        string left = profile.IsConfigured ? $"{profile.SchoolName} • {profile.AcademicYear}" : "OkulTorenStudio Resmi Çıktı";
+        canvas.DrawText(left, marginX, y, footP);
+        string right = $"Sayfa {pageNum}";
+        canvas.DrawText(right, pageW - marginX - footP.MeasureText(right), y, footP);
+    }
+
+    private static bool TryLoadLogoBitmap(SchoolProfile profile, out SKBitmap? bmp)
+    {
+        bmp = null;
+        if (string.IsNullOrWhiteSpace(profile.LogoBase64)) return false;
+        try
+        {
+            var bytes = Convert.FromBase64String(profile.LogoBase64);
+            bmp = SKBitmap.Decode(bytes);
+            return bmp is not null;
+        }
+        catch
+        {
+            bmp = null;
+            return false;
+        }
+    }
+
+    private static List<string> WrapParagraph(string text, SKPaint paint, float maxWidth)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(text)) return result;
+        var words = text.Split(' ');
+        var cur = words[0];
+        for (int i = 1; i < words.Length; i++)
+        {
+            var cand = cur + " " + words[i];
+            if (paint.MeasureText(cand) <= maxWidth) cur = cand;
+            else { result.Add(cur); cur = words[i]; }
+        }
+        result.Add(cur);
+        return result;
+    }
 
     private static string FitText(string text, SKPaint paint, float maxWidth)
     {
-        if (string.IsNullOrEmpty(text) || maxWidth <= 8f) return string.Empty;
-        if (paint.MeasureText(text) <= maxWidth) return text;
-        var sb = new StringBuilder(text);
-        while (sb.Length > 1 && paint.MeasureText(sb + "…") > maxWidth)
-        {
-            sb.Length--;
-        }
-        return sb.Length > 0 ? sb + "…" : string.Empty;
-    }
-
-    private static List<string> WrapLines(string text, SKPaint paint, float maxWidth)
-    {
-        var result = new List<string>();
-        foreach (var rawPara in text.Replace("\r\n", "\n").Split('\n'))
-        {
-            if (string.IsNullOrEmpty(rawPara))
-            {
-                result.Add(string.Empty);
-                continue;
-            }
-            var words = rawPara.Split(' ');
-            var current = new StringBuilder();
-            foreach (var word in words)
-            {
-                var candidate = current.Length == 0 ? word : current + " " + word;
-                if (paint.MeasureText(candidate) <= maxWidth || current.Length == 0)
-                {
-                    current.Clear();
-                    current.Append(candidate);
-                }
-                else
-                {
-                    result.Add(current.ToString());
-                    current.Clear();
-                    current.Append(word);
-                }
-            }
-            if (current.Length > 0) result.Add(current.ToString());
-        }
-        return result;
+        var clean = (text ?? string.Empty).Replace("\r", "").Replace("\n", " ");
+        if (paint.MeasureText(clean) <= maxWidth) return clean;
+        while (clean.Length > 1 && paint.MeasureText(clean + "…") > maxWidth)
+            clean = clean[..^1];
+        return clean + "…";
     }
 }

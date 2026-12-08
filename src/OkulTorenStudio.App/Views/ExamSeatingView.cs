@@ -1,899 +1,1018 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.School;
+using OkulTorenStudio.Core.Timetable;
 
 namespace OkulTorenStudio.App.Views;
 
-public class ExamSeatingView : UserControl
+public class ExamSeatingView : UserControl, IDisposable
 {
     private ExamSeatingDataset _dataset;
     private ExamSeatingResult _result = new();
-    private bool _syncing;
-    private (int Row, int Col)? _pendingSeatSwap;
+    private int _selectedHallIdx;
+    private (int Row, int Col)? _pendingSeat;
+    private string _studentFilterClass = "ALL";
+    private string _studentSearch = string.Empty;
+    private double _previewZoom = 1.0;
+    private bool _previewDoorMode;
+    private bool _suppressUiEvents;
+    private bool _disposed;
 
-    // Top bar
-    private readonly TextBox _examTitleBox = new() { MinWidth = 200, Watermark = "Sınav adı..." };
-    private readonly TextBox _examDateBox = new() { Width = 104, Watermark = "GG.AA.YYYY" };
-    private readonly TextBox _sessionTimeBox = new() { Width = 72, Watermark = "10:00" };
-    private readonly TextBox _subjectNameBox = new() { Width = 135, Watermark = "Ders (opsiyonel)" };
+    // Status Banner
+    private readonly Border _statusBanner = new() { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
+    private readonly TextBlock _statusText = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _capacityBadge = new() { FontWeight = FontWeight.Bold, FontSize = 12 };
 
-    // Left Tab 1: Halls
-    private readonly TextBox _hallNameBox = new() { Watermark = "Örn: 101 Nolu Salon" };
-    private readonly NumericUpDown _hallRowsSpin = new() { Minimum = 1, Maximum = 15, Value = 5, Width = 76 };
-    private readonly NumericUpDown _hallColsSpin = new() { Minimum = 1, Maximum = 12, Value = 4, Width = 76 };
-    private readonly ListBox _hallsList = new() { Height = 260 };
-    private readonly Border _capacityBanner = new()
-    {
-        CornerRadius = new CornerRadius(6),
-        Padding = new Thickness(10, 7),
-        Background = new SolidColorBrush(Color.Parse("#EFF6FF")),
-        BorderBrush = new SolidColorBrush(Color.Parse("#BFDBFE")),
-        BorderThickness = new Thickness(1)
-    };
-    private readonly TextBlock _capacityLabel = new() { FontSize = 12, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+    // Tab 1: Meta & Bulk Halls
+    private readonly TextBox _titleBox = new() { MinWidth = 220 };
+    private readonly TextBox _dateBox = new() { Width = 120 };
+    private readonly TextBox _timeBox = new() { Width = 90 };
+    private readonly TextBox _subjectBox = new() { Width = 160, Watermark = "Ders (isteğe bağlı)" };
+    private readonly TextBox _bulkPrefixBox = new() { Text = "Salon", Width = 110 };
+    private readonly NumericUpDown _bulkCountUp = new() { Minimum = 1, Maximum = 30, Value = 4, Width = 80 };
+    private readonly NumericUpDown _bulkRowsUp = new() { Minimum = 1, Maximum = 15, Value = 5, Width = 80 };
+    private readonly NumericUpDown _bulkColsUp = new() { Minimum = 1, Maximum = 10, Value = 4, Width = 80 };
+    private readonly StackPanel _hallsHost = new() { Spacing = 6 };
 
-    // Left Tab 2: Students
-    private readonly TextBox _stuClassBox = new() { Width = 74, Watermark = "9-A" };
-    private readonly TextBox _stuNoBox = new() { Width = 80, Watermark = "No" };
-    private readonly TextBox _stuNameBox = new() { Watermark = "Öğrenci Adı Soyadı" };
-    private readonly TextBlock _studentBreakdownText = new() { FontSize = 11, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap };
-    private readonly ListBox _studentsList = new() { Height = 285 };
+    // Tab 2: Students Filter & List
+    private readonly ComboBox _studentClassCombo = new() { MinWidth = 150 };
+    private readonly TextBox _studentSearchBox = new() { Watermark = "Ad, numara veya sınıf ara...", Width = 220 };
+    private readonly TextBox _addNoBox = new() { Watermark = "Okul No", Width = 88 };
+    private readonly TextBox _addNameBox = new() { Watermark = "Adı Soyadı", Width = 180 };
+    private readonly TextBox _addClsBox = new() { Watermark = "Sınıf (9-A)", Width = 96 };
+    private readonly StackPanel _studentsHost = new() { Spacing = 4 };
+    private readonly TextBlock _studentListCountLbl = new() { FontSize = 12 };
 
-    // Right: Status + Hall selector + Visual Seating + Door List
-    private readonly Border _statusBorder = new()
-    {
-        CornerRadius = new CornerRadius(8),
-        Padding = new Thickness(12, 8),
-        Margin = new Thickness(0, 0, 0, 8),
-        Background = new SolidColorBrush(Color.Parse("#EFF6FF")),
-        BorderBrush = new SolidColorBrush(Color.Parse("#BFDBFE")),
-        BorderThickness = new Thickness(1)
-    };
-    private readonly TextBlock _statusText = new()
-    {
-        FontSize = 12,
-        FontWeight = FontWeight.SemiBold,
-        TextWrapping = TextWrapping.Wrap,
-        Foreground = new SolidColorBrush(Color.Parse("#1E3A8A"))
-    };
-    private readonly ComboBox _hallViewCombo = new() { MinWidth = 220 };
-    private readonly TextBlock _swapHintLabel = new() { FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } };
-    private readonly Button _btnCancelSeatSwap;
-    private readonly Grid _seatingGrid = new();
-    private readonly StackPanel _doorListPanel = new() { Spacing = 4 };
+    // Tab 3: Interactive Butterfly Grid
+    private readonly ComboBox _hallCombo = new() { MinWidth = 210 };
+    private readonly Grid _seatGrid = new();
+
+    // Tab 4: Live A4 Preview
+    private readonly ComboBox _previewHallCombo = new() { MinWidth = 200 };
+    private readonly ComboBox _previewModeCombo = new() { MinWidth = 220 };
+    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold };
+    private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
+    private Bitmap? _previewBitmap;
 
     public ExamSeatingView()
     {
         _dataset = ExamSeatingDataset.CreateSample();
 
-        var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
-
-        // 1. TOP TOOLBAR
-        var topDock = new DockPanel();
-        var leftTop = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        leftTop.Children.Add(new TextBlock
+        var root = new Grid
         {
-            Text = "Kelebek Sınav",
-            FontSize = 16,
-            FontWeight = FontWeight.ExtraBold,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        _examTitleBox.TextChanged += (_, _) => { if (!_syncing) _dataset.ExamTitle = _examTitleBox.Text ?? string.Empty; };
-        _examDateBox.TextChanged += (_, _) => { if (!_syncing) _dataset.ExamDate = _examDateBox.Text ?? string.Empty; };
-        _sessionTimeBox.TextChanged += (_, _) => { if (!_syncing) _dataset.SessionTime = _sessionTimeBox.Text ?? string.Empty; };
-        _subjectNameBox.TextChanged += (_, _) => { if (!_syncing) _dataset.SubjectName = _subjectNameBox.Text ?? string.Empty; };
-        leftTop.Children.AddRange(new Control[] { _examTitleBox, _examDateBox, _sessionTimeBox, _subjectNameBox });
+            Margin = new Thickness(14, 10, 14, 14),
+            RowDefinitions = new RowDefinitions("Auto,Auto,*")
+        };
 
-        var rightTop = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        rightTop.Children.Add(UiHelpers.MakeButton("Aç (.sinavproj)", null, () => _ = OpenProjectAsync()));
-        rightTop.Children.Add(UiHelpers.MakeButton("Kaydet", null, () => _ = SaveProjectAsync()));
-        rightTop.Children.Add(UiHelpers.MakeButton("Örnek", null, ResetToSample));
-        rightTop.Children.Add(UiHelpers.MakeButton("Kelebek Dağıt", "primary", RunDistribute));
-        rightTop.Children.Add(UiHelpers.MakeButton("A4 PDF (Oturma + Kapı)", "success", () => _ = ExportPdfAsync()));
-        rightTop.Children.Add(UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync()));
+        var fileFlyout = new MenuFlyout();
+        fileFlyout.Items.Add(MakeMenuItem("Proje Aç (.sinavproj)...", () => _ = OpenProjectAsync()));
+        fileFlyout.Items.Add(MakeMenuItem("Proje Kaydet (.sinavproj)...", () => _ = SaveProjectAsync()));
+        fileFlyout.Items.Add(new Separator());
+        fileFlyout.Items.Add(MakeMenuItem("Örnek Kelebek Verisi Yükle", () =>
+        {
+            _dataset = ExamSeatingDataset.CreateSample();
+            SyncAllFromDataset();
+            RunSolve();
+        }));
 
-        DockPanel.SetDock(rightTop, Dock.Right);
-        topDock.Children.Add(rightTop);
-        topDock.Children.Add(leftTop);
-
-        var topBar = UiHelpers.CreateToolbar(topDock);
-        topBar.Margin = new Thickness(0, 0, 0, 10);
-        DockPanel.SetDock(topBar, Dock.Top);
+        var topBar = new Border
+        {
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Kelebek Ortak Sınav Sistemi", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
+                            new Button { Content = "Dosya (.sinavproj) ▾", Flyout = fileFlyout }
+                        }
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            UiHelpers.MakeButton("🦋 Kelebek Dağıtımı Yap", "primary", RunSolve),
+                            UiHelpers.MakeButton("PDF İndir (Kroki + Kapı)", null, () => _ = ExportPdfAsync()),
+                            UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
+                        }
+                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
+                }
+            }
+        };
+        Grid.SetRow(topBar, 0);
         root.Children.Add(topBar);
 
-        // 2. MAIN WORKSPACE
-        var mainGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("420,*") };
-
-        // 2A. LEFT CRUD TABS
-        var leftTabs = new TabControl();
-
-        // --- TAB 1: HALLS ---
-        var hallsTab = new StackPanel { Spacing = 8, Margin = new Thickness(4) };
-        hallsTab.Children.Add(UiHelpers.SectionTitle("SINAV SALONLARI"));
-
-        var hallForm1 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
-        _hallNameBox.Margin = new Thickness(0, 0, 6, 0);
-        var nameCol = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 6, 0), Children = { new TextBlock { Text = "Salon Adı:", FontSize = 11, Classes = { "muted" } }, _hallNameBox } };
-        var rowsCol = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 6, 0), Children = { new TextBlock { Text = "Sıra:", FontSize = 11, Classes = { "muted" } }, _hallRowsSpin } };
-        var colsCol = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = "Sütun:", FontSize = 11, Classes = { "muted" } }, _hallColsSpin } };
-        Grid.SetColumn(nameCol, 0);
-        Grid.SetColumn(rowsCol, 1);
-        Grid.SetColumn(colsCol, 2);
-        hallForm1.Children.AddRange(new Control[] { nameCol, rowsCol, colsCol });
-        hallsTab.Children.Add(hallForm1);
-
-        var hallBtnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        hallBtnRow.Children.Add(UiHelpers.MakeButton("+ Salon Ekle", "primary", AddHallFromInput));
-        hallBtnRow.Children.Add(UiHelpers.MakeButton("Seçiliyi Güncelle", null, UpdateSelectedHall));
-        hallBtnRow.Children.Add(UiHelpers.MakeButton("Sil", "danger", DeleteSelectedHall));
-        hallsTab.Children.Add(hallBtnRow);
-
-        _hallsList.SelectionChanged += (_, _) =>
+        _statusBanner.Margin = new Thickness(0, 8, 0, 0);
+        _statusBanner.Child = new DockPanel
         {
-            int idx = _hallsList.SelectedIndex;
-            if (idx >= 0 && idx < _dataset.Halls.Count)
+            Children =
             {
-                var h = _dataset.Halls[idx];
-                _hallNameBox.Text = h.Name;
-                _hallRowsSpin.Value = Math.Clamp(h.Rows, 1, 15);
-                _hallColsSpin.Value = Math.Clamp(h.Cols, 1, 12);
+                _capacityBadge.Also(b => { b.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(b, Dock.Right); }),
+                _statusText
             }
         };
-        hallsTab.Children.Add(_hallsList);
+        Grid.SetRow(_statusBanner, 1);
+        root.Children.Add(_statusBanner);
 
-        _capacityBanner.Child = _capacityLabel;
-        hallsTab.Children.Add(_capacityBanner);
-        leftTabs.Items.Add(new TabItem { Header = "Salonlar", Content = new ScrollViewer { Content = hallsTab } });
-
-        // --- TAB 2: STUDENTS & E-OKUL / EXCEL IMPORT ---
-        var studentsTab = new StackPanel { Spacing = 8, Margin = new Thickness(4) };
-        studentsTab.Children.Add(UiHelpers.SectionTitle("ÖĞRENCİ LİSTESİ & E-OKUL AKTARIMI"));
-
-        var importBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        importBtns.Children.Add(UiHelpers.MakeButton("Excel / CSV Aç", "primary", () => _ = ImportStudentsFileAsync()));
-        importBtns.Children.Add(UiHelpers.MakeButton("e-Okul / Toplu Yapıştır", null, () => _ = ShowBulkPasteWizardAsync()));
-        importBtns.Children.Add(UiHelpers.MakeButton("Temizle", "danger", () => _ = ClearStudentsWithConfirmAsync()));
-        studentsTab.Children.Add(importBtns);
-
-        var singleAddGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
-        _stuClassBox.Margin = new Thickness(0, 0, 4, 0);
-        _stuNoBox.Margin = new Thickness(0, 0, 4, 0);
-        _stuNameBox.Margin = new Thickness(0, 0, 6, 0);
-        var btnAddStu = UiHelpers.MakeButton("+ Ekle", null, AddSingleStudent);
-        Grid.SetColumn(_stuClassBox, 0);
-        Grid.SetColumn(_stuNoBox, 1);
-        Grid.SetColumn(_stuNameBox, 2);
-        Grid.SetColumn(btnAddStu, 3);
-        singleAddGrid.Children.AddRange(new Control[] { _stuClassBox, _stuNoBox, _stuNameBox, btnAddStu });
-        studentsTab.Children.Add(singleAddGrid);
-
-        studentsTab.Children.Add(_studentBreakdownText);
-        studentsTab.Children.Add(_studentsList);
-        studentsTab.Children.Add(UiHelpers.MakeButton("Seçili Öğrenciyi Sil", "danger", DeleteSelectedStudent));
-
-        leftTabs.Items.Add(new TabItem { Header = "Öğrenciler", Content = new ScrollViewer { Content = studentsTab } });
-
-        var leftCard = UiHelpers.CreateCard(leftTabs, 10);
-        leftCard.Margin = new Thickness(0, 0, 10, 0);
-        Grid.SetColumn(leftCard, 0);
-        mainGrid.Children.Add(leftCard);
-
-        // 2B. RIGHT: STATUS + VISUAL SEATING & DOOR LIST
-        var rightDock = new DockPanel();
-
-        _statusBorder.Child = _statusText;
-        DockPanel.SetDock(_statusBorder, Dock.Top);
-        rightDock.Children.Add(_statusBorder);
-
-        var hallBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var hallLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        hallLeft.Children.Add(new TextBlock { Text = "Salon:", FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        _hallViewCombo.SelectionChanged += (_, _) =>
+        var tabs = new TabControl { Margin = new Thickness(0, 10, 0, 0) };
+        tabs.Items.Add(new TabItem { Header = "🏫 Salonlar & Hızlı Oluşturucu", Content = BuildHallsMetaTab() });
+        tabs.Items.Add(new TabItem { Header = "🎓 Öğrenci Listesi & Filtre", Content = BuildStudentsTab() });
+        tabs.Items.Add(new TabItem { Header = "🦋 Kelebek Yerleşim Krokisi", Content = BuildInteractiveMapTab() });
+        tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
+        tabs.SelectionChanged += (_, _) =>
         {
-            if (_syncing) return;
-            _pendingSeatSwap = null;
-            RebuildVisualHallAndDoorList();
+            if (tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
         };
-        hallLeft.Children.Add(_hallViewCombo);
+        Grid.SetRow(tabs, 2);
+        root.Children.Add(tabs);
 
-        _btnCancelSeatSwap = UiHelpers.MakeButton("Seçimi İptal", null, () =>
+        Content = root;
+        DetachedFromVisualTree += (_, _) => Dispose();
+
+        SyncAllFromDataset();
+        RunSolve();
+    }
+
+    // ─── Tab 1: Exam Meta + Quick Multi-Hall Generator ───
+
+    private Control BuildHallsMetaTab()
+    {
+        _titleBox.LostFocus += (_, _) => _dataset.ExamTitle = _titleBox.Text?.Trim() ?? _dataset.ExamTitle;
+        _dateBox.LostFocus += (_, _) => _dataset.ExamDate = _dateBox.Text?.Trim() ?? _dataset.ExamDate;
+        _timeBox.LostFocus += (_, _) => _dataset.SessionTime = _timeBox.Text?.Trim() ?? _dataset.SessionTime;
+        _subjectBox.LostFocus += (_, _) => _dataset.SubjectName = _subjectBox.Text?.Trim() ?? string.Empty;
+
+        var metaCard = UiHelpers.CreateCard(new StackPanel
         {
-            _pendingSeatSwap = null;
-            RebuildVisualHallAndDoorList();
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock { Text = "Sınav Oturum Bilgileri", Classes = { "sectionTitle" } },
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Children =
+                    {
+                        MakeLabeled("Sınav Başlığı:", _titleBox),
+                        MakeLabeled("Tarih:", _dateBox),
+                        MakeLabeled("Oturum Saati:", _timeBox),
+                        MakeLabeled("Ders / Not:", _subjectBox)
+                    }
+                }
+            }
         });
-        _btnCancelSeatSwap.IsVisible = false;
-        _btnCancelSeatSwap.Padding = new Thickness(8, 4);
 
-        var hallRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        hallRight.Children.Add(_swapHintLabel);
-        hallRight.Children.Add(_btnCancelSeatSwap);
-        DockPanel.SetDock(hallRight, Dock.Right);
-
-        hallBar.Children.Add(hallRight);
-        hallBar.Children.Add(hallLeft);
-        DockPanel.SetDock(hallBar, Dock.Top);
-        rightDock.Children.Add(hallBar);
-
-        var rightTabs = new TabControl();
-
-        // Visual Seating Tab
-        var seatingOuter = new DockPanel();
-        var boardBanner = new Border
+        var quickGenCard = UiHelpers.CreateCard(new StackPanel
         {
-            Background = new SolidColorBrush(Color.Parse("#0F172A")),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(12, 7),
-            Margin = new Thickness(0, 4, 0, 10),
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock { Text = "⚡ Hızlı Toplu Salon Oluşturucu", Classes = { "sectionTitle" } },
+                new TextBlock { Text = "Bir kerede birden fazla sınav salonu (örneğin Salon 1..6) üretin veya aşağıdaki listeden tek tek düzenleyin.", Classes = { "muted" } },
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Children =
+                    {
+                        MakeLabeled("Ön Ad:", _bulkPrefixBox),
+                        MakeLabeled("Salon Adedi:", _bulkCountUp),
+                        MakeLabeled("Sıra (Satır):", _bulkRowsUp),
+                        MakeLabeled("Sütun:", _bulkColsUp),
+                        UiHelpers.MakeButton("⚡ Salonları Ekle", "primary", GenerateBulkHalls).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
+                        UiHelpers.MakeButton("+ Tek Salon Ekle", null, AddSingleHall).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
+                        UiHelpers.MakeButton("Tüm Salonları Sil", "danger", ClearAllHalls).Also(b => b.Margin = new Thickness(0, 18, 0, 0))
+                    }
+                }
+            }
+        });
+
+        return new ScrollViewer
+        {
+            Content = new StackPanel
+            {
+                Spacing = 12,
+                Children =
+                {
+                    metaCard,
+                    quickGenCard,
+                    UiHelpers.CreateCard(new StackPanel
+                    {
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Tanımlı Sınav Salonları", Classes = { "sectionTitle" } },
+                            _hallsHost
+                        }
+                    })
+                }
+            }
+        };
+    }
+
+    // ─── Tab 2: Student List + Class Filter & Search ───
+
+    private Control BuildStudentsTab()
+    {
+        _studentClassCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            _studentFilterClass = (_studentClassCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "ALL";
+            RebuildStudentList();
+        };
+
+        _studentSearchBox.TextChanged += (_, _) =>
+        {
+            _studentSearch = _studentSearchBox.Text?.Trim() ?? string.Empty;
+            RebuildStudentList();
+        };
+
+        var importBar = new Border
+        {
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            UiHelpers.MakeButton("📥 Excel / CSV / TXT İçe Aktar", "primary", () => _ = ImportStudentsFromFileAsync()),
+                            UiHelpers.MakeButton("📋 Toplu Liste Yapıştır", null, () => _ = BulkPasteStudentsAsync()),
+                            UiHelpers.MakeButton("Listeyi Temizle", "danger", () =>
+                            {
+                                _dataset.Students.Clear();
+                                SyncAllFromDataset();
+                            })
+                        }
+                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            new TextBlock { Text = "Sınıf:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                            _studentClassCombo,
+                            _studentSearchBox,
+                            _studentListCountLbl.Also(tb => tb.Classes.Add("muted"))
+                        }
+                    }
+                }
+            }
+        };
+
+        var manualBar = new Border
+        {
+            Classes = { "card" },
+            Padding = new Thickness(12, 8),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "Hızlı Öğrenci Ekle:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                    _addNoBox,
+                    _addNameBox,
+                    _addClsBox,
+                    UiHelpers.MakeButton("+ Ekle", "primary", AddSingleStudent)
+                }
+            }
+        };
+
+        var scroll = new ScrollViewer
+        {
+            Margin = new Thickness(0, 8, 0, 0),
+            Content = _studentsHost
+        };
+
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
+        Grid.SetRow(importBar, 0);
+        Grid.SetRow(manualBar, 1);
+        Grid.SetRow(scroll, 2);
+        grid.Children.Add(importBar);
+        grid.Children.Add(manualBar);
+        grid.Children.Add(scroll);
+        return grid;
+    }
+
+    // ─── Tab 3: Interactive Butterfly Map ───
+
+    private Control BuildInteractiveMapTab()
+    {
+        _hallCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            _selectedHallIdx = Math.Max(0, _hallCombo.SelectedIndex);
+            _pendingSeat = null;
+            RebuildSeatGrid();
+        };
+
+        var bar = new Border
+        {
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Görüntülenen Salon:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                            _hallCombo
+                        }
+                    },
+                    new TextBlock
+                    {
+                        Text = "İki sıraya tıklayarak öğrencilerin koltuklarını değiştirebilirsiniz.",
+                        Classes = { "muted" },
+                        VerticalAlignment = VerticalAlignment.Center
+                    }.Also(t => DockPanel.SetDock(t, Dock.Right))
+                }
+            }
+        };
+
+        var frontBoard = new Border
+        {
+            Margin = new Thickness(0, 10, 0, 6),
+            Padding = new Thickness(18, 8),
+            CornerRadius = new CornerRadius(8),
             HorizontalAlignment = HorizontalAlignment.Center,
-            MinWidth = 340,
+            Background = new SolidColorBrush(Color.Parse("#0F172A")),
             Child = new TextBlock
             {
-                Text = "TAHTA / ÖĞRETMEN / GÖZETMEN MASASI",
+                Text = "📋 SINAV TAHTASI VE GÖZETMEN MASASI (ÖN TARAF)",
                 Foreground = Brushes.White,
                 FontWeight = FontWeight.Bold,
-                FontSize = 12,
-                HorizontalAlignment = HorizontalAlignment.Center
+                FontSize = 12
             }
         };
-        DockPanel.SetDock(boardBanner, Dock.Top);
-        seatingOuter.Children.Add(boardBanner);
-        seatingOuter.Children.Add(new ScrollViewer
+
+        var gridScroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = _seatingGrid
-        });
-
-        rightTabs.Items.Add(new TabItem { Header = "Görsel Salon Oturma Planı", Content = seatingOuter });
-
-        // Door List Tab
-        var doorScroll = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = _doorListPanel,
-            Margin = new Thickness(0, 6, 0, 0)
+            Content = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { frontBoard, _seatGrid }
+            }
         };
-        rightTabs.Items.Add(new TabItem { Header = "Salon Kapı & Yoklama Listesi", Content = doorScroll });
 
-        rightDock.Children.Add(rightTabs);
-
-        var rightCard = UiHelpers.CreateCard(rightDock, 14);
-        Grid.SetColumn(rightCard, 1);
-        mainGrid.Children.Add(rightCard);
-
-        root.Children.Add(mainGrid);
-        Content = root;
-
-        SyncInputsFromDataset();
-        RunDistribute();
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(bar, 0);
+        Grid.SetRow(gridScroll, 1);
+        root.Children.Add(bar);
+        root.Children.Add(gridScroll);
+        return root;
     }
 
-    private void SyncInputsFromDataset()
+    // ─── Tab 4: Live A4 Print Preview ───
+
+    private Control BuildLivePreviewTab()
     {
-        _syncing = true;
-        _examTitleBox.Text = _dataset.ExamTitle;
-        _examDateBox.Text = _dataset.ExamDate;
-        _sessionTimeBox.Text = _dataset.SessionTime;
-        _subjectNameBox.Text = _dataset.SubjectName;
-        RefreshHallsUi();
-        RefreshStudentsUi();
-        _syncing = false;
+        _previewHallCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            _selectedHallIdx = Math.Max(0, _previewHallCombo.SelectedIndex);
+            RefreshLivePreviewBitmap();
+        };
+
+        _previewModeCombo.Items.Add(new ComboBoxItem { Content = "📐 Salon Oturma Krokisi (Yatay A4)", Tag = false });
+        _previewModeCombo.Items.Add(new ComboBoxItem { Content = "🚪 Kapı Askı Giriş Listesi (Dikey A4)", Tag = true });
+        _previewModeCombo.SelectedIndex = 0;
+        _previewModeCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            _previewDoorMode = (_previewModeCombo.SelectedItem as ComboBoxItem)?.Tag is bool b && b;
+            RefreshLivePreviewBitmap();
+        };
+
+        var topBar = new Border
+        {
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Salon:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                            _previewHallCombo,
+                            _previewModeCombo
+                        }
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 6,
+                        Children =
+                        {
+                            UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
+                            _previewZoomLabel,
+                            UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
+                            UiHelpers.MakeButton("PDF İndir (Tümü)", "primary", () => _ = ExportPdfAsync())
+                        }
+                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
+                }
+            }
+        };
+
+        var paperFrame = new Border
+        {
+            Background = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(24),
+            Padding = new Thickness(3),
+            CornerRadius = new CornerRadius(3),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 8,
+                Blur = 24,
+                Color = Color.FromArgb(46, 15, 23, 42)
+            }),
+            Child = _previewImage
+        };
+
+        var deskScroll = new ScrollViewer
+        {
+            Margin = new Thickness(0, 10, 0, 0),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = paperFrame
+        };
+        deskScroll.Bind(BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(topBar, 0);
+        Grid.SetRow(deskScroll, 1);
+        root.Children.Add(topBar);
+        root.Children.Add(deskScroll);
+        return root;
     }
 
-    private void RefreshHallsUi()
+    // ─── Sync & Rebuild ───
+
+    private void SyncAllFromDataset()
     {
-        int prevLeft = _hallsList.SelectedIndex;
-        int prevView = _hallViewCombo.SelectedIndex;
+        _suppressUiEvents = true;
+        _titleBox.Text = _dataset.ExamTitle;
+        _dateBox.Text = _dataset.ExamDate;
+        _timeBox.Text = _dataset.SessionTime;
+        _subjectBox.Text = _dataset.SubjectName;
+        _suppressUiEvents = false;
 
-        _hallsList.ItemsSource = _dataset.Halls
-            .Select(h => $"{h.Name}  •  {h.Rows} sıra × {h.Cols} sütun  ({h.Capacity} koltuk)")
-            .ToList();
-        if (_dataset.Halls.Count > 0)
-            _hallsList.SelectedIndex = Math.Clamp(prevLeft < 0 ? 0 : prevLeft, 0, _dataset.Halls.Count - 1);
-
-        _hallViewCombo.ItemsSource = _dataset.Halls
-            .Select(h => $"{h.Name} ({h.Capacity} koltuk)")
-            .ToList();
-        if (_dataset.Halls.Count > 0)
-            _hallViewCombo.SelectedIndex = Math.Clamp(prevView < 0 ? 0 : prevView, 0, _dataset.Halls.Count - 1);
-
-        UpdateCapacityBanner();
+        RebuildHallsList();
+        RebuildStudentClassFilter();
+        RebuildStudentList();
+        RefreshHallDropdowns();
+        UpdateCapacityBadge();
     }
 
-    private void RefreshStudentsUi()
+    private void RebuildHallsList()
     {
-        _studentsList.ItemsSource = _dataset.Students
-            .Select(s => $"{s.ClassName,-6}  |  No: {s.Number,-6}  |  {s.Name}")
-            .ToList();
+        _hallsHost.Children.Clear();
+        for (int i = 0; i < _dataset.Halls.Count; i++)
+        {
+            var hall = _dataset.Halls[i];
+            int idx = i;
+
+            var nameTb = new TextBox { Text = hall.Name, Width = 180 };
+            nameTb.LostFocus += (_, _) =>
+            {
+                if (!string.IsNullOrWhiteSpace(nameTb.Text))
+                {
+                    hall.Name = nameTb.Text.Trim();
+                    RefreshHallDropdowns();
+                }
+            };
+
+            var rowsUp = new NumericUpDown { Minimum = 1, Maximum = 20, Value = Math.Clamp(hall.Rows, 1, 20), Width = 80 };
+            var colsUp = new NumericUpDown { Minimum = 1, Maximum = 12, Value = Math.Clamp(hall.Cols, 1, 12), Width = 80 };
+            var capChip = new TextBlock { FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Text = $"{hall.Capacity} koltuk" };
+
+            void OnDimChanged()
+            {
+                hall.Rows = (int)(rowsUp.Value ?? 5);
+                hall.Cols = (int)(colsUp.Value ?? 4);
+                capChip.Text = $"{hall.Capacity} koltuk";
+                UpdateCapacityBadge();
+            }
+            rowsUp.ValueChanged += (_, _) => OnDimChanged();
+            colsUp.ValueChanged += (_, _) => OnDimChanged();
+
+            var card = new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(12, 8),
+                Child = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 10,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = $"{i + 1}.", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center },
+                        nameTb,
+                        new TextBlock { Text = "Sıra:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                        rowsUp,
+                        new TextBlock { Text = "Sütun:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                        colsUp,
+                        capChip,
+                        UiHelpers.MakeButton("Sil", "danger", () =>
+                        {
+                            _dataset.Halls.RemoveAt(idx);
+                            SyncAllFromDataset();
+                        })
+                    }
+                }
+            };
+            _hallsHost.Children.Add(card);
+        }
+    }
+
+    private void RebuildStudentClassFilter()
+    {
+        _suppressUiEvents = true;
+        _studentClassCombo.Items.Clear();
+        _studentClassCombo.Items.Add(new ComboBoxItem { Content = $"Tüm Sınıflar ({_dataset.Students.Count})", Tag = "ALL" });
 
         var groups = _dataset.Students
             .GroupBy(s => s.ClassName)
-            .OrderBy(g => g.Key)
-            .Select(g => $"{g.Key} ({g.Count()})")
-            .ToList();
-        _studentBreakdownText.Text = _dataset.Students.Count == 0
-            ? "Henüz öğrenci eklenmedi."
-            : $"Toplam {_dataset.Students.Count} öğrenci: " + string.Join(", ", groups);
-
-        UpdateCapacityBanner();
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
+        int sel = 0, idx = 1;
+        foreach (var g in groups)
+        {
+            _studentClassCombo.Items.Add(new ComboBoxItem { Content = $"{g.Key} ({g.Count()})", Tag = g.Key });
+            if (string.Equals(g.Key, _studentFilterClass, StringComparison.OrdinalIgnoreCase)) sel = idx;
+            idx++;
+        }
+        _studentClassCombo.SelectedIndex = sel;
+        if (sel == 0) _studentFilterClass = "ALL";
+        _suppressUiEvents = false;
     }
 
-    private void UpdateCapacityBanner()
+    private void RebuildStudentList()
     {
-        int cap = _dataset.Halls.Sum(h => h.Capacity);
-        int stu = _dataset.Students.Count;
-        bool ok = cap >= stu;
-
-        _capacityLabel.Text = ok
-            ? $"Toplam Salon Kapasitesi: {cap} koltuk  •  Öğrenci Sayısı: {stu}  (Yeterli — +{cap - stu} boş koltuk)"
-            : $"Kapasite Yetersiz! Toplam Kapasite: {cap}  •  Öğrenci Sayısı: {stu}  ({stu - cap} açık var!)";
-
-        _capacityBanner.Background = new SolidColorBrush(Color.Parse(ok ? "#ECFDF5" : "#FEF2F2"));
-        _capacityBanner.BorderBrush = new SolidColorBrush(Color.Parse(ok ? "#A7F3D0" : "#FECACA"));
-        _capacityLabel.Foreground = new SolidColorBrush(Color.Parse(ok ? "#065F46" : "#B91C1C"));
-    }
-
-    private void RebuildVisualHallAndDoorList()
-    {
-        _seatingGrid.Children.Clear();
-        _seatingGrid.RowDefinitions.Clear();
-        _seatingGrid.ColumnDefinitions.Clear();
-        _doorListPanel.Children.Clear();
-
-        int hIdx = _hallViewCombo.SelectedIndex;
-        if (hIdx < 0 || hIdx >= _dataset.Halls.Count)
+        _studentsHost.Children.Clear();
+        var filtered = _dataset.Students.Where(st =>
         {
-            _swapHintLabel.Text = "Önce sol taraftan sınav salonu tanımlayın.";
-            _btnCancelSeatSwap.IsVisible = false;
-            return;
-        }
-
-        var hall = _dataset.Halls[hIdx];
-
-        if (_pendingSeatSwap is { } sel)
-        {
-            _swapHintLabel.Text = $"Seçili koltuk: Sıra {sel.Row + 1} - Koltuk {sel.Col + 1} — Yer değiştirmek için ikinci koltuğa tıklayın";
-            _btnCancelSeatSwap.IsVisible = true;
-        }
-        else
-        {
-            _swapHintLabel.Text = "İpucu: İki koltuğu yer değiştirmek için sırayla tıklayın.";
-            _btnCancelSeatSwap.IsVisible = false;
-        }
-
-        int rows = Math.Max(1, hall.Rows);
-        int cols = Math.Max(1, hall.Cols);
-
-        for (int c = 0; c < cols; c++)
-            _seatingGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-        for (int r = 0; r < rows; r++)
-            _seatingGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-
-        var seats = _result.Assignments.Where(a => a.HallName == hall.Name).ToList();
-        var seatMap = seats.ToDictionary(a => (a.Row, a.Col), a => a);
-
-        for (int r = 0; r < rows; r++)
-        {
-            for (int c = 0; c < cols; c++)
+            if (_studentFilterClass != "ALL" && !string.Equals(st.ClassName, _studentFilterClass, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!string.IsNullOrWhiteSpace(_studentSearch) &&
+                !st.Name.Contains(_studentSearch, StringComparison.OrdinalIgnoreCase) &&
+                !st.Number.Contains(_studentSearch, StringComparison.OrdinalIgnoreCase) &&
+                !st.ClassName.Contains(_studentSearch, StringComparison.OrdinalIgnoreCase))
             {
-                int rowCopy = r;
-                int colCopy = c;
-                int order = r * cols + c + 1;
-                seatMap.TryGetValue((r, c), out var assign);
+                return false;
+            }
+            return true;
+        }).ToList();
 
-                bool isSelected = _pendingSeatSwap == (rowCopy, colCopy);
-                bool hasAdjConflict = false;
-                if (assign is not null)
+        _studentListCountLbl.Text = $"{filtered.Count} / {_dataset.Students.Count} öğrenci gösteriliyor";
+
+        foreach (var st in filtered.Take(250))
+        {
+            var captured = st;
+            var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(st.ClassName, null);
+            var clsBadge = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(9, 2),
+                Background = new SolidColorBrush(Color.Parse(bgHex)),
+                Child = new TextBlock
                 {
-                    if (seatMap.TryGetValue((r, c - 1), out var left) && left.Student.ClassName == assign.Student.ClassName) hasAdjConflict = true;
-                    if (seatMap.TryGetValue((r, c + 1), out var right) && right.Student.ClassName == assign.Student.ClassName) hasAdjConflict = true;
+                    Text = st.ClassName,
+                    FontSize = 11.5,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = new SolidColorBrush(Color.Parse(accHex))
                 }
+            };
 
-                string bgHex = isSelected ? "#DBEAFE" : hasAdjConflict ? "#FEF2F2" : "#F8FAFC";
-                string bdHex = isSelected ? "#2563EB" : hasAdjConflict ? "#EF4444" : "#CBD5E1";
-
-                var cardInner = new DockPanel { LastChildFill = true };
-                var stripColor = assign is not null ? GradeColorHex(assign.Student.GradeLevel) : "#CBD5E1";
-                var strip = new Border
+            var row = new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(10, 6),
+                Child = new DockPanel
                 {
-                    Width = 5,
-                    CornerRadius = new CornerRadius(3),
-                    Background = new SolidColorBrush(Color.Parse(stripColor)),
-                    Margin = new Thickness(0, 0, 8, 0)
-                };
-                DockPanel.SetDock(strip, Dock.Left);
-                cardInner.Children.Add(strip);
-
-                var infoStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-                if (assign is null)
-                {
-                    infoStack.Children.Add(new TextBlock
+                    Children =
                     {
-                        Text = $"#{order} (Boş)",
-                        FontSize = 11.5,
-                        Classes = { "muted" }
-                    });
+                        UiHelpers.MakeButton("Sil", "ghost", () =>
+                        {
+                            _dataset.Students.Remove(captured);
+                            RebuildStudentClassFilter();
+                            RebuildStudentList();
+                            UpdateCapacityBadge();
+                        }).Also(b => { b.Foreground = new SolidColorBrush(Color.Parse("#DC2626")); DockPanel.SetDock(b, Dock.Right); }),
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 12,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Children =
+                            {
+                                new TextBlock { Text = string.IsNullOrWhiteSpace(st.Number) ? "-" : st.Number, Width = 62, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                                clsBadge,
+                                new TextBlock { Text = st.Name, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center }
+                            }
+                        }
+                    }
+                }
+            };
+            _studentsHost.Children.Add(row);
+        }
+
+        if (filtered.Count > 250)
+        {
+            _studentsHost.Children.Add(new TextBlock { Text = $"... ve {filtered.Count - 250} öğrenci daha (arama/filtre ile daraltabilirsiniz).", Classes = { "muted" }, Margin = new Thickness(6) });
+        }
+    }
+
+    private void RefreshHallDropdowns()
+    {
+        _suppressUiEvents = true;
+        _hallCombo.Items.Clear();
+        _previewHallCombo.Items.Clear();
+
+        for (int i = 0; i < _dataset.Halls.Count; i++)
+        {
+            var h = _dataset.Halls[i];
+            int filled = _result.Assignments.Count(a => a.HallName == h.Name);
+            _hallCombo.Items.Add($"{h.Name} ({filled}/{h.Capacity})");
+            _previewHallCombo.Items.Add($"{h.Name} ({h.Rows}×{h.Cols})");
+        }
+        if (_dataset.Halls.Count > 0)
+        {
+            _selectedHallIdx = Math.Clamp(_selectedHallIdx, 0, _dataset.Halls.Count - 1);
+            _hallCombo.SelectedIndex = _selectedHallIdx;
+            _previewHallCombo.SelectedIndex = _selectedHallIdx;
+        }
+        _suppressUiEvents = false;
+    }
+
+    private void RebuildSeatGrid()
+    {
+        _seatGrid.Children.Clear();
+        _seatGrid.ColumnDefinitions.Clear();
+        _seatGrid.RowDefinitions.Clear();
+
+        if (_dataset.Halls.Count == 0) return;
+        var hall = _dataset.Halls[Math.Clamp(_selectedHallIdx, 0, _dataset.Halls.Count - 1)];
+
+        for (int c = 0; c < hall.Cols; c++)
+            _seatGrid.ColumnDefinitions.Add(new ColumnDefinition(172, GridUnitType.Pixel));
+        for (int r = 0; r < hall.Rows; r++)
+            _seatGrid.RowDefinitions.Add(new RowDefinition(86, GridUnitType.Pixel));
+
+        var map = _result.Assignments.Where(a => a.HallName == hall.Name).ToDictionary(a => (a.Row, a.Col));
+        for (int r = 0; r < hall.Rows; r++)
+        {
+            for (int c = 0; c < hall.Cols; c++)
+            {
+                int rowIdx = r, colIdx = c;
+                int seatNum = r * hall.Cols + c + 1;
+                bool isSel = _pendingSeat == (rowIdx, colIdx);
+                IBrush bg;
+                IBrush border;
+                Control content;
+
+                if (map.TryGetValue((r, c), out var assign))
+                {
+                    var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(assign.Student.ClassName, null);
+                    bg = new SolidColorBrush(Color.Parse(bgHex));
+                    border = new SolidColorBrush(Color.Parse(isSel ? "#2563EB" : accHex));
+                    content = new StackPanel
+                    {
+                        Spacing = 2,
+                        Children =
+                        {
+                            new DockPanel
+                            {
+                                Children =
+                                {
+                                    new TextBlock { Text = $"No: {assign.Student.Number}", FontSize = 10.5, Foreground = new SolidColorBrush(Color.Parse("#475569")) }.Also(t => DockPanel.SetDock(t, Dock.Right)),
+                                    new TextBlock { Text = $"#{seatNum} • {assign.Student.ClassName}", FontWeight = FontWeight.Bold, FontSize = 11.5, Foreground = new SolidColorBrush(Color.Parse(accHex)) }
+                                }
+                            },
+                            new TextBlock
+                            {
+                                Text = assign.Student.Name,
+                                FontWeight = FontWeight.Bold,
+                                FontSize = 12.5,
+                                Foreground = new SolidColorBrush(Color.Parse("#0F172A")),
+                                TextTrimming = TextTrimming.CharacterEllipsis
+                            },
+                            new TextBlock
+                            {
+                                Text = $"Sıra {r + 1} • Koltuk {c + 1}",
+                                FontSize = 10,
+                                Foreground = new SolidColorBrush(Color.Parse("#64748B"))
+                            }
+                        }
+                    };
                 }
                 else
                 {
-                    infoStack.Children.Add(new TextBlock
+                    bg = new SolidColorBrush(Color.Parse("#F8FAFC"));
+                    border = new SolidColorBrush(Color.Parse(isSel ? "#2563EB" : "#CBD5E1"));
+                    content = new TextBlock
                     {
-                        Text = $"#{order} • {assign.Student.ClassName}{(hasAdjConflict ? " ⚠" : "")}",
+                        Text = $"#{seatNum} (Boş Koltuk)",
                         FontSize = 11,
-                        FontWeight = FontWeight.Bold,
-                        Foreground = new SolidColorBrush(Color.Parse(hasAdjConflict ? "#B91C1C" : "#1D4ED8"))
-                    });
-                    infoStack.Children.Add(new TextBlock
-                    {
-                        Text = assign.Student.Name,
-                        FontSize = 12.5,
-                        FontWeight = FontWeight.Bold,
-                        Foreground = new SolidColorBrush(Color.Parse("#0F172A")),
-                        TextTrimming = TextTrimming.CharacterEllipsis
-                    });
-                    infoStack.Children.Add(new TextBlock
-                    {
-                        Text = $"No: {assign.Student.Number}",
-                        FontSize = 11,
-                        Foreground = new SolidColorBrush(Color.Parse("#475569"))
-                    });
+                        Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
                 }
-                cardInner.Children.Add(infoStack);
 
                 var seatBtn = new Button
                 {
-                    Content = cardInner,
-                    Margin = new Thickness(4),
-                    Padding = new Thickness(8, 8),
-                    Height = 76,
-                    MinWidth = 155,
+                    Margin = new Thickness(5),
+                    Padding = new Thickness(8, 6),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     VerticalContentAlignment = VerticalAlignment.Center,
-                    Background = new SolidColorBrush(Color.Parse(bgHex)),
-                    BorderBrush = new SolidColorBrush(Color.Parse(bdHex)),
-                    BorderThickness = new Thickness(isSelected ? 2 : 1),
-                    CornerRadius = new CornerRadius(6)
+                    CornerRadius = new CornerRadius(10),
+                    Background = bg,
+                    BorderBrush = border,
+                    BorderThickness = new Thickness(isSel ? 2.5 : 1),
+                    Content = content
                 };
-                seatBtn.Click += (_, _) => HandleSeatClick(hall.Name, rowCopy, colCopy);
-
+                seatBtn.Click += (_, _) => HandleSeatClick(hall.Name, rowIdx, colIdx);
                 Grid.SetRow(seatBtn, r);
                 Grid.SetColumn(seatBtn, c);
-                _seatingGrid.Children.Add(seatBtn);
+                _seatGrid.Children.Add(seatBtn);
             }
         }
-
-        // Door list tab
-        var doorItems = _result.GetDoorList(hall);
-        _doorListPanel.Children.Add(new TextBlock
-        {
-            Text = $"{hall.Name} — Kapı ve Yoklama Listesi ({doorItems.Count} öğrenci)",
-            FontWeight = FontWeight.Bold,
-            FontSize = 14,
-            Margin = new Thickness(0, 0, 0, 6)
-        });
-
-        var hdrBorder = new Border
-        {
-            Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
-            CornerRadius = new CornerRadius(4, 4, 0, 0),
-            Padding = new Thickness(10, 7),
-            Child = MakeDoorRowGrid("Koltuk", "Konum", "Sınıf", "No", "Ad Soyad", "İmza", isHeader: true)
-        };
-        _doorListPanel.Children.Add(hdrBorder);
-
-        if (doorItems.Count == 0)
-        {
-            _doorListPanel.Children.Add(new Border
-            {
-                Padding = new Thickness(12),
-                BorderBrush = new SolidColorBrush(Color.Parse("#E2E8F0")),
-                BorderThickness = new Thickness(1),
-                Child = new TextBlock { Text = "Bu salonda atanmış öğrenci yok.", Classes = { "muted" } }
-            });
-            return;
-        }
-
-        for (int i = 0; i < doorItems.Count; i++)
-        {
-            var (order, label, st) = doorItems[i];
-            var rowBg = i % 2 == 1 ? "#F8FAFC" : "#FFFFFF";
-            _doorListPanel.Children.Add(new Border
-            {
-                Background = new SolidColorBrush(Color.Parse(rowBg)),
-                BorderBrush = new SolidColorBrush(Color.Parse("#E2E8F0")),
-                BorderThickness = new Thickness(1, 0, 1, 1),
-                Padding = new Thickness(10, 6),
-                Child = MakeDoorRowGrid($"#{order}", label, st.ClassName, st.Number, st.Name, "________", isHeader: false)
-            });
-        }
-    }
-
-    private static Grid MakeDoorRowGrid(string c1, string c2, string c3, string c4, string c5, string c6, bool isHeader)
-    {
-        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("56,145,75,80,*,90") };
-        IBrush fg = isHeader ? Brushes.White : new SolidColorBrush(Color.Parse("#0F172A"));
-        var fw = isHeader ? FontWeight.Bold : FontWeight.Normal;
-        string[] texts = { c1, c2, c3, c4, c5, c6 };
-        for (int i = 0; i < texts.Length; i++)
-        {
-            var tb = new TextBlock
-            {
-                Text = texts[i],
-                Foreground = fg,
-                FontWeight = i == 4 && !isHeader ? FontWeight.SemiBold : fw,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            Grid.SetColumn(tb, i);
-            g.Children.Add(tb);
-        }
-        return g;
     }
 
     private void HandleSeatClick(string hallName, int row, int col)
     {
-        if (_pendingSeatSwap is null)
+        if (_pendingSeat is null)
         {
-            _pendingSeatSwap = (row, col);
-            RebuildVisualHallAndDoorList();
+            _pendingSeat = (row, col);
+            RebuildSeatGrid();
             return;
         }
-
-        var (r1, c1) = _pendingSeatSwap.Value;
-        _pendingSeatSwap = null;
-
+        var (r1, c1) = _pendingSeat.Value;
+        _pendingSeat = null;
         if (r1 == row && c1 == col)
         {
-            RebuildVisualHallAndDoorList();
+            RebuildSeatGrid();
             return;
         }
 
         bool ok = ExamSeatingSolver.TrySwapSeats(_result, hallName, r1, c1, row, col, out var msg);
-        SetStatusBanner(msg, ok && _result.AdjacentConflicts == 0);
-        RebuildVisualHallAndDoorList();
+        SetStatusBanner(msg, ok);
+        RebuildSeatGrid();
+        RefreshLivePreviewBitmap();
     }
 
-    private void SetStatusBanner(string text, bool positive)
+    private void RefreshLivePreviewBitmap()
     {
-        _statusText.Text = text;
-        _statusBorder.Background = new SolidColorBrush(Color.Parse(positive ? "#ECFDF5" : "#FEF3C7"));
-        _statusBorder.BorderBrush = new SolidColorBrush(Color.Parse(positive ? "#A7F3D0" : "#FCD34D"));
-        _statusText.Foreground = new SolidColorBrush(Color.Parse(positive ? "#065F46" : "#92400E"));
+        if (_disposed) return;
+        var profile = SchoolProfileStore.Load();
+        int baseW = _previewDoorMode ? 680 : 960;
+        int renderW = (int)Math.Clamp(Math.Round(baseW * _previewZoom), 400, 1600);
+        _previewZoomLabel.Text = $"{(int)Math.Round(_previewZoom * 100)}%";
+
+        using var sk = OfficialDocumentPdfRenderer.RenderExamHallPreviewBitmap(profile, _dataset, _result, _selectedHallIdx, _previewDoorMode, renderW);
+        var nextBmp = UiHelpers.ToAvaloniaBitmap(sk);
+        var old = _previewBitmap;
+        _previewBitmap = nextBmp;
+        _previewImage.Source = nextBmp;
+        _previewImage.Width = renderW;
+        old?.Dispose();
     }
 
-    private static string GradeColorHex(int grade) => grade switch
+    private void UpdateCapacityBadge()
     {
-        9 => "#2563EB",
-        10 => "#059669",
-        11 => "#D97706",
-        12 => "#7C3AED",
-        _ => "#475569"
-    };
-
-    private void AddHallFromInput()
-    {
-        var name = string.IsNullOrWhiteSpace(_hallNameBox.Text)
-            ? $"Salon {_dataset.Halls.Count + 1}"
-            : _hallNameBox.Text.Trim();
-        int rows = Math.Clamp((int)(_hallRowsSpin.Value ?? 5), 1, 15);
-        int cols = Math.Clamp((int)(_hallColsSpin.Value ?? 4), 1, 12);
-
-        if (_dataset.Halls.Any(h => string.Equals(h.Name, name, StringComparison.OrdinalIgnoreCase)))
-            name = $"{name} ({_dataset.Halls.Count + 1})";
-
-        _dataset.Halls.Add(new ExamHall { Name = name, Rows = rows, Cols = cols });
-        _hallNameBox.Text = string.Empty;
-        RefreshHallsUi();
-        _hallsList.SelectedIndex = _dataset.Halls.Count - 1;
-        _hallViewCombo.SelectedIndex = _dataset.Halls.Count - 1;
+        int totalCap = _dataset.Halls.Sum(h => h.Capacity);
+        int stCount = _dataset.Students.Count;
+        _capacityBadge.Text = $"Öğrenci: {stCount}  /  Toplam Kapasite: {totalCap} koltuk";
+        _capacityBadge.Foreground = new SolidColorBrush(Color.Parse(stCount > totalCap ? "#DC2626" : "#16A34A"));
     }
 
-    private void UpdateSelectedHall()
+    private void RunSolve()
     {
-        int idx = _hallsList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Halls.Count) return;
+        _pendingSeat = null;
+        _result = ExamSeatingSolver.Solve(_dataset.Halls, _dataset.Students, Environment.TickCount);
+        SetStatusBanner(_result.Message, _result.Success && _result.AdjacentConflicts == 0);
+        RefreshHallDropdowns();
+        RebuildSeatGrid();
+        RefreshLivePreviewBitmap();
+    }
 
-        var hall = _dataset.Halls[idx];
-        var oldName = hall.Name;
-        var newName = string.IsNullOrWhiteSpace(_hallNameBox.Text) ? oldName : _hallNameBox.Text.Trim();
-        hall.Name = newName;
-        hall.Rows = Math.Clamp((int)(_hallRowsSpin.Value ?? hall.Rows), 1, 15);
-        hall.Cols = Math.Clamp((int)(_hallColsSpin.Value ?? hall.Cols), 1, 12);
+    private void SetStatusBanner(string msg, bool ok)
+    {
+        _statusText.Text = msg;
+        _statusBanner.Background = new SolidColorBrush(Color.Parse(ok ? "#ECFDF5" : "#FEF2F2"));
+        _statusBanner.BorderBrush = new SolidColorBrush(Color.Parse(ok ? "#6EE7B7" : "#FCA5A5"));
+        _statusText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#065F46" : "#991B1B"));
+    }
 
-        if (oldName != newName)
+    // ─── Bulk / CRUD Helpers ───
+
+    private void GenerateBulkHalls()
+    {
+        string prefix = string.IsNullOrWhiteSpace(_bulkPrefixBox.Text) ? "Salon" : _bulkPrefixBox.Text.Trim();
+        int count = (int)(_bulkCountUp.Value ?? 4);
+        int rows = (int)(_bulkRowsUp.Value ?? 5);
+        int cols = (int)(_bulkColsUp.Value ?? 4);
+        int startNum = _dataset.Halls.Count + 1;
+        for (int i = 0; i < count; i++)
         {
-            for (int i = 0; i < _result.Assignments.Count; i++)
+            _dataset.Halls.Add(new ExamHall
             {
-                if (_result.Assignments[i].HallName == oldName)
-                    _result.Assignments[i] = _result.Assignments[i] with { HallName = newName };
-            }
+                Name = $"{prefix} {startNum + i}",
+                Rows = rows,
+                Cols = cols
+            });
         }
-
-        RefreshHallsUi();
-        RebuildVisualHallAndDoorList();
+        SyncAllFromDataset();
     }
 
-    private void DeleteSelectedHall()
+    private void AddSingleHall()
     {
-        int idx = _hallsList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Halls.Count) return;
+        _dataset.Halls.Add(new ExamHall
+        {
+            Name = $"Salon {_dataset.Halls.Count + 1}",
+            Rows = 5,
+            Cols = 4
+        });
+        SyncAllFromDataset();
+    }
 
-        var hall = _dataset.Halls[idx];
-        _dataset.Halls.RemoveAt(idx);
-        _result.Assignments.RemoveAll(a => a.HallName == hall.Name);
-        _pendingSeatSwap = null;
-
-        RefreshHallsUi();
-        RebuildVisualHallAndDoorList();
+    private void ClearAllHalls()
+    {
+        _dataset.Halls.Clear();
+        SyncAllFromDataset();
     }
 
     private void AddSingleStudent()
     {
-        var name = (_stuNameBox.Text ?? string.Empty).Trim();
+        var name = _addNameBox.Text?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(name)) return;
-
-        var cls = string.IsNullOrWhiteSpace(_stuClassBox.Text) ? "Genel" : _stuClassBox.Text.Trim().ToUpperInvariant();
-        var num = string.IsNullOrWhiteSpace(_stuNoBox.Text) ? (_dataset.Students.Count + 101).ToString() : _stuNoBox.Text.Trim();
-
+        var cls = string.IsNullOrWhiteSpace(_addClsBox.Text) ? "9-A" : _addClsBox.Text.Trim().ToUpper(CultureInfo.GetCultureInfo("tr-TR"));
         _dataset.Students.Add(new ExamStudent
         {
-            ClassName = cls,
-            Number = num,
+            Number = _addNoBox.Text?.Trim() ?? string.Empty,
             Name = name,
+            ClassName = cls,
             GradeLevel = ExamSeatingSolver.ExtractGradeLevel(cls)
         });
-
-        _stuNameBox.Text = string.Empty;
-        _stuNoBox.Text = string.Empty;
-        RefreshStudentsUi();
+        _addNoBox.Text = string.Empty;
+        _addNameBox.Text = string.Empty;
+        SyncAllFromDataset();
     }
 
-    private void DeleteSelectedStudent()
+    private async Task ImportStudentsFromFileAsync()
     {
-        int idx = _studentsList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Students.Count) return;
-
-        _dataset.Students.RemoveAt(idx);
-        RefreshStudentsUi();
-    }
-
-    private async Task ClearStudentsWithConfirmAsync()
-    {
-        if (_dataset.Students.Count == 0) return;
-        if (TopLevel.GetTopLevel(this) is Window owner)
-        {
-            var choice = await UiHelpers.ShowChoiceAsync(owner, "Öğrenci Listesini Temizle",
-                $"{_dataset.Students.Count} öğrenci silinecek. Devam edilsin mi?",
-                "Tümünü Sil", "İptal");
-            if (choice != "Tümünü Sil") return;
-        }
-        _dataset.Students.Clear();
-        _result.Assignments.Clear();
-        RefreshStudentsUi();
-        RebuildVisualHallAndDoorList();
-    }
-
-    private async Task ImportStudentsFileAsync()
-    {
-        var path = await UiHelpers.PickOpenFileAsync(this, "e-Okul / Excel Öğrenci Listesi Aç",
-            ("Excel ve CSV Dosyaları", new[] { "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Öğrenci Listesi İçe Aktar", ("Excel / CSV / TXT", new[] { "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
         if (string.IsNullOrEmpty(path)) return;
-
-        if (!ExamSeatingSolver.ImportStudentsFromFile(path, out var imported, out var err))
+        var rows = TabularImportHelper.ReadRowsFromFile(path);
+        var parsed = ExamSeatingSolver.ParseStudentsFromRows(rows);
+        if (parsed.Count > 0)
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "İçe Aktarma Hatası", err);
-            return;
+            _dataset.Students.AddRange(parsed);
+            SyncAllFromDataset();
         }
-
-        if (_dataset.Students.Count > 0 && TopLevel.GetTopLevel(this) is Window owner)
-        {
-            var choice = await UiHelpers.ShowChoiceAsync(owner, "Öğrenci Listesi Aktarımı",
-                $"{imported.Count} öğrenci okundu. Mevcut listeye eklensin mi yoksa liste değiştirilsin mi?",
-                "Mevcut Listeyi Değiştir", "Mevcut Listeye Ekle");
-            if (choice == "Mevcut Listeyi Değiştir")
-                _dataset.Students.Clear();
-            else if (choice != "Mevcut Listeye Ekle")
-                return;
-        }
-
-        _dataset.Students.AddRange(imported);
-        RefreshStudentsUi();
-        RunDistribute();
     }
 
-    private async Task ShowBulkPasteWizardAsync()
+    private async Task BulkPasteStudentsAsync()
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
-
-        var box = new TextBox
+        if (TopLevel.GetTopLevel(this) is not Window w) return;
+        var raw = await UiHelpers.PromptTextAsync(w, "Toplu Öğrenci Yapıştır", "Her satırda: Sınıf ; No ; Ad Soyad biçiminde yapıştırın:");
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        var parsed = ExamSeatingSolver.ParseStudentsFromBulkText(raw);
+        if (parsed.Count > 0)
         {
-            AcceptsReturn = true,
-            Height = 220,
-            TextWrapping = TextWrapping.Wrap,
-            Watermark = "e-Okul veya Excel'den kopyaladığınız satırları buraya yapıştırın.\nÖrnek formatlar:\n9-A\t1042\tZeynep Kaya\n1043\tMehmet Demir\t10-B\n9-C;1044;Ali Yılmaz"
-        };
-        var chkReplace = new CheckBox { Content = "Mevcut öğrenci listesinin üzerine yaz", IsChecked = true };
-        var countPreview = new TextBlock { Text = "Algılanan: 0 öğrenci", FontSize = 12, Classes = { "muted" } };
-
-        box.TextChanged += (_, _) =>
-        {
-            var parsed = ExamSeatingSolver.ParseStudentsFromBulkText(box.Text ?? string.Empty);
-            countPreview.Text = $"Algılanan: {parsed.Count} öğrenci";
-        };
-
-        var dlg = new Window
-        {
-            Title = "e-Okul / Excel Toplu Öğrenci Yapıştırma Sihirbazı",
-            Width = 560,
-            Height = 385,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false
-        };
-
-        bool accepted = false;
-        var okBtn = UiHelpers.MakeButton("Listeye Aktar ve Dağıt", "primary", () => { accepted = true; dlg.Close(); });
-        var cancelBtn = UiHelpers.MakeButton("İptal", null, () => dlg.Close());
-
-        var bottomDock = new DockPanel();
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancelBtn, okBtn } };
-        DockPanel.SetDock(btns, Dock.Right);
-        bottomDock.Children.Add(btns);
-        bottomDock.Children.Add(countPreview);
-
-        dlg.Content = new StackPanel
-        {
-            Margin = new Thickness(16),
-            Spacing = 10,
-            Children =
-            {
-                new TextBlock { Text = "Sütun sırası otomatik tanınır (Sınıf / No / Ad Soyad — Tab, ; veya , ile ayrılmış).", FontSize = 12, Classes = { "muted" } },
-                box,
-                chkReplace,
-                bottomDock
-            }
-        };
-
-        await dlg.ShowDialog(owner);
-        if (!accepted) return;
-
-        var students = ExamSeatingSolver.ParseStudentsFromBulkText(box.Text ?? string.Empty);
-        if (students.Count == 0)
-        {
-            await UiHelpers.ShowInfoAsync(owner, "Öğrenci Bulunamadı", "Yapıştırılan metinde geçerli öğrenci satırı algılanmadı.");
-            return;
+            _dataset.Students.AddRange(parsed);
+            SyncAllFromDataset();
         }
-
-        if (chkReplace.IsChecked == true)
-            _dataset.Students.Clear();
-
-        _dataset.Students.AddRange(students);
-        RefreshStudentsUi();
-        RunDistribute();
-    }
-
-    private void ResetToSample()
-    {
-        _dataset = ExamSeatingDataset.CreateSample();
-        _pendingSeatSwap = null;
-        SyncInputsFromDataset();
-        RunDistribute();
-    }
-
-    private void RunDistribute()
-    {
-        _pendingSeatSwap = null;
-        _result = ExamSeatingSolver.Solve(_dataset.Halls, _dataset.Students);
-        SetStatusBanner(_result.Message, _result.Success && _result.AdjacentConflicts == 0);
-        RebuildVisualHallAndDoorList();
     }
 
     private async Task OpenProjectAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Sınav Oturma Planı Projesi Aç",
-            ("Sınav Projesi", new[] { "*.sinavproj", "*.json" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Sınav Projesi Aç", ("Kelebek Sınav Projesi", new[] { "*.sinavproj" }));
         if (string.IsNullOrEmpty(path)) return;
-
-        if (!ExamSeatingDataset.LoadFromFile(path, out var loaded, out var err))
+        if (ExamSeatingDataset.LoadFromFile(path, out var loaded, out var err))
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "Proje Açılamadı", err);
-            return;
+            _dataset = loaded;
+            SyncAllFromDataset();
+            RunSolve();
         }
-
-        _dataset = loaded;
-        _pendingSeatSwap = null;
-        SyncInputsFromDataset();
-        RunDistribute();
+        else if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", err);
+        }
     }
 
     private async Task SaveProjectAsync()
     {
-        var suggested = string.IsNullOrWhiteSpace(_dataset.ExamTitle) ? "sinav_plani.sinavproj" : _dataset.ExamTitle.Replace(' ', '_') + ".sinavproj";
-        var path = await UiHelpers.PickSaveFileAsync(this, "Sınav Projesini Kaydet", suggested, "sinavproj", "Sınav Projesi", "*.sinavproj", "*.json");
+        var path = await UiHelpers.PickSaveFileAsync(this, "Sınav Projesi Kaydet", "KelebekSinav.sinavproj", "sinavproj", "Kelebek Sınav Projesi", "*.sinavproj");
         if (string.IsNullOrEmpty(path)) return;
-
-        if (ExamSeatingDataset.SaveToFile(_dataset, path, out var err))
-            SetStatusBanner($"Proje kaydedildi: {Path.GetFileName(path)}", true);
-        else if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, "Kaydetme Hatası", err);
+        bool ok = ExamSeatingDataset.SaveToFile(_dataset, path, out var err);
+        if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            await UiHelpers.ShowInfoAsync(w, ok ? "Kaydedildi" : "Hata", ok ? $"Proje kaydedildi:\n{path}" : err);
+        }
     }
 
     private async Task ExportPdfAsync()
     {
-        if (_result.Assignments.Count == 0 && _dataset.Students.Count > 0) RunDistribute();
-        var path = await UiHelpers.PickSaveFileAsync(this, "Resmî Kelebek Oturma Planı & Kapı Föyü PDF Kaydet", "kelebek_oturma_plani.pdf", "pdf", "PDF Belgesi", "*.pdf");
+        if (_result.Assignments.Count == 0) RunSolve();
+        var path = await UiHelpers.PickSaveFileAsync(this, "Kelebek Sınav PDF İndir", "KelebekSinavPlani.pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-
-        var profile = SchoolProfileStore.Load();
-        OfficialDocumentPdfRenderer.ExportExamSeatingPdf(profile, _dataset, _result, path);
+        bool ok = OfficialDocumentPdfRenderer.ExportExamSeatingPdf(SchoolProfileStore.Load(), _dataset, _result, path);
         if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, "PDF Hazır", "Tüm salonların görsel oturma planları ve imzalı kapı listeleri A4 PDF olarak kaydedildi.");
+        {
+            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Kelebek kroki ve kapı listesi PDF kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+        }
     }
 
     private async Task ExportDocxAsync()
     {
-        if (_result.Assignments.Count == 0 && _dataset.Students.Count > 0) RunDistribute();
-        var path = await UiHelpers.PickSaveFileAsync(this, "Sınav Planını Word (.docx) Kaydet", "kelebek_sinav_plani.docx", "docx", "Word Belgesi", "*.docx");
+        if (_result.Assignments.Count == 0) RunSolve();
+        var path = await UiHelpers.PickSaveFileAsync(this, "Kelebek Sınav Word İndir", "KelebekSinavPlani.docx", "docx", "Word Belgesi", "*.docx");
         if (string.IsNullOrEmpty(path)) return;
 
         var sections = new List<DocxTableSection>();
         foreach (var hall in _dataset.Halls)
         {
-            var seats = _result.Assignments.Where(a => a.HallName == hall.Name).ToList();
-            var gridHeaders = Enumerable.Range(1, hall.Cols).Select(c => $"{c}. Sütun").Prepend("Sıra").ToList();
-            var gridRows = new List<IReadOnlyList<string>>();
-            for (int r = 0; r < hall.Rows; r++)
+            var door = _result.GetDoorList(hall);
+            var rows = door.Select(d => (IReadOnlyList<string>)new[]
             {
-                var row = new List<string> { $"Sıra {r + 1}" };
-                for (int c = 0; c < hall.Cols; c++)
-                {
-                    var s = seats.FirstOrDefault(x => x.Row == r && x.Col == c);
-                    row.Add(s is null ? "(Boş)" : $"{s.Student.ClassName} ({s.Student.Number})\n{s.Student.Name}");
-                }
-                gridRows.Add(row);
-            }
-            sections.Add(new DocxTableSection(
-                $"{_dataset.ExamTitle} — {hall.Name} Oturma Planı",
-                $"{_dataset.ExamDate} {_dataset.SessionTime} • Doluluk: {seats.Count}/{hall.Capacity}",
-                gridHeaders,
-                gridRows));
-
-            var doorHeaders = new[] { "Koltuk", "Konum", "Sınıf", "No", "Ad Soyad", "İmza" };
-            var doorRows = _result.GetDoorList(hall)
-                .Select(d => (IReadOnlyList<string>)new[]
-                {
-                    $"#{d.SeatOrder}",
-                    d.SeatLabel,
-                    d.Student.ClassName,
-                    d.Student.Number,
-                    d.Student.Name,
-                    string.Empty
-                }).ToList();
-
-            sections.Add(new DocxTableSection(
-                $"{hall.Name} — Salon Kapı ve Yoklama Listesi",
-                $"{_dataset.ExamTitle} • {_dataset.ExamDate} {_dataset.SessionTime}",
-                doorHeaders,
-                doorRows));
+                d.SeatOrder.ToString(),
+                d.SeatLabel,
+                d.Student.Number,
+                d.Student.Name,
+                d.Student.ClassName,
+                ""
+            }).ToList();
+            sections.Add(new DocxTableSection($"{hall.Name} — Kapı Giriş Listesi", $"{_dataset.ExamTitle} ({_dataset.ExamDate})", new[] { "Sıra", "Koltuk", "Okul No", "Adı Soyadı", "Sınıf", "İmza" }, rows));
         }
 
-        var profile = SchoolProfileStore.Load();
-        if (DocxExporter.ExportTabularDocumentDocx(profile, _dataset.ExamTitle, _dataset.ExamDate, sections, landscape: true, path, out var err))
+        bool ok = DocxExporter.ExportTabularDocumentDocx(SchoolProfileStore.Load(), _dataset.ExamTitle, _dataset.ExamDate, sections, landscape: true, path, out var err);
+        if (TopLevel.GetTopLevel(this) is Window w)
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "Word (.docx) Hazır", "Oturma planı ve salon kapı listeleri Word (.docx) olarak kaydedildi.");
+            await UiHelpers.ShowInfoAsync(w, ok ? "Word Oluşturuldu" : "Hata", ok ? $"Word belgesi kaydedildi:\n{path}" : err);
         }
-        else if (TopLevel.GetTopLevel(this) is Window w)
+    }
+
+    private static StackPanel MakeLabeled(string label, Control ctrl) => new()
+    {
+        Spacing = 3,
+        Margin = new Thickness(0, 0, 12, 6),
+        Children =
         {
-            await UiHelpers.ShowInfoAsync(w, "Dışa Aktarma Hatası", err);
+            new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" } },
+            ctrl
         }
+    };
+
+    private static MenuItem MakeMenuItem(string header, Action onClick)
+    {
+        var mi = new MenuItem { Header = header };
+        mi.Click += (_, _) => onClick();
+        return mi;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _previewImage.Source = null;
+        _previewBitmap?.Dispose();
+        _previewBitmap = null;
     }
 }

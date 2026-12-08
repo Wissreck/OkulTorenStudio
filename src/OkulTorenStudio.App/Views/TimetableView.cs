@@ -1,960 +1,1499 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Timetable;
 
 namespace OkulTorenStudio.App.Views;
 
-public class TimetableView : UserControl
+public class TimetableView : UserControl, IDisposable
 {
     private static readonly string[] DayNames = { "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar" };
-    private static readonly string[] ShortDays = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
+    private static readonly string[] DayShorts = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
+    private static readonly string[] BlockPatternPresets = { "Otomatik", "2+2+2", "2+2+1", "2+2", "2+1", "2", "1+1", "1" };
 
     private TimetableDataset _dataset;
     private TimetableSolution _solution = new();
-    private bool _syncing;
+    private string _selectedClass = string.Empty;
+    private string _selectedTeacherId = string.Empty;
+    private string _teacherSearch = string.Empty;
     private (int Day, int Hour)? _pendingSwapSlot;
+    private double _previewZoom = 1.0;
+    private bool _suppressEvents;
+    private bool _disposed;
 
-    // Top bar
-    private readonly TextBox _titleBox = new() { MinWidth = 210, Watermark = "Ders programı başlığı..." };
-    private readonly ComboBox _daysCombo = new() { Width = 148 };
-    private readonly NumericUpDown _hoursSpin = new() { Minimum = 4, Maximum = 12, Width = 78, Increment = 1 };
+    // Banner & Metrics
+    private readonly Border _statusBanner = new() { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
+    private readonly TextBlock _statusText = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _metricHours = new() { FontWeight = FontWeight.Bold };
+    private readonly TextBlock _metricScore = new() { FontWeight = FontWeight.Bold };
+    private readonly TextBlock _metricTeacherGaps = new() { FontWeight = FontWeight.Bold };
+    private readonly TextBlock _metricClassGaps = new() { FontWeight = FontWeight.Bold };
+    private readonly TextBlock _metricSameDay = new() { FontWeight = FontWeight.Bold };
+    private readonly TextBlock _unplacedText = new() { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, IsVisible = false };
 
-    // Left Tab 1: Classes & Rooms
-    private readonly TextBox _newClassBox = new() { Watermark = "Örn: 9-A, 10-B" };
-    private readonly ListBox _classesList = new() { Height = 165 };
-    private readonly TextBox _newRoomBox = new() { Watermark = "Örn: Fizik Lab, Bilgisayar Atölyesi" };
-    private readonly ListBox _roomsList = new() { Height = 155 };
+    // Tab 1: Classes & Courses
+    private readonly ListBox _classListBox = new() { MinHeight = 260 };
+    private readonly TextBox _newClassBox = new() { Watermark = "Yeni Şube (örn. 9-B)", Width = 148 };
+    private readonly TextBlock _selectedClassHeader = new() { Classes = { "sectionTitle" } };
+    private readonly TextBox _addSubjBox = new() { Watermark = "Ders Adı", Width = 150 };
+    private readonly ComboBox _addCourseTeacherCombo = new() { MinWidth = 155 };
+    private readonly ComboBox _addCourseRoomCombo = new() { MinWidth = 130 };
+    private readonly NumericUpDown _addCourseHoursUpDown = new() { Minimum = 1, Maximum = 16, Value = 2, Width = 80 };
+    private readonly ComboBox _addCoursePatternCombo = new() { MinWidth = 108 };
+    private readonly StackPanel _coursesHost = new() { Spacing = 6 };
 
-    // Left Tab 2: Teachers & Closed Matrix
-    private readonly TextBox _newTeacherNameBox = new() { Watermark = "Ad Soyad" };
-    private readonly TextBox _newTeacherBranchBox = new() { Watermark = "Branş (ör. Matematik)" };
-    private readonly NumericUpDown _newTeacherMaxSpin = new() { Minimum = 1, Maximum = 12, Value = 6, Width = 76 };
-    private readonly ListBox _teachersList = new() { Height = 155 };
-    private readonly TextBlock _selectedTeacherTitle = new() { FontWeight = FontWeight.Bold, FontSize = 12, Text = "Bir öğretmen seçin" };
-    private readonly TextBox _editTeacherBranchBox = new() { Watermark = "Branş" };
-    private readonly NumericUpDown _editTeacherMaxSpin = new() { Minimum = 1, Maximum = 12, Value = 6, Width = 78 };
-    private readonly Grid _closedMatrixGrid = new();
+    // Tab 2: Teachers & Availability
+    private readonly TextBox _teacherSearchBox = new() { Watermark = "Öğretmen veya branş ara..." };
+    private readonly ListBox _teacherListBox = new() { MinHeight = 250 };
+    private readonly TextBox _tNameBox = new() { Watermark = "Öğretmen Adı Soyadı" };
+    private readonly TextBox _tBranchBox = new() { Watermark = "Branş" };
+    private readonly NumericUpDown _tMaxDailyUpDown = new() { Minimum = 1, Maximum = 12, Value = 6, Width = 84 };
+    private readonly Grid _teacherMatrixGrid = new();
 
-    // Left Tab 3: Courses
-    private readonly ComboBox _courseClassCombo = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBox _courseSubjectBox = new() { Watermark = "Ders adı (ör. Matematik)" };
-    private readonly ComboBox _courseTeacherCombo = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly ComboBox _courseRoomCombo = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly NumericUpDown _courseHoursSpin = new() { Minimum = 1, Maximum = 24, Value = 4, Width = 78 };
-    private readonly NumericUpDown _courseBlockSpin = new() { Minimum = 1, Maximum = 4, Value = 2, Width = 74 };
-    private readonly ComboBox _courseFilterCombo = new() { MinWidth = 140 };
-    private readonly ListBox _coursesList = new() { Height = 260 };
+    // Tab 3: Settings & Rooms
+    private readonly TextBox _titleBox = new() { MinWidth = 280 };
+    private readonly NumericUpDown _daysUpDown = new() { Minimum = 1, Maximum = 7, Value = 5, Width = 88 };
+    private readonly NumericUpDown _hoursUpDown = new() { Minimum = 1, Maximum = 12, Value = 8, Width = 88 };
+    private readonly TextBox _newRoomBox = new() { Watermark = "Derslik / Laboratuvar adı", Width = 200 };
+    private readonly StackPanel _roomsHost = new() { Spacing = 6 };
 
-    // Right: Status + Mode + Visual Weekly Grid
-    private readonly Border _statusBorder = new()
-    {
-        CornerRadius = new CornerRadius(8),
-        Padding = new Thickness(12, 8),
-        Margin = new Thickness(0, 0, 0, 8),
-        Background = new SolidColorBrush(Color.Parse("#EFF6FF")),
-        BorderBrush = new SolidColorBrush(Color.Parse("#BFDBFE")),
-        BorderThickness = new Thickness(1)
-    };
-    private readonly TextBlock _statusText = new()
-    {
-        FontSize = 12,
-        FontWeight = FontWeight.SemiBold,
-        TextWrapping = TextWrapping.Wrap,
-        Foreground = new SolidColorBrush(Color.Parse("#1E3A8A"))
-    };
-    private readonly TextBlock _swapHintText = new()
-    {
-        FontSize = 11.5,
-        Foreground = new SolidColorBrush(Color.Parse("#475569")),
-        VerticalAlignment = VerticalAlignment.Center
-    };
-    private readonly Button _btnCancelSwap;
+    // Tab 4: Interactive Timetable Grid
+    private readonly ComboBox _gridViewModeCombo = new() { MinWidth = 155 };
+    private readonly ComboBox _gridEntityCombo = new() { MinWidth = 190 };
+    private readonly Grid _scheduleGrid = new();
 
-    private readonly ComboBox _viewModeCombo = new() { Width = 175 };
-    private readonly ComboBox _entityCombo = new() { MinWidth = 220 };
-    private readonly Grid _timetableGrid = new();
+    // Tab 5: Live A4 Print Preview
+    private readonly ComboBox _previewTargetCombo = new() { MinWidth = 210 };
+    private readonly ComboBox _previewPageCombo = new() { MinWidth = 160 };
+    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold };
+    private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
+    private Bitmap? _previewBitmap;
 
     public TimetableView()
     {
         _dataset = TimetableDataset.CreateSample();
 
-        var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
-
-        // 1. TOP TOOLBAR
-        var topDock = new DockPanel();
-        var leftBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        leftBar.Children.Add(new TextBlock
+        var root = new Grid
         {
-            Text = "Ders Programı",
-            FontSize = 16,
-            FontWeight = FontWeight.ExtraBold,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        _titleBox.Text = _dataset.Title;
-        _titleBox.TextChanged += (_, _) =>
-        {
-            if (!_syncing) _dataset.Title = string.IsNullOrWhiteSpace(_titleBox.Text) ? "Haftalık Ders Programı" : _titleBox.Text.Trim();
+            Margin = new Thickness(14, 10, 14, 14),
+            RowDefinitions = new RowDefinitions("Auto,Auto,*")
         };
-        leftBar.Children.Add(_titleBox);
 
-        _daysCombo.ItemsSource = new[] { "5 Gün (Pzt–Cum)", "6 Gün (Pzt–Cmt)" };
-        _daysCombo.SelectedIndex = 0;
-        _daysCombo.SelectionChanged += (_, _) =>
+        // Top Toolbar
+        var presetFlyout = new MenuFlyout();
+        presetFlyout.Items.Add(MakeMenuItem("MEB Ortaokul (5-8. Sınıflar • 40 Saat)", () => LoadPreset(TimetableDataset.CreateMebMiddleSchoolSample())));
+        presetFlyout.Items.Add(MakeMenuItem("MEB Anadolu Lisesi (9-12. Sınıflar • 40 Saat)", () => LoadPreset(TimetableDataset.CreateMebHighSchoolSample())));
+        presetFlyout.Items.Add(new Separator());
+        presetFlyout.Items.Add(MakeMenuItem("Boş 8 Derslik Taslak", () => LoadPreset(new TimetableDataset
         {
-            if (_syncing) return;
-            _dataset.NumDays = _daysCombo.SelectedIndex == 1 ? 6 : 5;
-            _pendingSwapSlot = null;
-            RebuildClosedMatrix();
-            RebuildVisualGrid();
-        };
-        leftBar.Children.Add(_daysCombo);
+            Title = "Yeni Haftalık Ders Programı",
+            NumDays = 5,
+            HoursPerDay = 8,
+            Classes = new List<string> { "9-A" }
+        })));
 
-        leftBar.Children.Add(new TextBlock { Text = "Saat:", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } });
-        _hoursSpin.Value = _dataset.HoursPerDay;
-        _hoursSpin.ValueChanged += (_, _) =>
+        var fileFlyout = new MenuFlyout();
+        fileFlyout.Items.Add(MakeMenuItem("Proje Aç (.ttproj)...", () => _ = OpenProjectAsync()));
+        fileFlyout.Items.Add(MakeMenuItem("Proje Kaydet (.ttproj)...", () => _ = SaveProjectAsync()));
+
+        var topToolbar = new Border
         {
-            if (_syncing) return;
-            _dataset.HoursPerDay = Math.Clamp((int)(_hoursSpin.Value ?? 7), 4, 12);
-            _pendingSwapSlot = null;
-            RebuildClosedMatrix();
-            RebuildVisualGrid();
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Haftalık Ders Programı", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
+                            new Button { Content = "MEB Hazır Şablon ▾", Flyout = presetFlyout },
+                            new Button { Content = "Proje (.ttproj) ▾", Flyout = fileFlyout }
+                        }
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            UiHelpers.MakeButton("▶ Otomatik Dağıt (Hibrit Motor)", "primary", () => RunSolve(preserveLocks: true)),
+                            UiHelpers.MakeButton("PDF İndir", null, () => _ = ExportPdfAsync()),
+                            UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
+                        }
+                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
+                }
+            }
         };
-        leftBar.Children.Add(_hoursSpin);
-
-        var rightBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        rightBar.Children.Add(UiHelpers.MakeButton("Aç (.ttproj)", null, () => _ = OpenProjectAsync()));
-        rightBar.Children.Add(UiHelpers.MakeButton("Kaydet", null, () => _ = SaveProjectAsync()));
-        rightBar.Children.Add(UiHelpers.MakeButton("Örnek Veri", null, ResetToSample));
-        rightBar.Children.Add(UiHelpers.MakeButton("Otomatik Dağıt", "primary", RunSolve));
-
-        var btnPdf = UiHelpers.MakeButton("A4 PDF ▾", "success");
-        var pdfMenu = new ContextMenu();
-        pdfMenu.ItemsSource = new Control[]
-        {
-            MakeMenuItem("Sınıf Programları (A4 PDF)", () => _ = ExportPdfAsync("Classes")),
-            MakeMenuItem("Öğretmen Programları (A4 PDF)", () => _ = ExportPdfAsync("Teachers")),
-            MakeMenuItem("Tümü — Sınıflar + Öğretmenler (A4 PDF)", () => _ = ExportPdfAsync("All"))
-        };
-        btnPdf.Click += (_, _) => pdfMenu.Open(btnPdf);
-        rightBar.Children.Add(btnPdf);
-        rightBar.Children.Add(UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync()));
-
-        DockPanel.SetDock(rightBar, Dock.Right);
-        topDock.Children.Add(rightBar);
-        topDock.Children.Add(leftBar);
-
-        var topToolbar = UiHelpers.CreateToolbar(topDock);
-        topToolbar.Margin = new Thickness(0, 0, 0, 10);
-        DockPanel.SetDock(topToolbar, Dock.Top);
+        Grid.SetRow(topToolbar, 0);
         root.Children.Add(topToolbar);
 
-        // 2. MAIN WORKSPACE: LEFT CRUD TABS + RIGHT VISUAL GRID
-        var mainGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("420,*") };
-
-        // 2A. LEFT TABS
-        var tabs = new TabControl();
-
-        // --- TAB 1: CLASSES & ROOMS ---
-        var tab1Panel = new StackPanel { Spacing = 10, Margin = new Thickness(4) };
-        tab1Panel.Children.Add(UiHelpers.SectionTitle("SINIFLAR / ŞUBELER"));
-        var clsAddRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(_newClassBox, 0);
-        var btnAddCls = UiHelpers.MakeButton("+ Ekle", "primary", AddClassesFromInput);
-        btnAddCls.Margin = new Thickness(6, 0, 0, 0);
-        Grid.SetColumn(btnAddCls, 1);
-        clsAddRow.Children.AddRange(new Control[] { _newClassBox, btnAddCls });
-        tab1Panel.Children.Add(clsAddRow);
-        tab1Panel.Children.Add(new TextBlock { Text = "Virgülle birden fazla sınıf girebilirsiniz (ör. 9-A, 9-B, 10-A).", FontSize = 11, Classes = { "muted" } });
-        tab1Panel.Children.Add(_classesList);
-        tab1Panel.Children.Add(UiHelpers.MakeButton("Seçili Sınıfı Sil", "danger", DeleteSelectedClass));
-
-        tab1Panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        tab1Panel.Children.Add(UiHelpers.SectionTitle("DERSLİKLER / LABORATUVARLAR (OPSİYONEL)"));
-        var roomAddRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(_newRoomBox, 0);
-        var btnAddRoom = UiHelpers.MakeButton("+ Ekle", null, AddRoomFromInput);
-        btnAddRoom.Margin = new Thickness(6, 0, 0, 0);
-        Grid.SetColumn(btnAddRoom, 1);
-        roomAddRow.Children.AddRange(new Control[] { _newRoomBox, btnAddRoom });
-        tab1Panel.Children.Add(roomAddRow);
-        tab1Panel.Children.Add(_roomsList);
-        tab1Panel.Children.Add(UiHelpers.MakeButton("Seçili Dersliği Sil", "danger", DeleteSelectedRoom));
-
-        tabs.Items.Add(new TabItem { Header = "Sınıflar & Derslik", Content = new ScrollViewer { Content = tab1Panel } });
-
-        // --- TAB 2: TEACHERS & CLOSED SLOTS ---
-        var tab2Panel = new StackPanel { Spacing = 8, Margin = new Thickness(4) };
-        tab2Panel.Children.Add(UiHelpers.SectionTitle("ÖĞRETMEN EKLE / İÇE AKTAR"));
-
-        var tAddGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        _newTeacherNameBox.Margin = new Thickness(0, 0, 4, 0);
-        _newTeacherBranchBox.Margin = new Thickness(4, 0, 0, 0);
-        Grid.SetColumn(_newTeacherNameBox, 0);
-        Grid.SetColumn(_newTeacherBranchBox, 1);
-        tAddGrid.Children.AddRange(new Control[] { _newTeacherNameBox, _newTeacherBranchBox });
-        tab2Panel.Children.Add(tAddGrid);
-
-        var tAddRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        tAddRow2.Children.Add(new TextBlock { Text = "Günlük Maks:", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } });
-        tAddRow2.Children.Add(_newTeacherMaxSpin);
-        tAddRow2.Children.Add(UiHelpers.MakeButton("+ Öğretmen Ekle", "primary", AddTeacherFromInput));
-        tab2Panel.Children.Add(tAddRow2);
-
-        var tImportRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        tImportRow.Children.Add(UiHelpers.MakeButton("Excel / CSV İçe Aktar", null, () => _ = ImportTeachersFileAsync()));
-        tImportRow.Children.Add(UiHelpers.MakeButton("Toplu Yapıştır", null, () => _ = PasteTeachersBulkAsync()));
-        tImportRow.Children.Add(UiHelpers.MakeButton("Sil", "danger", DeleteSelectedTeacher));
-        tab2Panel.Children.Add(tImportRow);
-
-        _teachersList.SelectionChanged += (_, _) => LoadSelectedTeacherDetails();
-        tab2Panel.Children.Add(_teachersList);
-
-        tab2Panel.Children.Add(new Separator { Margin = new Thickness(0, 2) });
-        tab2Panel.Children.Add(_selectedTeacherTitle);
-
-        var tEditRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
-        _editTeacherBranchBox.Margin = new Thickness(0, 0, 6, 0);
-        var maxLbl = new TextBlock { Text = "Maks:", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0), Classes = { "muted" } };
-        var btnSaveT = UiHelpers.MakeButton("Güncelle", null, UpdateSelectedTeacherDetails);
-        btnSaveT.Margin = new Thickness(6, 0, 0, 0);
-        Grid.SetColumn(_editTeacherBranchBox, 0);
-        Grid.SetColumn(maxLbl, 1);
-        Grid.SetColumn(_editTeacherMaxSpin, 2);
-        Grid.SetColumn(btnSaveT, 3);
-        tEditRow.Children.AddRange(new Control[] { _editTeacherBranchBox, maxLbl, _editTeacherMaxSpin, btnSaveT });
-        tab2Panel.Children.Add(tEditRow);
-
-        tab2Panel.Children.Add(new TextBlock
+        // Metrics & Status Banner
+        var metricsStrip = new WrapPanel
         {
-            Text = "Kapalı Gün/Saat Matrisi (kırmızı kutu = öğretmenin kapalı saati):",
-            FontSize = 11,
-            Classes = { "muted" }
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        metricsStrip.Children.Add(MakeKpiBadge("Yerleştirme:", _metricHours));
+        metricsStrip.Children.Add(MakeKpiBadge("Kalite:", _metricScore));
+        metricsStrip.Children.Add(MakeKpiBadge("Öğrt. Boş:", _metricTeacherGaps));
+        metricsStrip.Children.Add(MakeKpiBadge("Sınıf Boş:", _metricClassGaps));
+        metricsStrip.Children.Add(MakeKpiBadge("Aynı Gün:", _metricSameDay));
+
+        _statusBanner.Margin = new Thickness(0, 8, 0, 0);
+        _statusBanner.Child = new StackPanel
+        {
+            Spacing = 4,
+            Children = { _statusText, metricsStrip, _unplacedText }
+        };
+        Grid.SetRow(_statusBanner, 1);
+        root.Children.Add(_statusBanner);
+
+        // Tabs
+        var tabs = new TabControl { Margin = new Thickness(0, 10, 0, 0) };
+        tabs.Items.Add(new TabItem { Header = "📚 Sınıflar & Ders Dağılımı", Content = BuildClassesCoursesTab() });
+        tabs.Items.Add(new TabItem { Header = "👨‍🏫 Öğretmenler & Müsaitlik", Content = BuildTeachersTab() });
+        tabs.Items.Add(new TabItem { Header = "📅 Haftalık Program & Kilitleme", Content = BuildInteractiveGridTab() });
+        tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
+        tabs.Items.Add(new TabItem { Header = "🏫 Derslikler & Genel Ayarlar", Content = BuildRoomsSettingsTab() });
+        tabs.SelectionChanged += (_, _) =>
+        {
+            if (tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
+        };
+        Grid.SetRow(tabs, 2);
+        root.Children.Add(tabs);
+
+        Content = root;
+        DetachedFromVisualTree += (_, _) => Dispose();
+
+        SyncAllFromDataset();
+        RunSolve(preserveLocks: false);
+    }
+
+    // ─── Tab 1: Classes & Courses ───
+
+    private Control BuildClassesCoursesTab()
+    {
+        _classListBox.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            if (_classListBox.SelectedItem is ListBoxItem li && li.Tag is string cls)
+            {
+                _selectedClass = cls;
+                RebuildCoursesForSelectedClass();
+            }
+        };
+
+        var leftCard = UiHelpers.CreateCard(new DockPanel
+        {
+            Children =
+            {
+                new TextBlock { Text = "Şubeler (Toplam Ders Yükü)", Classes = { "sectionTitle" }, Margin = new Thickness(0, 0, 0, 8) }.Also(t => DockPanel.SetDock(t, Dock.Top)),
+                new StackPanel
+                {
+                    Spacing = 6,
+                    Margin = new Thickness(0, 8, 0, 0),
+                    Children =
+                    {
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 6,
+                            Children = { _newClassBox, UiHelpers.MakeButton("+ Ekle", "primary", AddNewClass) }
+                        },
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 6,
+                            Children =
+                            {
+                                UiHelpers.MakeButton("Yeniden Adlandır", null, () => _ = RenameSelectedClassAsync()),
+                                UiHelpers.MakeButton("Şubeyi Sil", "danger", DeleteSelectedClass)
+                            }
+                        }
+                    }
+                }.Also(sp => DockPanel.SetDock(sp, Dock.Bottom)),
+                _classListBox
+            }
         });
-        tab2Panel.Children.Add(new ScrollViewer
+
+        foreach (var pat in BlockPatternPresets) _addCoursePatternCombo.Items.Add(pat);
+        _addCoursePatternCombo.SelectedIndex = 0;
+
+        var addCourseBar = new Border
         {
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            MaxHeight = 230,
-            Content = _closedMatrixGrid
-        });
-
-        tabs.Items.Add(new TabItem { Header = "Öğretmenler", Content = new ScrollViewer { Content = tab2Panel } });
-
-        // --- TAB 3: COURSES ---
-        var tab3Panel = new StackPanel { Spacing = 8, Margin = new Thickness(4) };
-        tab3Panel.Children.Add(UiHelpers.SectionTitle("HAFTALIK DERS YÜKÜ TANIMLA"));
-
-        var cRow1 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        var cClsBox = new StackPanel
-        {
-            Spacing = 2,
-            Margin = new Thickness(0, 0, 4, 0),
-            Children = { new TextBlock { Text = "Sınıf:", FontSize = 11, Classes = { "muted" } }, _courseClassCombo }
+            Classes = { "card" },
+            Padding = new Thickness(12, 10),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    _selectedClassHeader,
+                    new WrapPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Children =
+                        {
+                            MakeLabeled("Ders Adı:", _addSubjBox),
+                            MakeLabeled("Öğretmen:", _addCourseTeacherCombo),
+                            MakeLabeled("Derslik / Lab:", _addCourseRoomCombo),
+                            MakeLabeled("Saat:", _addCourseHoursUpDown),
+                            MakeLabeled("Blok Dağılımı:", _addCoursePatternCombo),
+                            UiHelpers.MakeButton("+ Dersi Ekle", "primary", AddCourseToSelectedClass).Also(b => b.Margin = new Thickness(0, 18, 0, 0))
+                        }
+                    }
+                }
+            }
         };
-        var cSubBox = new StackPanel
-        {
-            Spacing = 2,
-            Margin = new Thickness(4, 0, 0, 0),
-            Children = { new TextBlock { Text = "Ders Adı:", FontSize = 11, Classes = { "muted" } }, _courseSubjectBox }
-        };
-        Grid.SetColumn(cClsBox, 0); Grid.SetColumn(cSubBox, 1);
-        cRow1.Children.AddRange(new Control[] { cClsBox, cSubBox });
-        tab3Panel.Children.Add(cRow1);
 
-        var cRow2 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        var cTchBox = new StackPanel
-        {
-            Spacing = 2,
-            Margin = new Thickness(0, 0, 4, 0),
-            Children = { new TextBlock { Text = "Öğretmen:", FontSize = 11, Classes = { "muted" } }, _courseTeacherCombo }
-        };
-        var cRmBox = new StackPanel
-        {
-            Spacing = 2,
-            Margin = new Thickness(4, 0, 0, 0),
-            Children = { new TextBlock { Text = "Derslik / Atölye:", FontSize = 11, Classes = { "muted" } }, _courseRoomCombo }
-        };
-        Grid.SetColumn(cTchBox, 0); Grid.SetColumn(cRmBox, 1);
-        cRow2.Children.AddRange(new Control[] { cTchBox, cRmBox });
-        tab3Panel.Children.Add(cRow2);
+        var rightGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(addCourseBar, 0);
+        var courseScroll = new ScrollViewer { Margin = new Thickness(0, 10, 0, 0), Content = _coursesHost };
+        Grid.SetRow(courseScroll, 1);
+        rightGrid.Children.Add(addCourseBar);
+        rightGrid.Children.Add(courseScroll);
 
-        var cRow3 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        cRow3.Children.Add(new TextBlock { Text = "Haftalık Saat:", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } });
-        cRow3.Children.Add(_courseHoursSpin);
-        cRow3.Children.Add(new TextBlock { Text = "Blok:", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } });
-        cRow3.Children.Add(_courseBlockSpin);
-        cRow3.Children.Add(UiHelpers.MakeButton("+ Ders Ekle", "primary", AddCourseFromInput));
-        tab3Panel.Children.Add(cRow3);
-
-        tab3Panel.Children.Add(new Separator { Margin = new Thickness(0, 2) });
-
-        var cListHeader = new DockPanel();
-        _courseFilterCombo.SelectionChanged += (_, _) => { if (!_syncing) RefreshCoursesList(); };
-        var cDelBtn = UiHelpers.MakeButton("Seçili Dersi Sil", "danger", DeleteSelectedCourse);
-        cDelBtn.Margin = new Thickness(6, 0, 0, 0);
-        DockPanel.SetDock(cDelBtn, Dock.Right);
-        DockPanel.SetDock(_courseFilterCombo, Dock.Right);
-        cListHeader.Children.Add(cDelBtn);
-        cListHeader.Children.Add(_courseFilterCombo);
-        cListHeader.Children.Add(UiHelpers.SectionTitle("TANIMLI DERSLER"));
-        tab3Panel.Children.Add(cListHeader);
-        tab3Panel.Children.Add(_coursesList);
-
-        tabs.Items.Add(new TabItem { Header = "Ders Yükü", Content = new ScrollViewer { Content = tab3Panel } });
-
-        var leftCard = UiHelpers.CreateCard(tabs, 10);
-        leftCard.Margin = new Thickness(0, 0, 10, 0);
+        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("280,14,*") };
         Grid.SetColumn(leftCard, 0);
-        mainGrid.Children.Add(leftCard);
+        Grid.SetColumn(rightGrid, 2);
+        split.Children.Add(leftCard);
+        split.Children.Add(rightGrid);
+        return split;
+    }
 
-        // 2B. RIGHT: STATUS + VISUAL WEEKLY TABLE + CLICK-TO-SWAP
-        var rightDock = new DockPanel();
+    // ─── Tab 2: Teachers & Availability Matrix ───
 
-        _statusBorder.Child = _statusText;
-        DockPanel.SetDock(_statusBorder, Dock.Top);
-        rightDock.Children.Add(_statusBorder);
-
-        var filterBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var filterLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        _viewModeCombo.ItemsSource = new[] { "Sınıf Görünümü", "Öğretmen Görünümü", "Derslik Görünümü" };
-        _viewModeCombo.SelectedIndex = 0;
-        _viewModeCombo.SelectionChanged += (_, _) =>
+    private Control BuildTeachersTab()
+    {
+        _teacherSearchBox.TextChanged += (_, _) =>
         {
-            if (_syncing) return;
-            _pendingSwapSlot = null;
-            RefreshEntitySelector();
-            RebuildVisualGrid();
+            _teacherSearch = _teacherSearchBox.Text?.Trim() ?? string.Empty;
+            RebuildTeacherList();
         };
-        _entityCombo.SelectionChanged += (_, _) =>
-        {
-            if (_syncing) return;
-            _pendingSwapSlot = null;
-            RebuildVisualGrid();
-        };
-        filterLeft.Children.Add(new TextBlock { Text = "Görünüm:", FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        filterLeft.Children.Add(_viewModeCombo);
-        filterLeft.Children.Add(_entityCombo);
 
-        _btnCancelSwap = UiHelpers.MakeButton("Seçimi İptal", null, () =>
+        _teacherListBox.SelectionChanged += (_, _) =>
         {
-            _pendingSwapSlot = null;
-            RebuildVisualGrid();
+            if (_suppressEvents) return;
+            if (_teacherListBox.SelectedItem is ListBoxItem li && li.Tag is string id)
+            {
+                _selectedTeacherId = id;
+                LoadSelectedTeacherEditor();
+            }
+        };
+
+        var leftCard = UiHelpers.CreateCard(new DockPanel
+        {
+            Children =
+            {
+                new StackPanel
+                {
+                    Spacing = 6,
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Children =
+                    {
+                        new DockPanel
+                        {
+                            Children =
+                            {
+                                UiHelpers.MakeButton("Excel/CSV Al", null, () => _ = ImportTeachersFromFileAsync()).Also(b => DockPanel.SetDock(b, Dock.Right)),
+                                new TextBlock { Text = "Öğretmen Kadrosu", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center }
+                            }
+                        },
+                        _teacherSearchBox
+                    }
+                }.Also(s => DockPanel.SetDock(s, Dock.Top)),
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    Margin = new Thickness(0, 8, 0, 0),
+                    Children =
+                    {
+                        UiHelpers.MakeButton("+ Yeni Öğretmen", "primary", AddNewTeacher),
+                        UiHelpers.MakeButton("Sil", "danger", DeleteSelectedTeacher)
+                    }
+                }.Also(s => DockPanel.SetDock(s, Dock.Bottom)),
+                _teacherListBox
+            }
         });
-        _btnCancelSwap.IsVisible = false;
-        _btnCancelSwap.Padding = new Thickness(8, 4);
 
-        var filterRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        filterRight.Children.Add(_swapHintText);
-        filterRight.Children.Add(_btnCancelSwap);
-        DockPanel.SetDock(filterRight, Dock.Right);
-
-        filterBar.Children.Add(filterRight);
-        filterBar.Children.Add(filterLeft);
-        DockPanel.SetDock(filterBar, Dock.Top);
-        rightDock.Children.Add(filterBar);
-
-        var gridScroll = new ScrollViewer
+        _tNameBox.LostFocus += (_, _) =>
         {
+            if (SelectedTeacher is { } t && !string.IsNullOrWhiteSpace(_tNameBox.Text))
+            {
+                t.Name = _tNameBox.Text.Trim();
+                RebuildTeacherList();
+                RefreshTeacherRoomCombos();
+            }
+        };
+        _tBranchBox.LostFocus += (_, _) =>
+        {
+            if (SelectedTeacher is { } t)
+            {
+                t.Branch = _tBranchBox.Text?.Trim() ?? string.Empty;
+                RebuildTeacherList();
+            }
+        };
+        _tMaxDailyUpDown.ValueChanged += (_, _) =>
+        {
+            if (_suppressEvents || SelectedTeacher is not { } t || !_tMaxDailyUpDown.Value.HasValue) return;
+            t.MaxDailyHours = (int)_tMaxDailyUpDown.Value.Value;
+        };
+
+        var teacherEditorCard = UiHelpers.CreateCard(new StackPanel
+        {
+            Spacing = 12,
+            Children =
+            {
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Children =
+                    {
+                        MakeLabeled("Ad Soyad:", _tNameBox.Also(tb => tb.Width = 200)),
+                        MakeLabeled("Branş:", _tBranchBox.Also(tb => tb.Width = 170)),
+                        MakeLabeled("Günlük Maks Ders:", _tMaxDailyUpDown),
+                        UiHelpers.MakeButton("Tüm Günleri Aç", null, () => SetTeacherAllClosed(false)).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
+                        UiHelpers.MakeButton("Tümünü Kapat", null, () => SetTeacherAllClosed(true)).Also(b => b.Margin = new Thickness(0, 18, 0, 0))
+                    }
+                },
+                new TextBlock { Text = "Müsaitlik Matrisi (Gün başlığına tıklayarak tüm günü kapatıp açabilirsiniz):", Classes = { "muted" } },
+                new ScrollViewer
+                {
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    Content = _teacherMatrixGrid
+                }
+            }
+        });
+
+        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("290,14,*") };
+        Grid.SetColumn(leftCard, 0);
+        Grid.SetColumn(teacherEditorCard, 2);
+        split.Children.Add(leftCard);
+        split.Children.Add(teacherEditorCard);
+        return split;
+    }
+
+    // ─── Tab 3 (index 2): Interactive Timetable Grid + Block Locking ───
+
+    private Control BuildInteractiveGridTab()
+    {
+        _gridViewModeCombo.Items.Add(new ComboBoxItem { Content = "Sınıf Görünümü", Tag = "class" });
+        _gridViewModeCombo.Items.Add(new ComboBoxItem { Content = "Öğretmen Görünümü", Tag = "teacher" });
+        _gridViewModeCombo.Items.Add(new ComboBoxItem { Content = "Derslik Görünümü", Tag = "room" });
+        _gridViewModeCombo.SelectedIndex = 0;
+        _gridViewModeCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _pendingSwapSlot = null;
+            RefreshGridEntities();
+            RebuildInteractiveGrid();
+        };
+
+        _gridEntityCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _pendingSwapSlot = null;
+            RebuildInteractiveGrid();
+        };
+
+        var bar = new Border
+        {
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Görünüm:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                            _gridViewModeCombo,
+                            _gridEntityCombo,
+                            UiHelpers.MakeButton("Tüm Kilitleri Aç 🔓", null, UnlockAllPlacements)
+                        }
+                    },
+                    new TextBlock
+                    {
+                        Text = "İki hücreye sırayla tıklayarak yer değiştirin • 🔒 ile sabitlenen dersler yeniden dağıtımda korunur.",
+                        Classes = { "muted" },
+                        VerticalAlignment = VerticalAlignment.Center
+                    }.Also(t => DockPanel.SetDock(t, Dock.Right))
+                }
+            }
+        };
+
+        var gridHost = new ScrollViewer
+        {
+            Margin = new Thickness(0, 10, 0, 0),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = _scheduleGrid
+        };
+
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(bar, 0);
+        Grid.SetRow(gridHost, 1);
+        layout.Children.Add(bar);
+        layout.Children.Add(gridHost);
+        return layout;
+    }
+
+    // ─── Tab 4 (index 3): Live A4 Print Preview ───
+
+    private Control BuildLivePreviewTab()
+    {
+        _previewTargetCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            RefreshPreviewPageChoices();
+            RefreshLivePreviewBitmap();
+        };
+        _previewPageCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            RefreshLivePreviewBitmap();
+        };
+
+        var topBar = new Border
+        {
+            Classes = { "toolbar" },
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Kapsam:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                            _previewTargetCombo,
+                            new TextBlock { Text = "Sayfa:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                            _previewPageCombo
+                        }
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 6,
+                        Children =
+                        {
+                            UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.8); RefreshLivePreviewBitmap(); }),
+                            _previewZoomLabel,
+                            UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.8); RefreshLivePreviewBitmap(); }),
+                            UiHelpers.MakeButton("PDF Kaydet", "primary", () => _ = ExportPdfAsync()),
+                            UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
+                        }
+                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
+                }
+            }
+        };
+
+        var paperFrame = new Border
+        {
+            Background = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(24),
+            Padding = new Thickness(4),
+            CornerRadius = new CornerRadius(3),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 8,
+                Blur = 24,
+                Color = Color.FromArgb(46, 15, 23, 42)
+            }),
+            Child = _previewImage
+        };
+
+        var deskScroll = new ScrollViewer
+        {
+            Margin = new Thickness(0, 10, 0, 0),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = _timetableGrid
+            Content = paperFrame
         };
-        rightDock.Children.Add(gridScroll);
+        deskScroll.Bind(BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
 
-        var rightCard = UiHelpers.CreateCard(rightDock, 14);
-        Grid.SetColumn(rightCard, 1);
-        mainGrid.Children.Add(rightCard);
-
-        root.Children.Add(mainGrid);
-        Content = root;
-
-        SyncAllInputsFromDataset();
-        RunSolve();
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(topBar, 0);
+        Grid.SetRow(deskScroll, 1);
+        root.Children.Add(topBar);
+        root.Children.Add(deskScroll);
+        return root;
     }
 
-    private static MenuItem MakeMenuItem(string header, Action onClick)
+    // ─── Tab 5 (index 4): Rooms & General Settings ───
+
+    private Control BuildRoomsSettingsTab()
     {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => onClick();
-        return mi;
+        _titleBox.LostFocus += (_, _) => _dataset.Title = _titleBox.Text?.Trim() ?? _dataset.Title;
+        _daysUpDown.ValueChanged += (_, _) =>
+        {
+            if (_suppressEvents || !_daysUpDown.Value.HasValue) return;
+            _dataset.NumDays = (int)_daysUpDown.Value.Value;
+            RebuildTeacherMatrix();
+            RebuildInteractiveGrid();
+        };
+        _hoursUpDown.ValueChanged += (_, _) =>
+        {
+            if (_suppressEvents || !_hoursUpDown.Value.HasValue) return;
+            _dataset.HoursPerDay = (int)_hoursUpDown.Value.Value;
+            RebuildTeacherMatrix();
+            RebuildInteractiveGrid();
+        };
+
+        return new ScrollViewer
+        {
+            Content = new StackPanel
+            {
+                Spacing = 14,
+                Children =
+                {
+                    UiHelpers.CreateCard(new StackPanel
+                    {
+                        Spacing = 10,
+                        Children =
+                        {
+                            new TextBlock { Text = "Genel Çizelge Parametreleri", Classes = { "sectionTitle" } },
+                            new WrapPanel
+                            {
+                                Orientation = Orientation.Horizontal,
+                                Children =
+                                {
+                                    MakeLabeled("Program Başlığı:", _titleBox),
+                                    MakeLabeled("Haftalık Gün:", _daysUpDown),
+                                    MakeLabeled("Günlük Ders Saati:", _hoursUpDown)
+                                }
+                            }
+                        }
+                    }),
+                    UiHelpers.CreateCard(new StackPanel
+                    {
+                        Spacing = 10,
+                        Children =
+                        {
+                            new TextBlock { Text = "Özel Derslikler, Laboratuvarlar ve Atölyeler", Classes = { "sectionTitle" } },
+                            new TextBlock { Text = "Ortak kullanılan fizik/kimya laboratuvarı, BT sınıfı veya spor salonunu tanımlayın; algoritmamız aynı odada çakışma olmasını engeller.", Classes = { "muted" } },
+                            new StackPanel
+                            {
+                                Orientation = Orientation.Horizontal,
+                                Spacing = 8,
+                                Children =
+                                {
+                                    _newRoomBox,
+                                    UiHelpers.MakeButton("+ Derslik Ekle", "primary", AddNewRoom)
+                                }
+                            },
+                            _roomsHost
+                        }
+                    })
+                }
+            }
+        };
     }
 
-    private void SyncAllInputsFromDataset()
+    // ─── Synchronize & Refresh UI ───
+
+    private TimetableTeacher? SelectedTeacher =>
+        _dataset.Teachers.FirstOrDefault(t => t.Id == _selectedTeacherId) ?? _dataset.Teachers.FirstOrDefault();
+
+    private void SyncAllFromDataset()
     {
-        _syncing = true;
+        _suppressEvents = true;
         _titleBox.Text = _dataset.Title;
-        _daysCombo.SelectedIndex = _dataset.NumDays >= 6 ? 1 : 0;
-        _hoursSpin.Value = Math.Clamp(_dataset.HoursPerDay, 4, 12);
+        _daysUpDown.Value = Math.Clamp(_dataset.NumDays, 1, 7);
+        _hoursUpDown.Value = Math.Clamp(_dataset.HoursPerDay, 1, 12);
 
-        RefreshClassesAndRoomsLists();
-        RefreshTeachersList();
-        RefreshCourseDropdowns();
-        RefreshCoursesList();
-        RefreshEntitySelector();
-        _syncing = false;
+        if (string.IsNullOrWhiteSpace(_selectedClass) || !_dataset.Classes.Contains(_selectedClass))
+            _selectedClass = _dataset.Classes.FirstOrDefault() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(_selectedTeacherId) || _dataset.Teachers.All(t => t.Id != _selectedTeacherId))
+            _selectedTeacherId = _dataset.Teachers.FirstOrDefault()?.Id ?? string.Empty;
+        _suppressEvents = false;
 
-        LoadSelectedTeacherDetails();
-        RebuildVisualGrid();
+        RebuildClassList();
+        RefreshTeacherRoomCombos();
+        RebuildCoursesForSelectedClass();
+        RebuildTeacherList();
+        LoadSelectedTeacherEditor();
+        RebuildRoomsList();
+        RefreshGridEntities();
+        RefreshPreviewScopeTargets();
     }
 
-    private void RefreshClassesAndRoomsLists()
+    private void RebuildClassList()
     {
-        _classesList.ItemsSource = _dataset.Classes.ToList();
-        _roomsList.ItemsSource = _dataset.Rooms.ToList();
-    }
+        _suppressEvents = true;
+        _classListBox.Items.Clear();
+        int targetHours = Math.Clamp(_dataset.NumDays, 1, 7) * Math.Clamp(_dataset.HoursPerDay, 1, 12);
 
-    private void RefreshTeachersList()
-    {
-        int prev = _teachersList.SelectedIndex;
-        _teachersList.ItemsSource = _dataset.Teachers
-            .Select(t => $"{t.Name}{(string.IsNullOrWhiteSpace(t.Branch) ? "" : $" ({t.Branch})")}  •  Maks {t.MaxDailyHours}s  •  {t.ClosedSlots.Count} kapalı")
-            .ToList();
-        if (_dataset.Teachers.Count > 0)
-            _teachersList.SelectedIndex = Math.Clamp(prev < 0 ? 0 : prev, 0, _dataset.Teachers.Count - 1);
-    }
-
-    private void RefreshCourseDropdowns()
-    {
-        var classOpts = new List<string>();
-        if (_dataset.Classes.Count > 1) classOpts.Add("Tüm Sınıflar");
-        classOpts.AddRange(_dataset.Classes);
-        _courseClassCombo.ItemsSource = classOpts;
-        if (classOpts.Count > 0 && _courseClassCombo.SelectedIndex < 0)
-            _courseClassCombo.SelectedIndex = _dataset.Classes.Count > 1 ? 1 : 0;
-
-        _courseTeacherCombo.ItemsSource = _dataset.Teachers
-            .Select(t => string.IsNullOrWhiteSpace(t.Branch) ? t.Name : $"{t.Name} ({t.Branch})")
-            .ToList();
-        if (_dataset.Teachers.Count > 0 && _courseTeacherCombo.SelectedIndex < 0)
-            _courseTeacherCombo.SelectedIndex = 0;
-
-        var roomOpts = new List<string> { "(Normal Sınıf)" };
-        roomOpts.AddRange(_dataset.Rooms);
-        _courseRoomCombo.ItemsSource = roomOpts;
-        _courseRoomCombo.SelectedIndex = 0;
-
-        var filterOpts = new List<string> { "Tüm Sınıflar" };
-        filterOpts.AddRange(_dataset.Classes);
-        _courseFilterCombo.ItemsSource = filterOpts;
-        if (_courseFilterCombo.SelectedIndex < 0) _courseFilterCombo.SelectedIndex = 0;
-    }
-
-    private List<TimetableCourse> GetFilteredCourses()
-    {
-        var selFilter = _courseFilterCombo.SelectedItem as string;
-        if (string.IsNullOrWhiteSpace(selFilter) || selFilter == "Tüm Sınıflar")
-            return _dataset.Courses.ToList();
-        return _dataset.Courses.Where(c => c.ClassName == selFilter).ToList();
-    }
-
-    private void RefreshCoursesList()
-    {
-        var tMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Name);
-        var items = GetFilteredCourses();
-        _coursesList.ItemsSource = items.Select(c =>
+        foreach (var cls in _dataset.Classes)
         {
-            var tName = tMap.TryGetValue(c.TeacherId, out var n) ? n : c.TeacherId;
-            var rm = string.IsNullOrWhiteSpace(c.RoomName) ? string.Empty : $"  [{c.RoomName}]";
-            return $"{c.ClassName}  •  {c.SubjectName}  —  {tName}  ({c.WeeklyHours}s / Blok {c.BlockSize}){rm}";
-        }).ToList();
-    }
+            int assigned = _dataset.Courses.Where(c => c.ClassName == cls).Sum(c => c.WeeklyHours);
+            string badgeColor = assigned == targetHours ? "#16A34A" : (assigned > targetHours ? "#DC2626" : "#D97706");
 
-    private void RefreshEntitySelector()
-    {
-        int mode = _viewModeCombo.SelectedIndex;
-        List<string> opts;
-        if (mode == 0)
-        {
-            opts = _dataset.Classes.ToList();
+            var badge = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8, 2),
+                Background = new SolidColorBrush(Color.Parse(badgeColor)),
+                Child = new TextBlock
+                {
+                    Text = $"{assigned}/{targetHours}s",
+                    Foreground = Brushes.White,
+                    FontSize = 11,
+                    FontWeight = FontWeight.Bold
+                }
+            };
+
+            var row = new DockPanel
+            {
+                Children =
+                {
+                    badge.Also(b => DockPanel.SetDock(b, Dock.Right)),
+                    new TextBlock { Text = cls, FontWeight = FontWeight.Bold, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center }
+                }
+            };
+
+            var item = new ListBoxItem { Tag = cls, Content = row };
+            _classListBox.Items.Add(item);
+            if (cls == _selectedClass) _classListBox.SelectedItem = item;
         }
-        else if (mode == 1)
-        {
-            opts = _dataset.Teachers.Select(t => string.IsNullOrWhiteSpace(t.Branch) ? t.Name : $"{t.Name} ({t.Branch})").ToList();
-        }
-        else
-        {
-            opts = _dataset.Rooms.ToList();
-            if (opts.Count == 0) opts.Add("(Tanımlı derslik yok)");
-        }
-
-        _entityCombo.ItemsSource = opts;
-        if (opts.Count > 0)
-            _entityCombo.SelectedIndex = 0;
+        _suppressEvents = false;
     }
 
-    private void LoadSelectedTeacherDetails()
+    private void RefreshTeacherRoomCombos()
     {
-        int idx = _teachersList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Teachers.Count)
+        _addCourseTeacherCombo.Items.Clear();
+        foreach (var t in _dataset.Teachers)
+            _addCourseTeacherCombo.Items.Add(new ComboBoxItem { Content = $"{t.Name} ({t.Branch})", Tag = t.Id });
+        if (_addCourseTeacherCombo.Items.Count > 0) _addCourseTeacherCombo.SelectedIndex = 0;
+
+        _addCourseRoomCombo.Items.Clear();
+        _addCourseRoomCombo.Items.Add(new ComboBoxItem { Content = "(Sınıf Dersliği)", Tag = string.Empty });
+        foreach (var r in _dataset.Rooms)
+            _addCourseRoomCombo.Items.Add(new ComboBoxItem { Content = r, Tag = r });
+        _addCourseRoomCombo.SelectedIndex = 0;
+    }
+
+    private void RebuildCoursesForSelectedClass()
+    {
+        _coursesHost.Children.Clear();
+        if (string.IsNullOrWhiteSpace(_selectedClass))
         {
-            _selectedTeacherTitle.Text = "Kapalı saatler için soldan öğretmen seçin";
-            _closedMatrixGrid.Children.Clear();
+            _selectedClassHeader.Text = "Soldan bir sınıf seçin veya yeni sınıf ekleyin";
             return;
         }
 
-        var t = _dataset.Teachers[idx];
-        _selectedTeacherTitle.Text = $"Seçili Öğretmen: {t.Name}";
-        _editTeacherBranchBox.Text = t.Branch;
-        _editTeacherMaxSpin.Value = Math.Clamp(t.MaxDailyHours, 1, 12);
-        RebuildClosedMatrix();
+        int targetHours = Math.Clamp(_dataset.NumDays, 1, 7) * Math.Clamp(_dataset.HoursPerDay, 1, 12);
+        var courses = _dataset.Courses.Where(c => c.ClassName == _selectedClass).ToList();
+        int sum = courses.Sum(c => c.WeeklyHours);
+        _selectedClassHeader.Text = $"{_selectedClass} Şubesi Ders Dağılımı  •  Toplam: {sum} / {targetHours} Saat";
+
+        if (courses.Count == 0)
+        {
+            _coursesHost.Children.Add(new TextBlock { Text = "Bu sınıfa henüz ders atanmamış.", Classes = { "muted" } });
+            return;
+        }
+
+        foreach (var course in courses)
+        {
+            var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(course.SubjectName, course.ColorHex);
+            var tCombo = new ComboBox { Width = 170 };
+            int tSel = 0;
+            for (int ti = 0; ti < _dataset.Teachers.Count; ti++)
+            {
+                var t = _dataset.Teachers[ti];
+                tCombo.Items.Add(new ComboBoxItem { Content = t.Name, Tag = t.Id });
+                if (t.Id == course.TeacherId) tSel = ti;
+            }
+            if (tCombo.Items.Count > 0) tCombo.SelectedIndex = tSel;
+            tCombo.SelectionChanged += (_, _) =>
+            {
+                if (tCombo.SelectedItem is ComboBoxItem ci && ci.Tag is string tid)
+                {
+                    course.TeacherId = tid;
+                    RebuildTeacherList();
+                }
+            };
+
+            var rCombo = new ComboBox { Width = 132 };
+            rCombo.Items.Add(new ComboBoxItem { Content = "(Genel)", Tag = string.Empty });
+            int rSel = 0;
+            for (int ri = 0; ri < _dataset.Rooms.Count; ri++)
+            {
+                rCombo.Items.Add(new ComboBoxItem { Content = _dataset.Rooms[ri], Tag = _dataset.Rooms[ri] });
+                if (string.Equals(_dataset.Rooms[ri], course.RoomName, StringComparison.OrdinalIgnoreCase)) rSel = ri + 1;
+            }
+            rCombo.SelectedIndex = rSel;
+            rCombo.SelectionChanged += (_, _) =>
+            {
+                if (rCombo.SelectedItem is ComboBoxItem ci && ci.Tag is string rn) course.RoomName = rn;
+            };
+
+            var hrsUpDown = new NumericUpDown
+            {
+                Minimum = 1,
+                Maximum = 16,
+                Value = Math.Clamp(course.WeeklyHours, 1, 16),
+                Width = 78
+            };
+            hrsUpDown.ValueChanged += (_, _) =>
+            {
+                if (hrsUpDown.Value.HasValue)
+                {
+                    course.WeeklyHours = (int)hrsUpDown.Value.Value;
+                    RebuildClassList();
+                    _selectedClassHeader.Text = $"{_selectedClass} Şubesi Ders Dağılımı  •  Toplam: {_dataset.Courses.Where(c => c.ClassName == _selectedClass).Sum(c => c.WeeklyHours)} / {targetHours} Saat";
+                }
+            };
+
+            var patternBox = new TextBox
+            {
+                Text = course.BlockPattern,
+                Watermark = "2+2+1",
+                Width = 90,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            patternBox.LostFocus += (_, _) => course.BlockPattern = patternBox.Text?.Trim() ?? string.Empty;
+
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new Border
+                    {
+                        Width = 8,
+                        Height = 30,
+                        CornerRadius = new CornerRadius(4),
+                        Background = new SolidColorBrush(Color.Parse(accHex))
+                    },
+                    new TextBox
+                    {
+                        Text = course.SubjectName,
+                        Width = 170,
+                        FontWeight = FontWeight.SemiBold
+                    }.Also(tb => tb.LostFocus += (_, _) =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(tb.Text)) course.SubjectName = tb.Text.Trim();
+                    }),
+                    tCombo,
+                    rCombo,
+                    new TextBlock { Text = "Saat:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    hrsUpDown,
+                    new TextBlock { Text = "Blok:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    patternBox,
+                    UiHelpers.MakeButton("Sil", "danger", () =>
+                    {
+                        _dataset.Courses.Remove(course);
+                        RebuildClassList();
+                        RebuildCoursesForSelectedClass();
+                        RebuildTeacherList();
+                    })
+                }
+            };
+
+            _coursesHost.Children.Add(new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(10, 7),
+                Child = row
+            });
+        }
     }
 
-    private void RebuildClosedMatrix()
+    private void RebuildTeacherList()
     {
-        _closedMatrixGrid.Children.Clear();
-        _closedMatrixGrid.RowDefinitions.Clear();
-        _closedMatrixGrid.ColumnDefinitions.Clear();
+        _suppressEvents = true;
+        _teacherListBox.Items.Clear();
 
-        int idx = _teachersList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Teachers.Count) return;
+        foreach (var t in _dataset.Teachers)
+        {
+            if (!string.IsNullOrWhiteSpace(_teacherSearch) &&
+                !t.Name.Contains(_teacherSearch, StringComparison.OrdinalIgnoreCase) &&
+                !t.Branch.Contains(_teacherSearch, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
 
-        var teacher = _dataset.Teachers[idx];
+            int totalLoad = _dataset.Courses.Where(c => c.TeacherId == t.Id).Sum(c => c.WeeklyHours);
+            var loadBadge = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(7, 2),
+                Background = new SolidColorBrush(Color.Parse(totalLoad > 30 ? "#FEF3C7" : "#EFF6FF")),
+                Child = new TextBlock
+                {
+                    Text = $"{totalLoad}s",
+                    FontSize = 11,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = new SolidColorBrush(Color.Parse(totalLoad > 30 ? "#B45309" : "#1D4ED8"))
+                }
+            };
+
+            var item = new ListBoxItem
+            {
+                Tag = t.Id,
+                Content = new DockPanel
+                {
+                    Children =
+                    {
+                        loadBadge.Also(b => DockPanel.SetDock(b, Dock.Right)),
+                        new StackPanel
+                        {
+                            Spacing = 1,
+                            Children =
+                            {
+                                new TextBlock { Text = t.Name, FontWeight = FontWeight.SemiBold },
+                                new TextBlock { Text = string.IsNullOrWhiteSpace(t.Branch) ? "Branş yok" : t.Branch, FontSize = 11, Classes = { "muted" } }
+                            }
+                        }
+                    }
+                }
+            };
+            _teacherListBox.Items.Add(item);
+            if (t.Id == _selectedTeacherId) _teacherListBox.SelectedItem = item;
+        }
+        _suppressEvents = false;
+    }
+
+    private void LoadSelectedTeacherEditor()
+    {
+        var t = SelectedTeacher;
+        _suppressEvents = true;
+        if (t is null)
+        {
+            _tNameBox.Text = string.Empty;
+            _tBranchBox.Text = string.Empty;
+            _tMaxDailyUpDown.Value = 6;
+        }
+        else
+        {
+            _tNameBox.Text = t.Name;
+            _tBranchBox.Text = t.Branch;
+            _tMaxDailyUpDown.Value = Math.Clamp(t.MaxDailyHours, 1, 12);
+        }
+        _suppressEvents = false;
+        RebuildTeacherMatrix();
+    }
+
+    private void RebuildTeacherMatrix()
+    {
+        _teacherMatrixGrid.Children.Clear();
+        _teacherMatrixGrid.ColumnDefinitions.Clear();
+        _teacherMatrixGrid.RowDefinitions.Clear();
+
+        var t = SelectedTeacher;
+        if (t is null) return;
+
         int days = Math.Clamp(_dataset.NumDays, 1, 7);
         int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
 
-        _closedMatrixGrid.ColumnDefinitions.Add(new ColumnDefinition(44, GridUnitType.Pixel));
+        _teacherMatrixGrid.ColumnDefinitions.Add(new ColumnDefinition(86, GridUnitType.Pixel));
         for (int d = 0; d < days; d++)
-            _closedMatrixGrid.ColumnDefinitions.Add(new ColumnDefinition(52, GridUnitType.Pixel));
+            _teacherMatrixGrid.ColumnDefinitions.Add(new ColumnDefinition(96, GridUnitType.Pixel));
 
-        _closedMatrixGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        _teacherMatrixGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         for (int h = 0; h < hours; h++)
-            _closedMatrixGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            _teacherMatrixGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+        var corner = new TextBlock { Text = "Ders / Gün", FontWeight = FontWeight.Bold, Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Center };
+        _teacherMatrixGrid.Children.Add(corner);
 
         for (int d = 0; d < days; d++)
         {
-            var dh = new TextBlock
+            int dayIdx = d;
+            bool allClosed = Enumerable.Range(0, hours).All(h => t.ClosedSlots.Contains((dayIdx, h)));
+            var dayBtn = new Button
             {
-                Text = ShortDays[d % 7],
-                FontSize = 11,
-                FontWeight = FontWeight.Bold,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(2)
+                Margin = new Thickness(3, 2),
+                Padding = new Thickness(6, 5),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Classes = { allClosed ? "danger" : "primary" },
+                Content = new TextBlock
+                {
+                    Text = allClosed ? $"{DayShorts[d]} (Kapalı)" : $"{DayNames[d]} ▾",
+                    FontSize = 11.5,
+                    FontWeight = FontWeight.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                }
             };
-            Grid.SetRow(dh, 0);
-            Grid.SetColumn(dh, d + 1);
-            _closedMatrixGrid.Children.Add(dh);
+            ToolTip.SetTip(dayBtn, "Tıklayarak tüm günü kapatın veya açın");
+            dayBtn.Click += (_, _) =>
+            {
+                bool targetClose = !Enumerable.Range(0, hours).All(h => t.ClosedSlots.Contains((dayIdx, h)));
+                for (int h = 0; h < hours; h++)
+                {
+                    if (targetClose) t.ClosedSlots.Add((dayIdx, h));
+                    else t.ClosedSlots.Remove((dayIdx, h));
+                }
+                RebuildTeacherMatrix();
+            };
+            Grid.SetColumn(dayBtn, d + 1);
+            _teacherMatrixGrid.Children.Add(dayBtn);
         }
 
         for (int h = 0; h < hours; h++)
         {
-            var hl = new TextBlock
+            int hr = h;
+            var hLbl = new TextBlock
             {
-                Text = $"{h + 1}.D",
-                FontSize = 11,
+                Text = $"{h + 1}. Ders",
+                FontWeight = FontWeight.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
-                Classes = { "muted" },
-                Margin = new Thickness(2)
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(4)
             };
-            Grid.SetRow(hl, h + 1);
-            Grid.SetColumn(hl, 0);
-            _closedMatrixGrid.Children.Add(hl);
+            Grid.SetRow(hLbl, h + 1);
+            _teacherMatrixGrid.Children.Add(hLbl);
 
             for (int d = 0; d < days; d++)
             {
-                int dayCopy = d;
-                int hourCopy = h;
-                bool closed = teacher.ClosedSlots.Contains((dayCopy, hourCopy));
-                var btn = new Button
+                int dayIdx = d;
+                bool closed = t.ClosedSlots.Contains((dayIdx, hr));
+                var slotBtn = new Button
                 {
-                    Content = closed ? "Kapalı" : "Açık",
-                    FontSize = 10,
-                    Padding = new Thickness(2),
-                    Height = 24,
+                    Margin = new Thickness(3),
+                    Padding = new Thickness(4, 7),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Center,
-                    Margin = new Thickness(1),
-                    Background = new SolidColorBrush(Color.Parse(closed ? "#FEE2E2" : "#F8FAFC")),
-                    Foreground = new SolidColorBrush(Color.Parse(closed ? "#B91C1C" : "#475569")),
-                    BorderBrush = new SolidColorBrush(Color.Parse(closed ? "#FCA5A5" : "#CBD5E1")),
-                    BorderThickness = new Thickness(1)
+                    Background = new SolidColorBrush(Color.Parse(closed ? "#FEE2E2" : "#DCFCE7")),
+                    BorderBrush = new SolidColorBrush(Color.Parse(closed ? "#FCA5A5" : "#86EFAC")),
+                    BorderThickness = new Thickness(1),
+                    Foreground = new SolidColorBrush(Color.Parse(closed ? "#991B1B" : "#166534")),
+                    Content = new TextBlock
+                    {
+                        Text = closed ? "✕ Kapalı" : "✓ Açık",
+                        FontSize = 11.5,
+                        FontWeight = FontWeight.SemiBold,
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    }
                 };
-                btn.Click += (_, _) =>
+                slotBtn.Click += (_, _) =>
                 {
-                    if (teacher.ClosedSlots.Contains((dayCopy, hourCopy)))
-                        teacher.ClosedSlots.Remove((dayCopy, hourCopy));
-                    else
-                        teacher.ClosedSlots.Add((dayCopy, hourCopy));
-
-                    RefreshTeachersList();
-                    RebuildClosedMatrix();
-                    if (_viewModeCombo.SelectedIndex == 1) RebuildVisualGrid();
+                    if (t.ClosedSlots.Contains((dayIdx, hr))) t.ClosedSlots.Remove((dayIdx, hr));
+                    else t.ClosedSlots.Add((dayIdx, hr));
+                    RebuildTeacherMatrix();
                 };
-                Grid.SetRow(btn, h + 1);
-                Grid.SetColumn(btn, d + 1);
-                _closedMatrixGrid.Children.Add(btn);
+                Grid.SetRow(slotBtn, h + 1);
+                Grid.SetColumn(slotBtn, d + 1);
+                _teacherMatrixGrid.Children.Add(slotBtn);
             }
         }
     }
 
-    private void RebuildVisualGrid()
+    private void RebuildRoomsList()
     {
-        _timetableGrid.Children.Clear();
-        _timetableGrid.RowDefinitions.Clear();
-        _timetableGrid.ColumnDefinitions.Clear();
-
-        int mode = _viewModeCombo.SelectedIndex; // 0=Class, 1=Teacher, 2=Room
-        int entityIdx = _entityCombo.SelectedIndex;
-        int days = Math.Clamp(_dataset.NumDays, 1, 7);
-        int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
-
-        if (mode == 0 && _pendingSwapSlot is { } sel)
+        _roomsHost.Children.Clear();
+        foreach (var room in _dataset.Rooms.ToList())
         {
-            _swapHintText.Text = $"Seçili: {ShortDays[sel.Day % 7]} {sel.Hour + 1}. Ders — Değiştirmek için hedef saate tıklayın";
-            _btnCancelSwap.IsVisible = true;
+            var rName = room;
+            var card = new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(10, 6),
+                Child = new DockPanel
+                {
+                    Children =
+                    {
+                        UiHelpers.MakeButton("Sil", "danger", () =>
+                        {
+                            _dataset.Rooms.Remove(rName);
+                            RefreshTeacherRoomCombos();
+                            RebuildRoomsList();
+                        }).Also(b => DockPanel.SetDock(b, Dock.Right)),
+                        new TextBlock { Text = "🏫 " + rName, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
+                    }
+                }
+            };
+            _roomsHost.Children.Add(card);
         }
-        else if (mode == 0)
+    }
+
+    private void RefreshGridEntities()
+    {
+        _suppressEvents = true;
+        _gridEntityCombo.Items.Clear();
+        string mode = (_gridViewModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "class";
+
+        if (mode == "teacher")
         {
-            _swapHintText.Text = "İpucu: Elle yer değiştirmek için iki hücreye sırayla tıklayın.";
-            _btnCancelSwap.IsVisible = false;
+            foreach (var t in _dataset.Teachers)
+                _gridEntityCombo.Items.Add(new ComboBoxItem { Content = $"{t.Name} ({t.Branch})", Tag = t.Id });
+        }
+        else if (mode == "room")
+        {
+            foreach (var r in _dataset.Rooms)
+                _gridEntityCombo.Items.Add(new ComboBoxItem { Content = r, Tag = r });
         }
         else
         {
-            _swapHintText.Text = "Sürükle/yer değiştirme Sınıf Görünümü'nde aktiftir.";
-            _btnCancelSwap.IsVisible = false;
+            foreach (var cls in _dataset.Classes)
+                _gridEntityCombo.Items.Add(new ComboBoxItem { Content = cls, Tag = cls });
         }
 
-        string? selectedClass = mode == 0 && entityIdx >= 0 && entityIdx < _dataset.Classes.Count
-            ? _dataset.Classes[entityIdx]
-            : null;
-        TimetableTeacher? selectedTeacher = mode == 1 && entityIdx >= 0 && entityIdx < _dataset.Teachers.Count
-            ? _dataset.Teachers[entityIdx]
-            : null;
-        string? selectedRoom = mode == 2 && entityIdx >= 0 && entityIdx < _dataset.Rooms.Count
-            ? _dataset.Rooms[entityIdx]
-            : null;
+        if (_gridEntityCombo.Items.Count > 0) _gridEntityCombo.SelectedIndex = 0;
+        _suppressEvents = false;
+    }
 
-        _timetableGrid.ColumnDefinitions.Add(new ColumnDefinition(74, GridUnitType.Pixel));
+    private void RebuildInteractiveGrid()
+    {
+        _scheduleGrid.Children.Clear();
+        _scheduleGrid.ColumnDefinitions.Clear();
+        _scheduleGrid.RowDefinitions.Clear();
+
+        int days = Math.Clamp(_dataset.NumDays, 1, 7);
+        int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
+        string mode = (_gridViewModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "class";
+        string entityKey = (_gridEntityCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        var teacherMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Name);
+
+        _scheduleGrid.ColumnDefinitions.Add(new ColumnDefinition(84, GridUnitType.Pixel));
         for (int d = 0; d < days; d++)
-            _timetableGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            _scheduleGrid.ColumnDefinitions.Add(new ColumnDefinition(175, GridUnitType.Pixel));
 
-        _timetableGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        _scheduleGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         for (int h = 0; h < hours; h++)
-            _timetableGrid.RowDefinitions.Add(new RowDefinition(68, GridUnitType.Pixel));
+            _scheduleGrid.RowDefinitions.Add(new RowDefinition(68, GridUnitType.Pixel));
 
-        // Top-left header cell
         var corner = new Border
         {
+            Padding = new Thickness(8),
             Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
-            Padding = new Thickness(8, 8),
-            Margin = new Thickness(1),
-            CornerRadius = new CornerRadius(4, 0, 0, 0),
-            Child = new TextBlock { Text = "Saat", Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center }
+            CornerRadius = new CornerRadius(6, 0, 0, 0),
+            Child = new TextBlock { Text = "Saat", Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center }
         };
-        Grid.SetRow(corner, 0); Grid.SetColumn(corner, 0);
-        _timetableGrid.Children.Add(corner);
+        _scheduleGrid.Children.Add(corner);
 
         for (int d = 0; d < days; d++)
         {
             var hdr = new Border
             {
+                Padding = new Thickness(8),
                 Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
-                Padding = new Thickness(8, 8),
-                Margin = new Thickness(1),
-                CornerRadius = d == days - 1 ? new CornerRadius(0, 4, 0, 0) : new CornerRadius(0),
-                Child = new TextBlock { Text = DayNames[d % 7], Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center }
+                BorderBrush = Brushes.White,
+                BorderThickness = new Thickness(0.5, 0, 0, 0),
+                Child = new TextBlock { Text = DayNames[d % DayNames.Length], Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center }
             };
-            Grid.SetRow(hdr, 0); Grid.SetColumn(hdr, d + 1);
-            _timetableGrid.Children.Add(hdr);
+            Grid.SetColumn(hdr, d + 1);
+            _scheduleGrid.Children.Add(hdr);
         }
-
-        var teacherMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Name);
 
         for (int h = 0; h < hours; h++)
         {
-            var hourHdr = new Border
+            int hr = h;
+            var hCard = new Border
             {
-                Background = new SolidColorBrush(Color.Parse("#F1F5F9")),
-                BorderBrush = new SolidColorBrush(Color.Parse("#CBD5E1")),
+                Padding = new Thickness(6),
                 BorderThickness = new Thickness(1),
-                Margin = new Thickness(1),
-                Child = new TextBlock
-                {
-                    Text = $"{h + 1}. Ders",
-                    FontWeight = FontWeight.Bold,
-                    FontSize = 12,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Foreground = new SolidColorBrush(Color.Parse("#334155"))
-                }
+                Margin = new Thickness(0, 2, 2, 0),
+                Child = new TextBlock { Text = $"{h + 1}. Ders", FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
             };
-            Grid.SetRow(hourHdr, h + 1); Grid.SetColumn(hourHdr, 0);
-            _timetableGrid.Children.Add(hourHdr);
+            hCard.Bind(Border.BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
+            hCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+            Grid.SetRow(hCard, h + 1);
+            _scheduleGrid.Children.Add(hCard);
 
             for (int d = 0; d < days; d++)
             {
-                int dayCopy = d;
-                int hourCopy = h;
-
-                TimetablePlacement? p = null;
-                if (selectedClass is not null)
-                    p = _solution.Placements.FirstOrDefault(x => x.ClassName == selectedClass && x.Day == d && x.Hour == h);
-                else if (selectedTeacher is not null)
-                    p = _solution.Placements.FirstOrDefault(x => x.TeacherId == selectedTeacher.Id && x.Day == d && x.Hour == h);
-                else if (selectedRoom is not null)
-                    p = _solution.Placements.FirstOrDefault(x => string.Equals(x.RoomName, selectedRoom, StringComparison.OrdinalIgnoreCase) && x.Day == d && x.Hour == h);
-
-                bool isSelectedForSwap = mode == 0 && _pendingSwapSlot == (dayCopy, hourCopy);
-                bool isTeacherClosed = selectedTeacher is not null && selectedTeacher.ClosedSlots.Contains((dayCopy, hourCopy));
-
-                string bgHex = isSelectedForSwap ? "#DBEAFE"
-                    : p is not null ? "#F8FAFC"
-                    : isTeacherClosed ? "#FEF2F2"
-                    : "#FFFFFF";
-                string borderHex = isSelectedForSwap ? "#2563EB"
-                    : p is not null ? "#CBD5E1"
-                    : isTeacherClosed ? "#FECACA"
-                    : "#E2E8F0";
-
-                var cellContent = new StackPanel
+                int dayIdx = d;
+                TimetablePlacement? p = mode switch
                 {
-                    Spacing = 2,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Stretch
+                    "teacher" => _solution.Placements.FirstOrDefault(x => x.TeacherId == entityKey && x.Day == dayIdx && x.Hour == hr),
+                    "room" => _solution.Placements.FirstOrDefault(x => string.Equals(x.RoomName, entityKey, StringComparison.OrdinalIgnoreCase) && x.Day == dayIdx && x.Hour == hr),
+                    _ => _solution.Placements.FirstOrDefault(x => x.ClassName == entityKey && x.Day == dayIdx && x.Hour == hr)
                 };
+
+                bool isSelectedSwap = mode == "class" && _pendingSwapSlot == (dayIdx, hr);
+                IBrush bgBrush;
+                IBrush borderBrush;
+                Control cellInner;
 
                 if (p is not null)
                 {
-                    var tName = teacherMap.TryGetValue(p.TeacherId, out var tn) ? tn : p.TeacherId;
-                    string primary = mode == 0 ? p.SubjectName : $"{p.ClassName} • {p.SubjectName}";
-                    string secondary = mode == 1
-                        ? (string.IsNullOrWhiteSpace(p.RoomName) ? string.Empty : p.RoomName)
-                        : (string.IsNullOrWhiteSpace(p.RoomName) ? tName : $"{tName} [{p.RoomName}]");
+                    var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(p.SubjectName, p.ColorHex);
+                    bgBrush = new SolidColorBrush(Color.Parse(bgHex));
+                    borderBrush = isSelectedSwap
+                        ? new SolidColorBrush(Color.Parse("#2563EB"))
+                        : new SolidColorBrush(Color.Parse(p.Locked ? "#F59E0B" : accHex));
 
-                    cellContent.Children.Add(new TextBlock
+                    string subLine = mode == "class"
+                        ? teacherMap.GetValueOrDefault(p.TeacherId, p.TeacherId)
+                        : p.ClassName;
+                    if (!string.IsNullOrWhiteSpace(p.RoomName)) subLine += $" • {p.RoomName}";
+
+                    var lockBtn = new Button
                     {
-                        Text = primary,
+                        Classes = { "ghost" },
+                        Padding = new Thickness(4, 1),
+                        FontSize = 11,
+                        Content = p.Locked ? "🔒" : "🔓"
+                    };
+                    ToolTip.SetTip(lockBtn, p.Locked ? "Kilidi Aç" : "Sabitle (Yeniden dağıtımda yerinden kıpırdamaz)");
+                    var captured = p;
+                    lockBtn.Click += (_, e) =>
+                    {
+                        int idx = _solution.Placements.IndexOf(captured);
+                        if (idx >= 0)
+                        {
+                            _solution.Placements[idx] = captured with { Locked = !captured.Locked };
+                            RebuildInteractiveGrid();
+                        }
+                        e.Handled = true;
+                    };
+
+                    var topRow = new DockPanel();
+                    DockPanel.SetDock(lockBtn, Dock.Right);
+                    topRow.Children.Add(lockBtn);
+                    topRow.Children.Add(new TextBlock
+                    {
+                        Text = p.SubjectName,
                         FontWeight = FontWeight.Bold,
                         FontSize = 12,
                         Foreground = new SolidColorBrush(Color.Parse("#0F172A")),
-                        TextTrimming = TextTrimming.CharacterEllipsis
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center
                     });
-                    if (!string.IsNullOrWhiteSpace(secondary))
+
+                    cellInner = new Grid
                     {
-                        cellContent.Children.Add(new TextBlock
+                        ColumnDefinitions = new ColumnDefinitions("5,*"),
+                        Children =
                         {
-                            Text = secondary,
-                            FontSize = 10.5,
-                            Foreground = new SolidColorBrush(Color.Parse("#475569")),
-                            TextTrimming = TextTrimming.CharacterEllipsis
-                        });
-                    }
+                            new Border { Background = new SolidColorBrush(Color.Parse(accHex)), CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 2, 6, 2) },
+                            new StackPanel
+                            {
+                                Spacing = 3,
+                                VerticalAlignment = VerticalAlignment.Center,
+                                Children =
+                                {
+                                    topRow,
+                                    new TextBlock
+                                    {
+                                        Text = subLine,
+                                        FontSize = 10.5,
+                                        Foreground = new SolidColorBrush(Color.Parse("#334155")),
+                                        TextTrimming = TextTrimming.CharacterEllipsis
+                                    }
+                                }
+                            }.Also(sp => Grid.SetColumn(sp, 1))
+                        }
+                    };
                 }
                 else
                 {
-                    cellContent.Children.Add(new TextBlock
+                    bgBrush = new SolidColorBrush(Color.Parse("#F8FAFC"));
+                    borderBrush = isSelectedSwap
+                        ? new SolidColorBrush(Color.Parse("#2563EB"))
+                        : new SolidColorBrush(Color.Parse("#E2E8F0"));
+                    cellInner = new TextBlock
                     {
-                        Text = isTeacherClosed ? "KAPALI" : "— Boş —",
+                        Text = "(Boş)",
                         FontSize = 11,
+                        Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Foreground = new SolidColorBrush(Color.Parse(isTeacherClosed ? "#B91C1C" : "#94A3B8")),
-                        FontWeight = isTeacherClosed ? FontWeight.Bold : FontWeight.Normal
-                    });
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
                 }
 
                 var cellBtn = new Button
                 {
-                    Content = cellContent,
-                    Margin = new Thickness(1),
+                    Margin = new Thickness(3, 3, 0, 0),
                     Padding = new Thickness(6, 4),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     VerticalAlignment = VerticalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    VerticalContentAlignment = VerticalAlignment.Center,
-                    Background = new SolidColorBrush(Color.Parse(bgHex)),
-                    BorderBrush = new SolidColorBrush(Color.Parse(borderHex)),
-                    BorderThickness = new Thickness(isSelectedForSwap ? 2 : 1),
-                    CornerRadius = new CornerRadius(4)
+                    VerticalContentAlignment = VerticalAlignment.Stretch,
+                    Background = bgBrush,
+                    BorderBrush = borderBrush,
+                    BorderThickness = new Thickness(isSelectedSwap || (p?.Locked ?? false) ? 2 : 1),
+                    CornerRadius = new CornerRadius(8),
+                    Content = cellInner
                 };
 
-                if (selectedClass is not null)
+                if (mode == "class")
                 {
-                    cellBtn.Click += (_, _) => HandleClassCellClick(selectedClass, dayCopy, hourCopy);
+                    cellBtn.Click += (_, _) => HandleClassGridCellClick(entityKey, dayIdx, hr);
                 }
 
                 Grid.SetRow(cellBtn, h + 1);
                 Grid.SetColumn(cellBtn, d + 1);
-                _timetableGrid.Children.Add(cellBtn);
+                _scheduleGrid.Children.Add(cellBtn);
             }
         }
     }
 
-    private void HandleClassCellClick(string className, int day, int hour)
+    private void HandleClassGridCellClick(string className, int day, int hour)
     {
+        if (string.IsNullOrWhiteSpace(className)) return;
         if (_pendingSwapSlot is null)
         {
             _pendingSwapSlot = (day, hour);
-            RebuildVisualGrid();
+            RebuildInteractiveGrid();
             return;
         }
 
         var (d1, h1) = _pendingSwapSlot.Value;
         _pendingSwapSlot = null;
-
         if (d1 == day && h1 == hour)
         {
-            RebuildVisualGrid();
+            RebuildInteractiveGrid();
             return;
         }
 
         bool ok = TimetableSolver.TrySwapOrMoveSlot(_dataset, _solution, className, d1, h1, day, hour, out var msg);
         SetStatusBanner(msg, ok);
-        RebuildVisualGrid();
+        RebuildInteractiveGrid();
     }
 
-    private void SetStatusBanner(string text, bool positive)
+    // ─── Live A4 Preview Logic ───
+
+    private void RefreshPreviewScopeTargets()
     {
-        _statusText.Text = text;
-        _statusBorder.Background = new SolidColorBrush(Color.Parse(positive ? "#ECFDF5" : "#FEF3C7"));
-        _statusBorder.BorderBrush = new SolidColorBrush(Color.Parse(positive ? "#A7F3D0" : "#FCD34D"));
-        _statusText.Foreground = new SolidColorBrush(Color.Parse(positive ? "#065F46" : "#92400E"));
+        _suppressEvents = true;
+        _previewTargetCombo.Items.Clear();
+        _previewTargetCombo.Items.Add(new ComboBoxItem { Content = "Tüm Sınıflar (Her Sınıfa Ayrı A4)", Tag = "All" });
+        foreach (var cls in _dataset.Classes)
+            _previewTargetCombo.Items.Add(new ComboBoxItem { Content = $"Sınıf: {cls}", Tag = cls });
+        foreach (var t in _dataset.Teachers)
+            _previewTargetCombo.Items.Add(new ComboBoxItem { Content = $"Öğretmen: {t.Name}", Tag = "Teacher:" + t.Id });
+        _previewTargetCombo.SelectedIndex = 0;
+        _suppressEvents = false;
+        RefreshPreviewPageChoices();
     }
 
-    private void AddClassesFromInput()
+    private void RefreshPreviewPageChoices()
     {
-        var raw = (_newClassBox.Text ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(raw)) return;
-
-        int added = 0;
-        foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        _suppressEvents = true;
+        _previewPageCombo.Items.Clear();
+        string scope = (_previewTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "All";
+        var targets = OfficialDocumentPdfRenderer.GetTimetablePageTargets(_dataset, _solution, scope);
+        for (int i = 0; i < targets.Count; i++)
         {
-            if (!_dataset.Classes.Contains(part, StringComparer.OrdinalIgnoreCase))
-            {
-                _dataset.Classes.Add(part);
-                added++;
-            }
+            _previewPageCombo.Items.Add(new ComboBoxItem { Content = $"Sayfa {i + 1}/{targets.Count} ({targets[i]})", Tag = i });
+        }
+        if (_previewPageCombo.Items.Count > 0) _previewPageCombo.SelectedIndex = 0;
+        _suppressEvents = false;
+    }
+
+    private void RefreshLivePreviewBitmap()
+    {
+        if (_disposed) return;
+        var profile = SchoolProfileStore.Load();
+        string scope = (_previewTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "All";
+        int pageIdx = (_previewPageCombo.SelectedItem as ComboBoxItem)?.Tag is int p ? p : 0;
+        int renderW = (int)Math.Clamp(Math.Round(960 * _previewZoom), 480, 1650);
+        _previewZoomLabel.Text = $"{(int)Math.Round(_previewZoom * 100)}%";
+
+        using var sk = OfficialDocumentPdfRenderer.RenderTimetablePreviewBitmap(profile, _dataset, _solution, scope, pageIdx, renderW);
+        var nextBmp = UiHelpers.ToAvaloniaBitmap(sk);
+        var old = _previewBitmap;
+        _previewBitmap = nextBmp;
+        _previewImage.Source = nextBmp;
+        _previewImage.Width = renderW;
+        old?.Dispose();
+    }
+
+    // ─── Solve & Mutations ───
+
+    private void RunSolve(bool preserveLocks)
+    {
+        var locks = preserveLocks ? _solution.Placements.Where(p => p.Locked).ToList() : null;
+        _pendingSwapSlot = null;
+        _solution = TimetableSolver.Solve(_dataset, Environment.TickCount, locks);
+
+        SetStatusBanner(_solution.Message, _solution.Success);
+        _metricHours.Text = $"{_solution.PlacedHours}/{_solution.TotalRequestedHours} saat";
+        _metricScore.Text = $"%{_solution.SoftScore}";
+        _metricTeacherGaps.Text = $"{_solution.TeacherGapCount} saat";
+        _metricClassGaps.Text = $"{_solution.ClassGapCount} saat";
+        _metricSameDay.Text = $"{_solution.SameDayViolations}";
+
+        if (_solution.UnplacedCourses.Count > 0)
+        {
+            _unplacedText.Text = "Yerleşemeyen Dersler: " + string.Join(" | ", _solution.UnplacedCourses);
+            _unplacedText.IsVisible = true;
+        }
+        else
+        {
+            _unplacedText.IsVisible = false;
         }
 
-        if (added > 0)
-        {
-            _newClassBox.Text = string.Empty;
-            RefreshClassesAndRoomsLists();
-            RefreshCourseDropdowns();
-            RefreshEntitySelector();
-            RebuildVisualGrid();
-        }
+        RebuildInteractiveGrid();
+        RefreshLivePreviewBitmap();
+    }
+
+    private void SetStatusBanner(string msg, bool ok)
+    {
+        _statusText.Text = msg;
+        _statusBanner.Background = new SolidColorBrush(Color.Parse(ok ? "#ECFDF5" : "#FEF2F2"));
+        _statusBanner.BorderBrush = new SolidColorBrush(Color.Parse(ok ? "#6EE7B7" : "#FCA5A5"));
+        _statusText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#065F46" : "#991B1B"));
+    }
+
+    private void LoadPreset(TimetableDataset ds)
+    {
+        _dataset = ds;
+        _solution = new TimetableSolution();
+        _pendingSwapSlot = null;
+        SyncAllFromDataset();
+        RunSolve(preserveLocks: false);
+    }
+
+    private void AddNewClass()
+    {
+        var name = _newClassBox.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(name) || _dataset.Classes.Contains(name, StringComparer.OrdinalIgnoreCase)) return;
+        _dataset.Classes.Add(name);
+        _selectedClass = name;
+        _newClassBox.Text = string.Empty;
+        SyncAllFromDataset();
+    }
+
+    private async Task RenameSelectedClassAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedClass) || TopLevel.GetTopLevel(this) is not Window w) return;
+        var next = await UiHelpers.PromptTextAsync(w, "Şube Yeniden Adlandır", "Yeni Şube Adı:", _selectedClass);
+        if (string.IsNullOrWhiteSpace(next)) return;
+        var old = _selectedClass;
+        int idx = _dataset.Classes.IndexOf(old);
+        if (idx >= 0) _dataset.Classes[idx] = next.Trim();
+        foreach (var c in _dataset.Courses.Where(c => c.ClassName == old)) c.ClassName = next.Trim();
+        _solution.Placements.RemoveAll(p => p.ClassName == old);
+        _selectedClass = next.Trim();
+        SyncAllFromDataset();
     }
 
     private void DeleteSelectedClass()
     {
-        int idx = _classesList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Classes.Count) return;
-
-        var cls = _dataset.Classes[idx];
-        _dataset.Classes.RemoveAt(idx);
+        if (string.IsNullOrWhiteSpace(_selectedClass)) return;
+        var cls = _selectedClass;
+        _dataset.Classes.Remove(cls);
         _dataset.Courses.RemoveAll(c => c.ClassName == cls);
         _solution.Placements.RemoveAll(p => p.ClassName == cls);
-        _pendingSwapSlot = null;
-
-        RefreshClassesAndRoomsLists();
-        RefreshCourseDropdowns();
-        RefreshCoursesList();
-        RefreshEntitySelector();
-        RebuildVisualGrid();
+        _selectedClass = _dataset.Classes.FirstOrDefault() ?? string.Empty;
+        SyncAllFromDataset();
     }
 
-    private void AddRoomFromInput()
+    private void AddCourseToSelectedClass()
     {
-        var raw = (_newRoomBox.Text ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(raw)) return;
+        if (string.IsNullOrWhiteSpace(_selectedClass)) return;
+        var subj = _addSubjBox.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(subj)) return;
+        string tid = (_addCourseTeacherCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? _dataset.Teachers.FirstOrDefault()?.Id ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(tid)) return;
 
-        foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        string room = (_addCourseRoomCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        int hrs = (int)(_addCourseHoursUpDown.Value ?? 2);
+        string patRaw = _addCoursePatternCombo.SelectedItem as string ?? "Otomatik";
+        string pat = patRaw == "Otomatik" ? string.Empty : patRaw;
+
+        _dataset.Courses.Add(new TimetableCourse
         {
-            if (!_dataset.Rooms.Contains(part, StringComparer.OrdinalIgnoreCase))
-                _dataset.Rooms.Add(part);
-        }
-
-        _newRoomBox.Text = string.Empty;
-        RefreshClassesAndRoomsLists();
-        RefreshCourseDropdowns();
-        RefreshEntitySelector();
+            ClassName = _selectedClass,
+            SubjectName = subj,
+            TeacherId = tid,
+            RoomName = room,
+            WeeklyHours = hrs,
+            BlockSize = hrs >= 2 ? 2 : 1,
+            BlockPattern = pat
+        });
+        _addSubjBox.Text = string.Empty;
+        RebuildClassList();
+        RebuildCoursesForSelectedClass();
+        RebuildTeacherList();
     }
 
-    private void DeleteSelectedRoom()
+    private void AddNewTeacher()
     {
-        int idx = _roomsList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Rooms.Count) return;
-
-        var room = _dataset.Rooms[idx];
-        _roomsList.SelectedIndex = -1;
-        _dataset.Rooms.RemoveAt(idx);
-        for (int i = 0; i < _dataset.Courses.Count; i++)
-        {
-            if (string.Equals(_dataset.Courses[i].RoomName, room, StringComparison.OrdinalIgnoreCase))
-                _dataset.Courses[i].RoomName = string.Empty;
-        }
-
-        RefreshClassesAndRoomsLists();
-        RefreshCourseDropdowns();
-        RefreshCoursesList();
-        RefreshEntitySelector();
-    }
-
-    private void AddTeacherFromInput()
-    {
-        var name = (_newTeacherNameBox.Text ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(name)) return;
-
-        _dataset.Teachers.Add(new TimetableTeacher
+        var nt = new TimetableTeacher
         {
             Id = "t_" + Guid.NewGuid().ToString("N")[..6],
-            Name = name,
-            Branch = (_newTeacherBranchBox.Text ?? string.Empty).Trim(),
-            MaxDailyHours = Math.Clamp((int)(_newTeacherMaxSpin.Value ?? 6), 1, 12)
-        });
-
-        _newTeacherNameBox.Text = string.Empty;
-        _newTeacherBranchBox.Text = string.Empty;
-        RefreshTeachersList();
-        _teachersList.SelectedIndex = _dataset.Teachers.Count - 1;
-        RefreshCourseDropdowns();
-        RefreshEntitySelector();
-    }
-
-    private void UpdateSelectedTeacherDetails()
-    {
-        int idx = _teachersList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Teachers.Count) return;
-
-        var t = _dataset.Teachers[idx];
-        t.Branch = (_editTeacherBranchBox.Text ?? string.Empty).Trim();
-        t.MaxDailyHours = Math.Clamp((int)(_editTeacherMaxSpin.Value ?? 6), 1, 12);
-        RefreshTeachersList();
-        RefreshCourseDropdowns();
+            Name = $"Yeni Öğretmen {_dataset.Teachers.Count + 1}",
+            Branch = "Genel",
+            MaxDailyHours = 6
+        };
+        _dataset.Teachers.Add(nt);
+        _selectedTeacherId = nt.Id;
+        SyncAllFromDataset();
     }
 
     private void DeleteSelectedTeacher()
     {
-        int idx = _teachersList.SelectedIndex;
-        if (idx < 0 || idx >= _dataset.Teachers.Count) return;
-
-        var t = _dataset.Teachers[idx];
-        _dataset.Teachers.RemoveAt(idx);
+        if (SelectedTeacher is not { } t) return;
+        _dataset.Teachers.Remove(t);
         _dataset.Courses.RemoveAll(c => c.TeacherId == t.Id);
         _solution.Placements.RemoveAll(p => p.TeacherId == t.Id);
-
-        RefreshTeachersList();
-        LoadSelectedTeacherDetails();
-        RefreshCourseDropdowns();
-        RefreshCoursesList();
-        RefreshEntitySelector();
-        RebuildVisualGrid();
+        _selectedTeacherId = _dataset.Teachers.FirstOrDefault()?.Id ?? string.Empty;
+        SyncAllFromDataset();
     }
 
-    private async Task ImportTeachersFileAsync()
+    private void SetTeacherAllClosed(bool closed)
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Öğretmen Listesi İçe Aktar",
-            ("Excel ve CSV Dosyaları", new[] { "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
-        if (string.IsNullOrEmpty(path)) return;
+        if (SelectedTeacher is not { } t) return;
+        int days = Math.Clamp(_dataset.NumDays, 1, 7);
+        int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
+        t.ClosedSlots.Clear();
+        if (closed)
+        {
+            for (int d = 0; d < days; d++)
+                for (int h = 0; h < hours; h++)
+                    t.ClosedSlots.Add((d, h));
+        }
+        RebuildTeacherMatrix();
+    }
 
+    private void AddNewRoom()
+    {
+        var r = _newRoomBox.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(r) || _dataset.Rooms.Contains(r, StringComparer.OrdinalIgnoreCase)) return;
+        _dataset.Rooms.Add(r);
+        _newRoomBox.Text = string.Empty;
+        RefreshTeacherRoomCombos();
+        RebuildRoomsList();
+        RefreshGridEntities();
+    }
+
+    private void UnlockAllPlacements()
+    {
+        for (int i = 0; i < _solution.Placements.Count; i++)
+        {
+            if (_solution.Placements[i].Locked)
+                _solution.Placements[i] = _solution.Placements[i] with { Locked = false };
+        }
+        RebuildInteractiveGrid();
+    }
+
+    private async Task ImportTeachersFromFileAsync()
+    {
+        var path = await UiHelpers.PickOpenFileAsync(this, "Öğretmen Listesi İçe Aktar", ("Excel / CSV", new[] { "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+        if (string.IsNullOrEmpty(path)) return;
         try
         {
             var rows = TabularImportHelper.ReadRowsFromFile(path);
-            var imported = TimetableDataset.ParseTeachersFromRows(rows);
-            MergeImportedTeachers(imported);
+            var parsed = TimetableDataset.ParseTeachersFromRows(rows);
+            if (parsed.Count > 0)
+            {
+                _dataset.Teachers.AddRange(parsed);
+                SyncAllFromDataset();
+            }
         }
         catch (Exception ex)
         {
@@ -963,195 +1502,57 @@ public class TimetableView : UserControl
         }
     }
 
-    private async Task PasteTeachersBulkAsync()
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
-
-        var box = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 200,
-            TextWrapping = TextWrapping.Wrap,
-            Watermark = "Excel'den kopyalayıp yapıştırın (Her satır: Ad Soyad ; Branş ; Günlük Maks)\nÖrnek:\nAhmet Yılmaz\tMatematik\t6\nAyşe Demir\tTürkçe\t5"
-        };
-
-        var dlg = new Window
-        {
-            Title = "Toplu Öğretmen Listesi Yapıştır",
-            Width = 520,
-            Height = 320,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false
-        };
-
-        bool confirmed = false;
-        var okBtn = UiHelpers.MakeButton("Listeye Ekle", "primary", () => { confirmed = true; dlg.Close(); });
-        var cancelBtn = UiHelpers.MakeButton("İptal", null, () => dlg.Close());
-
-        dlg.Content = new StackPanel
-        {
-            Margin = new Thickness(16),
-            Spacing = 10,
-            Children =
-            {
-                new TextBlock { Text = "Satır formatı: Ad Soyad [Tab / ;] Branş [Tab / ;] Günlük Maks", Classes = { "muted" }, FontSize = 12 },
-                box,
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Spacing = 8,
-                    Children = { cancelBtn, okBtn }
-                }
-            }
-        };
-
-        await dlg.ShowDialog(owner);
-        if (!confirmed || string.IsNullOrWhiteSpace(box.Text)) return;
-
-        var rows = TabularImportHelper.ParseDelimitedText(box.Text);
-        var imported = TimetableDataset.ParseTeachersFromRows(rows);
-        MergeImportedTeachers(imported);
-    }
-
-    private void MergeImportedTeachers(List<TimetableTeacher> imported)
-    {
-        int added = 0;
-        foreach (var t in imported)
-        {
-            if (!_dataset.Teachers.Any(x => string.Equals(x.Name, t.Name, StringComparison.OrdinalIgnoreCase)))
-            {
-                _dataset.Teachers.Add(t);
-                added++;
-            }
-        }
-
-        if (added > 0)
-        {
-            RefreshTeachersList();
-            RefreshCourseDropdowns();
-            RefreshEntitySelector();
-        }
-        SetStatusBanner($"{added} yeni öğretmen içe aktarıldı.", added > 0);
-    }
-
-    private void AddCourseFromInput()
-    {
-        var subj = (_courseSubjectBox.Text ?? string.Empty).Trim();
-        int tIdx = _courseTeacherCombo.SelectedIndex;
-        if (string.IsNullOrWhiteSpace(subj) || tIdx < 0 || tIdx >= _dataset.Teachers.Count)
-            return;
-
-        var selectedCls = _courseClassCombo.SelectedItem as string;
-        if (string.IsNullOrWhiteSpace(selectedCls)) return;
-
-        var teacher = _dataset.Teachers[tIdx];
-        var selectedRoom = _courseRoomCombo.SelectedIndex > 0 && _courseRoomCombo.SelectedItem is string rm ? rm : string.Empty;
-        int hours = Math.Clamp((int)(_courseHoursSpin.Value ?? 2), 1, 24);
-        int block = Math.Clamp((int)(_courseBlockSpin.Value ?? 2), 1, 4);
-
-        var targetClasses = selectedCls == "Tüm Sınıflar" ? _dataset.Classes : new List<string> { selectedCls };
-        foreach (var cls in targetClasses)
-        {
-            _dataset.Courses.Add(new TimetableCourse
-            {
-                ClassName = cls,
-                SubjectName = subj,
-                TeacherId = teacher.Id,
-                RoomName = selectedRoom,
-                WeeklyHours = hours,
-                BlockSize = block
-            });
-        }
-
-        _courseSubjectBox.Text = string.Empty;
-        RefreshCoursesList();
-    }
-
-    private void DeleteSelectedCourse()
-    {
-        int idx = _coursesList.SelectedIndex;
-        var filtered = GetFilteredCourses();
-        if (idx < 0 || idx >= filtered.Count) return;
-
-        _dataset.Courses.Remove(filtered[idx]);
-        RefreshCoursesList();
-    }
-
-    private void ResetToSample()
-    {
-        _dataset = TimetableDataset.CreateSample();
-        _pendingSwapSlot = null;
-        SyncAllInputsFromDataset();
-        RunSolve();
-    }
-
-    private void RunSolve()
-    {
-        _pendingSwapSlot = null;
-        _solution = TimetableSolver.Solve(_dataset);
-        SetStatusBanner(_solution.Message, _solution.Success);
-        RebuildVisualGrid();
-    }
-
     private async Task OpenProjectAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Ders Programı Projesi Aç",
-            ("Ders Programı Projesi", new[] { "*.ttproj", "*.json" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Ders Programı Aç", ("Ders Programı Projesi", new[] { "*.ttproj" }));
         if (string.IsNullOrEmpty(path)) return;
-
-        if (!TimetableDataset.LoadFromFile(path, out var loaded, out var err))
+        if (TimetableDataset.LoadFromFile(path, out var loaded, out var err))
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "Proje Açılamadı", err);
-            return;
+            LoadPreset(loaded);
         }
-
-        _dataset = loaded;
-        _pendingSwapSlot = null;
-        SyncAllInputsFromDataset();
-        RunSolve();
+        else if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", err);
+        }
     }
 
     private async Task SaveProjectAsync()
     {
-        var suggested = string.IsNullOrWhiteSpace(_dataset.Title) ? "ders_programi.ttproj" : _dataset.Title.Replace(' ', '_') + ".ttproj";
-        var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programı Projesini Kaydet", suggested, "ttproj", "Ders Programı Projesi", "*.ttproj", "*.json");
+        var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programı Kaydet", "DersProgrami.ttproj", "ttproj", "Ders Programı Projesi", "*.ttproj");
         if (string.IsNullOrEmpty(path)) return;
-
-        if (TimetableDataset.SaveToFile(_dataset, path, out var err))
-            SetStatusBanner($"Proje kaydedildi: {Path.GetFileName(path)}", true);
-        else if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, "Kaydetme Hatası", err);
+        bool ok = TimetableDataset.SaveToFile(_dataset, path, out var err);
+        if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            await UiHelpers.ShowInfoAsync(w, ok ? "Kaydedildi" : "Hata", ok ? $"Proje kaydedildi:\n{path}" : err);
+        }
     }
 
-    private async Task ExportPdfAsync(string scopeMode)
+    private async Task ExportPdfAsync()
     {
-        if (_solution.Placements.Count == 0) RunSolve();
-        var path = await UiHelpers.PickSaveFileAsync(this, "Resmî Ders Programı A4 PDF Kaydet", "ders_programi.pdf", "pdf", "PDF Belgesi", "*.pdf");
+        if (_solution.Placements.Count == 0) RunSolve(preserveLocks: true);
+        var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programı PDF İndir", "HaftalikDersProgrami.pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-
+        string scope = (_previewTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "All";
         var profile = SchoolProfileStore.Load();
-        OfficialDocumentPdfRenderer.ExportTimetablePdf(profile, _dataset, _solution, scopeMode, path);
+        bool ok = OfficialDocumentPdfRenderer.ExportTimetablePdf(profile, _dataset, _solution, scope, path);
         if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, "PDF Hazır", "Okul başlıklı ve müdür onay bloklu A4 ders programı PDF olarak kaydedildi.");
+        {
+            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Ders programı PDF kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+        }
     }
 
     private async Task ExportDocxAsync()
     {
-        if (_solution.Placements.Count == 0) RunSolve();
-        var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programını Word (.docx) Kaydet", "ders_programi.docx", "docx", "Word Belgesi", "*.docx");
+        if (_solution.Placements.Count == 0) RunSolve(preserveLocks: true);
+        var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programı Word İndir", "HaftalikDersProgrami.docx", "docx", "Word Belgesi", "*.docx");
         if (string.IsNullOrEmpty(path)) return;
 
-        var profile = SchoolProfileStore.Load();
-        var teacherMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Name);
         int days = Math.Clamp(_dataset.NumDays, 1, 7);
         int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
-
-        var headers = new List<string> { "Ders" };
-        for (int d = 0; d < days; d++) headers.Add(DayNames[d % 7]);
-
+        var tMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Name);
+        var headers = new[] { "Ders" }.Concat(Enumerable.Range(0, days).Select(d => DayNames[d % DayNames.Length])).ToList();
         var sections = new List<DocxTableSection>();
+
         foreach (var cls in _dataset.Classes)
         {
             var rows = new List<IReadOnlyList<string>>();
@@ -1161,30 +1562,69 @@ public class TimetableView : UserControl
                 for (int d = 0; d < days; d++)
                 {
                     var p = _solution.Placements.FirstOrDefault(x => x.ClassName == cls && x.Day == d && x.Hour == h);
-                    if (p is null)
-                    {
-                        row.Add("-");
-                    }
+                    if (p is null) row.Add("-");
                     else
                     {
-                        var tn = teacherMap.TryGetValue(p.TeacherId, out var name) ? name : p.TeacherId;
-                        var rm = string.IsNullOrWhiteSpace(p.RoomName) ? string.Empty : $" [{p.RoomName}]";
-                        row.Add($"{p.SubjectName}\n({tn}){rm}");
+                        var tn = tMap.GetValueOrDefault(p.TeacherId, "");
+                        var rm = string.IsNullOrWhiteSpace(p.RoomName) ? "" : $" [{p.RoomName}]";
+                        row.Add($"{p.SubjectName}\n{tn}{rm}");
                     }
                 }
                 rows.Add(row);
             }
-            sections.Add(new DocxTableSection($"Sınıf Ders Programı: {cls}", _dataset.Title, headers, rows));
+            sections.Add(new DocxTableSection($"{cls} Şubesi Haftalık Ders Programı", _dataset.Title, headers, rows));
         }
 
-        if (DocxExporter.ExportTabularDocumentDocx(profile, _dataset.Title, "Sınıf Haftalık Ders Programları", sections, landscape: true, path, out var err))
+        var profile = SchoolProfileStore.Load();
+        bool ok = DocxExporter.ExportTabularDocumentDocx(profile, _dataset.Title, "Sınıf Haftalık Ders Programları", sections, landscape: true, path, out var err);
+        if (TopLevel.GetTopLevel(this) is Window w)
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "Word (.docx) Hazır", "Düzenlenebilir Word belgesi kaydedildi.");
+            await UiHelpers.ShowInfoAsync(w, ok ? "Word Oluşturuldu" : "Hata", ok ? $"Word belgesi kaydedildi:\n{path}" : err);
         }
-        else if (TopLevel.GetTopLevel(this) is Window w)
+    }
+
+    private static StackPanel MakeLabeled(string label, Control ctrl) => new()
+    {
+        Spacing = 4,
+        Margin = new Thickness(0, 0, 12, 6),
+        Children =
         {
-            await UiHelpers.ShowInfoAsync(w, "Dışa Aktarma Hatası", err);
+            new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" } },
+            ctrl
         }
+    };
+
+    private static Border MakeKpiBadge(string title, TextBlock valueTb) => new()
+    {
+        CornerRadius = new CornerRadius(12),
+        Padding = new Thickness(10, 3),
+        Margin = new Thickness(0, 2, 6, 0),
+        Background = new SolidColorBrush(Color.FromArgb(26, 15, 23, 42)),
+        Child = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Children =
+            {
+                new TextBlock { Text = title, FontSize = 11.5 },
+                valueTb.Also(v => v.FontSize = 11.5)
+            }
+        }
+    };
+
+    private static MenuItem MakeMenuItem(string header, Action onClick)
+    {
+        var mi = new MenuItem { Header = header };
+        mi.Click += (_, _) => onClick();
+        return mi;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _previewImage.Source = null;
+        _previewBitmap?.Dispose();
+        _previewBitmap = null;
     }
 }

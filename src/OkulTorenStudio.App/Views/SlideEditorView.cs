@@ -1,26 +1,123 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Models;
-using OkulTorenStudio.Core.Photo;
-using OkulTorenStudio.Core.Tools;
 using SkiaSharp;
 
 namespace OkulTorenStudio.App.Views;
 
 public class SlideEditorView : UserControl, IDisposable
 {
-    public string ProjectFilePath { get; set; } = string.Empty;
-    public string BaseTabTitle { get; set; } = "Tasarım";
+    private enum RailTab
+    {
+        Templates = 0,
+        Elements = 1,
+        Text = 2,
+        Media = 3,
+        Background = 4,
+        Layers = 5
+    }
+
+    private enum DragMode
+    {
+        None = 0,
+        Move = 1,
+        ResizeNW = 2,
+        ResizeN = 3,
+        ResizeNE = 4,
+        ResizeE = 5,
+        ResizeSE = 6,
+        ResizeS = 7,
+        ResizeSW = 8,
+        ResizeW = 9
+    }
+
+    private static readonly string[] FontOptions =
+    {
+        "Inter", "Liberation Sans", "DejaVu Sans", "Noto Sans", "Ubuntu", "Segoe UI", "Georgia"
+    };
+
+    private static readonly string[] PaletteSwatches =
+    {
+        "#0F172A", "#FFFFFF", "#DC2626", "#2563EB", "#16A34A", "#D97706", "#7C3AED",
+        "#0EA5E9", "#F59E0B", "#991B1B", "#1E3A8A", "#64748B", "#E2E8F0", "#FEF3C7"
+    };
+
+    private List<SlideData> _slides = new();
+    private int _currentSlideIdx;
+    private string? _selectedId;
+    private double _zoom = 0.52;
+    private bool _isModified;
+    private bool _disposed;
+    private bool _drawerOpen = true;
+    private RailTab _activeRailTab = RailTab.Elements;
+    private bool _notesOpen;
+
+    private readonly List<List<SlideData>> _undoStack = new();
+    private readonly List<List<SlideData>> _redoStack = new();
+
+    // Drag / resize / inline text edit state
+    private DragMode _dragMode = DragMode.None;
+    private Point _dragStartCanvas;
+    private double _origX, _origY, _origW, _origH;
+    private bool _dragSnapshotPushed;
+    private bool _snapCenterX;
+    private bool _snapCenterY;
+    private TextBox? _inlineEditor;
+    private string? _inlineEditElementId;
+
+    // UI chrome
+    private readonly ComboBox _presetCombo = new() { MinWidth = 148 };
+    private readonly ComboBox _transitionCombo = new() { MinWidth = 128 };
+    private readonly TextBlock _zoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 46 };
+    private readonly Button _undoBtn;
+    private readonly Button _redoBtn;
+
+    private readonly StackPanel _contextBarHost = new()
+    {
+        Orientation = Orientation.Horizontal,
+        Spacing = 6,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+
+    private readonly Dictionary<RailTab, Button> _railButtons = new();
+    private readonly Border _drawerBorder;
+    private readonly TextBlock _drawerTitle = new() { FontSize = 14, FontWeight = FontWeight.Bold };
+    private readonly StackPanel _drawerContent = new() { Spacing = 10 };
+
+    private readonly Image _canvasImage = new() { Stretch = Stretch.Fill };
+    private Bitmap? _canvasBitmap;
+    private readonly Canvas _overlayCanvas = new() { Background = Brushes.Transparent };
+    private readonly Border _canvasFrame;
+    private readonly Grid _canvasStage = new();
+    private readonly ScrollViewer _viewportScroll;
+
+    private readonly StackPanel _filmstripPanel = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly List<Bitmap> _filmstripBitmaps = new();
+    private readonly List<Bitmap> _drawerBitmaps = new();
+    private readonly Border _notesDrawer;
+    private readonly TextBox _notesBox = new()
+    {
+        AcceptsReturn = true,
+        TextWrapping = TextWrapping.Wrap,
+        MinHeight = 56,
+        MaxHeight = 90,
+        Watermark = "Sunucu / Tören akışı konuşmacı notları..."
+    };
+
+    public string? ProjectFilePath { get; set; }
+    public string BaseTabTitle { get; set; } = "Yeni Tasarım";
     public string RecoveryId { get; } = Guid.NewGuid().ToString("N")[..12];
 
-    private bool _isModified;
     public bool IsModified
     {
         get => _isModified;
@@ -28,9 +125,12 @@ public class SlideEditorView : UserControl, IDisposable
         {
             if (_isModified == value) return;
             _isModified = value;
-            ModifiedChanged?.Invoke(_isModified);
+            ModifiedChanged?.Invoke(value);
         }
     }
+
+    public int CurrentSlideIndex => _currentSlideIdx;
+    public PagePreset CurrentPagePreset { get; private set; }
 
     public event Action<bool>? ModifiedChanged;
     public event Action? SaveProjectRequested;
@@ -38,1649 +138,2213 @@ public class SlideEditorView : UserControl, IDisposable
     public event Action<int>? StartPresentationRequested;
     public event Action? SendToCeremonyConsoleRequested;
 
-    private enum DragMode
+    public SlideEditorView() : this(PagePreset.Presentation_16_9)
     {
-        None = 0,
-        Move,
-        HandleNW,
-        HandleN,
-        HandleNE,
-        HandleE,
-        HandleSE,
-        HandleS,
-        HandleSW,
-        HandleW,
-        Rotate
     }
 
-    private List<SlideData> _slides = new();
-    private int _currentIndex = 0;
-    private CanvasElementData? _selectedElement;
-    private readonly Stack<List<SlideData>> _undoStack = new();
-    private readonly Stack<List<SlideData>> _redoStack = new();
-    private Bitmap? _activeCanvasBitmap;
-
-    // Layout & Viewport
-    private readonly ListBox _slideList;
-    private readonly Image _canvasImage;
-    private readonly ScrollViewer _canvasScroll;
-    private readonly Border _canvasHost;
-    private readonly ComboBox _presetCombo;
-    private readonly TextBlock _zoomLabel = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _coordsLabel = new() { FontSize = 11.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
-
-    // Inspector controls
-    private readonly TextBlock _selectionLabel;
-    private readonly NumericUpDown _propX, _propY, _propW, _propH, _propRot, _propOpacity, _propStrokeW;
-    private readonly CheckBox _propLocked;
-    private readonly TextBox _propText;
-    private readonly NumericUpDown _propFontSize;
-    private readonly CheckBox _propBold, _propItalic, _propUnderline;
-    private readonly ComboBox _propAlignCombo, _propShapeCombo;
-    private readonly Border _shapeSection, _tableSection;
-    private readonly TextBox _propTextColor, _propFillColor, _propStrokeColor;
-    private readonly Slider _bgAngleSlider;
-    private readonly TextBlock _bgAngleLabel = new() { Text = "135°", FontSize = 11, Classes = { "muted" } };
-    private readonly TextBox _notesBox;
-
-    private bool _syncingInspector;
-    private DragMode _dragMode = DragMode.None;
-    private Point _dragStartSlide;
-    private double _dragStartElX, _dragStartElY, _dragStartElW, _dragStartElH, _dragStartRot;
-    private readonly List<double> _snapGuidesX = new();
-    private readonly List<double> _snapGuidesY = new();
-
-    private bool _zoomFit = true;
-    private double _manualZoom = 1.0;
-    private bool _panning;
-    private Point _panStartPtr;
-    private Vector _panStartOffset;
-
-    public SlideEditorView(PagePreset initialPreset = PagePreset.Presentation_16_9)
+    public SlideEditorView(PagePreset initialPreset)
     {
         Focusable = true;
-        var root = new DockPanel { Margin = new Thickness(10, 8, 10, 10) };
-
-        // 1. TOP TOOLBAR
-        var topRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        topRow.Children.Add(UiHelpers.MakeButton("Dosya Aç", "primary", () => _ = OpenExternalAsync()));
-        topRow.Children.Add(UiHelpers.MakeButton("Kaydet", null, () => SaveProjectRequested?.Invoke()));
-        topRow.Children.Add(UiHelpers.MakeButton("Farklı Kaydet", null, () => SaveProjectAsRequested?.Invoke()));
-
-        var btnExport = UiHelpers.MakeButton("Dışa Aktar ▾");
-        var exportMenu = new ContextMenu();
-        var miPptx = new MenuItem { Header = "PowerPoint Sunumu (.pptx)" };
-        miPptx.Click += (_, _) => _ = ExportPptxAsync();
-        var miPdf = new MenuItem { Header = "PDF Belgesi (.pdf)" };
-        miPdf.Click += (_, _) => _ = ExportPdfAsync();
-        var miPng = new MenuItem { Header = "Aktif Sayfa PNG" };
-        miPng.Click += (_, _) => _ = ExportPngAsync();
-        exportMenu.ItemsSource = new[] { miPptx, miPdf, miPng };
-        btnExport.Click += (_, _) => exportMenu.Open(btnExport);
-        topRow.Children.Add(btnExport);
-
-        var btnLayout = UiHelpers.MakeButton("Düzen ▾");
-        var layoutMenu = new ContextMenu();
-        (string Label, int Kind)[] layouts =
+        CurrentPagePreset = initialPreset;
+        var initial = SlideData.CreateBlank("Slayt 1", initialPreset);
+        initial.Elements.Add(new CanvasElementData
         {
-            ("Kapak Slaytı", 1),
-            ("Başlık ve İçerik", 2),
-            ("İki Sütunlu Karşılaştırma", 3),
-            ("Büyük Vurgu / Alıntı", 4),
-            ("Boş Sayfa (Temizle)", 0)
-        };
-        layoutMenu.ItemsSource = layouts.Select(l =>
+            Name = "Ana Başlık",
+            Type = ElementType.Text,
+            X = initial.Width * 0.12,
+            Y = initial.Height * 0.28,
+            Width = initial.Width * 0.76,
+            Height = initial.Height * 0.18,
+            Text = "Çift Tıklayarak Başlığı Düzenleyin",
+            FontSize = 54,
+            Bold = true,
+            TextColor = "#0F172A",
+            TextAlignment = "Center",
+            ZIndex = 1
+        });
+        initial.Elements.Add(new CanvasElementData
         {
-            var mi = new MenuItem { Header = l.Label };
-            mi.Click += (_, _) => ApplyLayout(l.Kind);
-            return mi;
-        }).ToList();
-        btnLayout.Click += (_, _) => layoutMenu.Open(btnLayout);
-        topRow.Children.Add(btnLayout);
+            Name = "Alt Başlık",
+            Type = ElementType.Text,
+            X = initial.Width * 0.16,
+            Y = initial.Height * 0.50,
+            Width = initial.Width * 0.68,
+            Height = initial.Height * 0.12,
+            Text = "Sol araç çubuğundan şablon, bileşen, metin veya görsel ekleyebilirsiniz.",
+            FontSize = 26,
+            TextColor = "#475569",
+            TextAlignment = "Center",
+            ZIndex = 2
+        });
+        _slides.Add(initial);
 
-        var btnMebTemplates = UiHelpers.MakeButton("MEB Şablonları ▾", "primary");
-        var tplMenu = new ContextMenu();
-        tplMenu.ItemsSource = SlideTemplateLibrary.GetAvailableTemplates().Select(t =>
-        {
-            var mi = new MenuItem { Header = $"{t.Name} — {t.Description}" };
-            mi.Click += (_, _) => LoadMebTemplate(t.Id);
-            return mi;
-        }).ToList();
-        btnMebTemplates.Click += (_, _) => tplMenu.Open(btnMebTemplates);
-        topRow.Children.Add(btnMebTemplates);
+        // Top Main Toolbar
+        _undoBtn = UiHelpers.MakeButton("↩", null, Undo);
+        _undoBtn.SetValue(ToolTip.TipProperty, "Geri Al (Ctrl+Z)");
+        _redoBtn = UiHelpers.MakeButton("↪", null, Redo);
+        _redoBtn.SetValue(ToolTip.TipProperty, "İleri Al (Ctrl+Y)");
 
-        topRow.Children.Add(UiHelpers.MakeButton("Geri Al", null, Undo));
-        topRow.Children.Add(UiHelpers.MakeButton("Yinele", null, Redo));
-
-        _presetCombo = new ComboBox { Width = 175 };
-        for (int i = 0; i <= (int)PagePreset.Social_Square; i++)
-            _presetCombo.Items.Add(PagePresetHelper.GetDisplayName((PagePreset)i));
+        foreach (PagePreset p in Enum.GetValues<PagePreset>())
+            _presetCombo.Items.Add(new ComboBoxItem { Content = PagePresetHelper.GetDisplayName(p), Tag = p });
         _presetCombo.SelectedIndex = (int)initialPreset;
-        _presetCombo.SelectionChanged += (_, _) => OnPresetChanged();
-        topRow.Children.Add(_presetCombo);
-
-        var topDock = new DockPanel();
-        var btnStart = UiHelpers.MakeButton("▶ Sunumu Başlat (F5)", "success", () => StartPresentationRequested?.Invoke(_currentIndex));
-        var btnStage = UiHelpers.MakeButton("🎛 Sahne Masasında Aç", "primary", () => SendToCeremonyConsoleRequested?.Invoke());
-        var rightActions = new StackPanel
+        _presetCombo.SelectionChanged += (_, _) =>
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children = { btnStage, btnStart }
-        };
-        DockPanel.SetDock(rightActions, Dock.Right);
-        topDock.Children.Add(rightActions);
-        topDock.Children.Add(topRow);
-
-        var topBar = UiHelpers.CreateToolbar(topDock);
-        topBar.Margin = new Thickness(0, 0, 0, 8);
-        DockPanel.SetDock(topBar, Dock.Top);
-        root.Children.Add(topBar);
-
-        // 2. WORKSPACE GRID: Tool Rail | Slide List | Canvas | Inspector
-        var workGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("132,185,*,310")
-        };
-
-        // 2A. Canva-Style Left Tool Rail
-        var railStack = new StackPanel { Spacing = 6 };
-        railStack.Children.Add(UiHelpers.SectionTitle("EKLE"));
-        railStack.Children.Add(MakeRailBtn("T  Metin", InsertTextBox));
-
-        var btnShapes = MakeRailBtn("◆  Şekiller ▾", () => { });
-        var shapeMenu = new ContextMenu();
-        shapeMenu.ItemsSource = Enum.GetValues<ShapeKind>().Select(sk =>
-        {
-            var mi = new MenuItem { Header = PagePresetHelper.GetShapeDisplayName(sk) };
-            mi.Click += (_, _) => InsertShape(sk);
-            return mi;
-        }).ToList();
-        btnShapes.Click += (_, _) => shapeMenu.Open(btnShapes);
-        railStack.Children.Add(btnShapes);
-
-        railStack.Children.Add(MakeRailBtn("▦  Tablo (3×3)", InsertTable));
-        railStack.Children.Add(MakeRailBtn("🖼  Görsel", () => _ = InsertImageAsync()));
-        railStack.Children.Add(MakeRailBtn("🏫  Okul Logosu", () => _ = InsertSchoolLogoAsync()));
-        railStack.Children.Add(MakeRailBtn("◰  QR Kod", () => _ = InsertQrCodeAsync()));
-
-        railStack.Children.Add(new Separator { Margin = new Thickness(0, 6) });
-        railStack.Children.Add(UiHelpers.SectionTitle("ÖĞE"));
-        railStack.Children.Add(MakeRailBtn("Öne Al", () => ChangeZOrder(+1)));
-        railStack.Children.Add(MakeRailBtn("Arkaya Al", () => ChangeZOrder(-1)));
-        railStack.Children.Add(MakeRailBtn("Çoğalt", DuplicateSelectedElement));
-        var btnDelEl = MakeRailBtn("Sil (Del)", DeleteSelectedElement);
-        btnDelEl.Classes.Add("danger");
-        railStack.Children.Add(btnDelEl);
-        var railCard = UiHelpers.CreateCard(new ScrollViewer { Content = railStack }, 8);
-        Grid.SetColumn(railCard, 0);
-        workGrid.Children.Add(railCard);
-
-        // 2B. Slides Sidebar
-        var slidesDock = new DockPanel();
-        var sTop = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-        var btnNewSlide = UiHelpers.MakeButton("+ Yeni", "primary", AddNewSlide);
-        DockPanel.SetDock(btnNewSlide, Dock.Right);
-        sTop.Children.Add(btnNewSlide);
-        sTop.Children.Add(UiHelpers.SectionTitle("SAYFALAR"));
-        DockPanel.SetDock(sTop, Dock.Top);
-        slidesDock.Children.Add(sTop);
-
-        var sBot = new UniformGrid { Columns = 2, Margin = new Thickness(0, 6, 0, 0) };
-        sBot.Children.Add(UiHelpers.MakeButton("Çoğalt", null, DuplicateCurrentSlide));
-        sBot.Children.Add(UiHelpers.MakeButton("Sil", "danger", DeleteCurrentSlide));
-        DockPanel.SetDock(sBot, Dock.Bottom);
-        slidesDock.Children.Add(sBot);
-
-        _slideList = new ListBox();
-        _slideList.SelectionChanged += (_, _) =>
-        {
-            if (_slideList.SelectedIndex >= 0 && _slideList.SelectedIndex < _slides.Count)
+            if (_presetCombo.SelectedItem is ComboBoxItem ci && ci.Tag is PagePreset pp && pp != CurrentPagePreset)
             {
-                _currentIndex = _slideList.SelectedIndex;
-                _selectedElement = null;
-                ApplyCanvasDisplaySize();
-                SyncInspector();
-                RenderActiveCanvas();
+                ApplyPagePreset(pp);
             }
         };
-        slidesDock.Children.Add(_slideList);
-        var slidesCard = UiHelpers.CreateCard(slidesDock, 10);
-        Grid.SetColumn(slidesCard, 1);
-        workGrid.Children.Add(slidesCard);
 
-        // 2C. Interactive Zoomable / Pannable Skia Canvas
-        var canvasArea = new DockPanel();
+        foreach (SlideTransitionType tr in Enum.GetValues<SlideTransitionType>())
+            _transitionCombo.Items.Add(new ComboBoxItem { Content = TransitionDisplayName(tr), Tag = tr });
+        _transitionCombo.SelectedIndex = 0;
+        _transitionCombo.SelectionChanged += (_, _) =>
+        {
+            if (_transitionCombo.SelectedItem is ComboBoxItem ci && ci.Tag is SlideTransitionType tr)
+            {
+                if (ActiveSlide.Transition != tr)
+                {
+                    ActiveSlide.Transition = tr;
+                    IsModified = true;
+                    RefreshFilmstrip();
+                }
+            }
+        };
 
-        var zoomBarDock = new DockPanel { Margin = new Thickness(4, 6, 4, 2) };
-        var zoomBtns = new StackPanel
+        var ioFlyout = new MenuFlyout();
+        ioFlyout.Items.Add(MakeMenuItem("PPTX (PowerPoint) İçe Aktar", () => _ = ImportPptxAsync()));
+        ioFlyout.Items.Add(MakeMenuItem("PPTX (PowerPoint) Dışa Aktar", () => _ = ExportPptxAsync()));
+        ioFlyout.Items.Add(new Separator());
+        ioFlyout.Items.Add(MakeMenuItem("PDF Kitapçık Olarak Kaydet", () => _ = ExportPdfAsync()));
+        ioFlyout.Items.Add(MakeMenuItem("Aktif Slaydı PNG Kaydet", () => _ = ExportPngAsync()));
+
+        var ioBtn = new Button { Content = "Dosya / Aktar ▾", Flyout = ioFlyout };
+
+        var mainBar = new Border
+        {
+            Padding = new Thickness(10, 6),
+            BorderThickness = new Thickness(0, 0, 0, 1)
+        };
+        mainBar.Bind(Border.BackgroundProperty, this.GetResourceObservable("CardBgBrush"));
+        mainBar.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+
+        var mainRow = new DockPanel();
+        var leftTop = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
             Children =
             {
-                UiHelpers.MakeButton("-", null, () => StepZoom(-0.15)),
-                _zoomLabel,
-                UiHelpers.MakeButton("+", null, () => StepZoom(+0.15)),
-                UiHelpers.MakeButton("Sığdır", null, ResetZoomFit)
+                UiHelpers.MakeButton("Kaydet", "primary", () => SaveProjectRequested?.Invoke()),
+                UiHelpers.MakeButton("Farklı Kaydet", null, () => SaveProjectAsRequested?.Invoke()),
+                ioBtn,
+                new Border { Width = 1, Margin = new Thickness(4, 4), Background = new SolidColorBrush(Color.Parse("#CBD5E1")) },
+                _undoBtn,
+                _redoBtn,
+                new TextBlock { Text = "Sayfa:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), Classes = { "muted" } },
+                _presetCombo,
+                new TextBlock { Text = "Geçiş:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0), Classes = { "muted" } },
+                _transitionCombo
             }
         };
-        DockPanel.SetDock(zoomBtns, Dock.Right);
-        zoomBarDock.Children.Add(zoomBtns);
-        zoomBarDock.Children.Add(_coordsLabel);
-        var zoomToolbar = UiHelpers.CreateToolbar(zoomBarDock);
-        zoomToolbar.Margin = new Thickness(4, 6, 4, 4);
-        DockPanel.SetDock(zoomToolbar, Dock.Bottom);
-        canvasArea.Children.Add(zoomToolbar);
 
-        _canvasImage = new Image
+        var rightTop = new StackPanel
         {
-            Stretch = Stretch.Uniform,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children =
+            {
+                UiHelpers.MakeButton("−", null, () => SetZoom(_zoom - 0.08)),
+                _zoomLabel,
+                UiHelpers.MakeButton("+", null, () => SetZoom(_zoom + 0.08)),
+                UiHelpers.MakeButton("Sığdır", null, FitZoomToViewport),
+                UiHelpers.MakeButton("Tören Akışına Gönder", null, () => SendToCeremonyConsoleRequested?.Invoke()),
+                UiHelpers.MakeButton("▶ Sunumu Başlat", "success", () => StartPresentationRequested?.Invoke(_currentSlideIdx))
+            }
         };
-        var canvasCenterGrid = new Grid
+        DockPanel.SetDock(rightTop, Dock.Right);
+        mainRow.Children.Add(rightTop);
+        mainRow.Children.Add(leftTop);
+        mainBar.Child = mainRow;
+
+        // Contextual Canva Formatting Bar
+        var contextBarBorder = new Border
         {
+            Padding = new Thickness(10, 6),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            MinHeight = 42,
+            Child = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = _contextBarHost
+            }
+        };
+        contextBarBorder.Bind(Border.BackgroundProperty, this.GetResourceObservable("RailBgBrush"));
+        contextBarBorder.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+
+        // Left Canva Rail + Expandable Drawer
+        var railPanel = new StackPanel { Spacing = 4, Margin = new Thickness(6, 10) };
+        railPanel.Children.Add(MakeRailButton(RailTab.Templates, "🎨", "Şablonlar"));
+        railPanel.Children.Add(MakeRailButton(RailTab.Elements, "◆", "Bileşenler"));
+        railPanel.Children.Add(MakeRailButton(RailTab.Text, "T", "Metin"));
+        railPanel.Children.Add(MakeRailButton(RailTab.Media, "🖼", "Medya"));
+        railPanel.Children.Add(MakeRailButton(RailTab.Background, "◐", "Arka Plan"));
+        railPanel.Children.Add(MakeRailButton(RailTab.Layers, "☰", "Katmanlar"));
+
+        var railBorder = new Border
+        {
+            Width = 72,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = railPanel
+        };
+        railBorder.Bind(Border.BackgroundProperty, this.GetResourceObservable("RailBgBrush"));
+        railBorder.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+
+        var drawerHeader = new DockPanel { Margin = new Thickness(12, 10, 8, 6) };
+        var closeDrawerBtn = UiHelpers.MakeButton("✕", "ghost", () => SetDrawerOpen(false));
+        closeDrawerBtn.Padding = new Thickness(6, 2);
+        DockPanel.SetDock(closeDrawerBtn, Dock.Right);
+        drawerHeader.Children.Add(closeDrawerBtn);
+        drawerHeader.Children.Add(_drawerTitle);
+
+        var drawerGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        drawerGrid.Children.Add(drawerHeader);
+        var drawerScroll = new ScrollViewer
+        {
+            Padding = new Thickness(12, 4, 12, 14),
+            Content = _drawerContent
+        };
+        Grid.SetRow(drawerScroll, 1);
+        drawerGrid.Children.Add(drawerScroll);
+
+        _drawerBorder = new Border
+        {
+            Width = 272,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = drawerGrid
+        };
+        _drawerBorder.Bind(Border.BackgroundProperty, this.GetResourceObservable("CardBgBrush"));
+        _drawerBorder.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+
+        // Center Canvas Viewport
+        _canvasStage.Children.Add(_canvasImage);
+        _canvasStage.Children.Add(_overlayCanvas);
+
+        _canvasFrame = new Border
+        {
+            Child = _canvasStage,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _canvasImage }
+            Margin = new Thickness(32),
+            CornerRadius = new CornerRadius(2),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 8,
+                Blur = 24,
+                Color = Color.FromArgb(44, 15, 23, 42)
+            })
         };
-        _canvasScroll = new ScrollViewer
+
+        _viewportScroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = canvasCenterGrid
+            Content = _canvasFrame
         };
-        _canvasScroll.SizeChanged += (_, _) => { if (_zoomFit) ApplyCanvasDisplaySize(); };
+        _viewportScroll.Bind(BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
 
-        _canvasHost = new Border
-        {
-            Background = new SolidColorBrush(Color.Parse("#CBD5E1")),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12),
-            Margin = new Thickness(4),
-            Child = _canvasScroll
-        };
+        _overlayCanvas.PointerPressed += OnCanvasPointerPressed;
+        _overlayCanvas.PointerMoved += OnCanvasPointerMoved;
+        _overlayCanvas.PointerReleased += OnCanvasPointerReleased;
+        _overlayCanvas.DoubleTapped += OnCanvasDoubleTapped;
 
-        var ctxMenu = new ContextMenu();
-        var cAddText = new MenuItem { Header = "Metin Kutusu Ekle" };
-        cAddText.Click += (_, _) => InsertTextBox();
-        var cAddRect = new MenuItem { Header = "Şekil Ekle (Yuvarlatılmış Kutu)" };
-        cAddRect.Click += (_, _) => InsertShape(ShapeKind.RoundedRect);
-        var cAddTbl = new MenuItem { Header = "Tablo Ekle (3×3)" };
-        cAddTbl.Click += (_, _) => InsertTable();
-        var cAddQr = new MenuItem { Header = "QR Kod Ekle..." };
-        cAddQr.Click += (_, _) => _ = InsertQrCodeAsync();
-        var cDup = new MenuItem { Header = "Seçili Öğeyi Çoğalt" };
-        cDup.Click += (_, _) => DuplicateSelectedElement();
-        var cDel = new MenuItem { Header = "Seçili Öğeyi Sil" };
-        cDel.Click += (_, _) => DeleteSelectedElement();
-        ctxMenu.ItemsSource = new Control[] { cAddText, cAddRect, cAddTbl, cAddQr, new Separator(), cDup, cDel };
-        _canvasHost.ContextMenu = ctxMenu;
-
-        _canvasHost.PointerWheelChanged += OnCanvasWheelChanged;
-        _canvasImage.PointerPressed += OnCanvasPointerPressed;
-        _canvasImage.PointerMoved += OnCanvasPointerMoved;
-        _canvasImage.PointerReleased += OnCanvasPointerReleased;
-
-        canvasArea.Children.Add(_canvasHost);
-        Grid.SetColumn(canvasArea, 2);
-        workGrid.Children.Add(canvasArea);
-
-        // 2D. Right Inspector
-        var inspStack = new StackPanel { Spacing = 8 };
-        inspStack.Children.Add(UiHelpers.SectionTitle("SEÇİLİ ÖĞE ÖZELLİKLERİ"));
-        _selectionLabel = new TextBlock { Text = "Bir öğeyi düzenlemek için tuvalden tıklayın.", Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        inspStack.Children.Add(_selectionLabel);
-
-        // Geometry grid (X, Y, W, H, Rotation, Opacity)
-        var geomGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto")
-        };
-        _propX = MakeSmallSpin(-2000, 4000, 0);
-        _propY = MakeSmallSpin(-2000, 4000, 0);
-        _propRot = MakeSmallSpin(-360, 360, 0);
-        _propW = MakeSmallSpin(20, 4000, 200);
-        _propH = MakeSmallSpin(8, 4000, 100);
-        _propOpacity = MakeSmallSpin(5, 100, 100);
-
-        void AddGeomCell(int r, int c, string lbl, NumericUpDown spin)
-        {
-            var box = new StackPanel
-            {
-                Spacing = 1,
-                Margin = new Thickness(c == 0 ? 0 : 2, 1, c == 2 ? 0 : 2, 2),
-                Children = { new TextBlock { Text = lbl, FontSize = 10.5, Classes = { "muted" } }, spin }
-            };
-            Grid.SetRow(box, r);
-            Grid.SetColumn(box, c);
-            geomGrid.Children.Add(box);
-        }
-        AddGeomCell(0, 0, "X:", _propX);
-        AddGeomCell(0, 1, "Y:", _propY);
-        AddGeomCell(0, 2, "Açı (°):", _propRot);
-        AddGeomCell(1, 0, "Genişlik:", _propW);
-        AddGeomCell(1, 1, "Yükseklik:", _propH);
-        AddGeomCell(1, 2, "Saydam %:", _propOpacity);
-        inspStack.Children.Add(geomGrid);
-
-        _propLocked = new CheckBox { Content = "Öğeyi Kilitle (Taşıma / Boyut Korumalı)", FontSize = 11.5 };
-        _propLocked.IsCheckedChanged += (_, _) => ApplyInspectorToSelected();
-        inspStack.Children.Add(_propLocked);
-
-        _propText = new TextBox { AcceptsReturn = true, Height = 64, Watermark = "Metin içeriği" };
-        _propText.TextChanged += (_, _) => ApplyInspectorToSelected();
-        inspStack.Children.Add(new TextBlock { Text = "Metin:", FontSize = 11.5, Classes = { "muted" } });
-        inspStack.Children.Add(_propText);
-
-        var fontRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        _propFontSize = new NumericUpDown { Minimum = 8, Maximum = 220, Value = 42, Width = 92, ShowButtonSpinner = false };
-        _propFontSize.ValueChanged += (_, _) => ApplyInspectorToSelected();
-        _propBold = new CheckBox { Content = "K", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
-        _propItalic = new CheckBox { Content = "İ", FontStyle = FontStyle.Italic, VerticalAlignment = VerticalAlignment.Center };
-        _propUnderline = new CheckBox { Content = "A", VerticalAlignment = VerticalAlignment.Center };
-        _propBold.IsCheckedChanged += (_, _) => ApplyInspectorToSelected();
-        _propItalic.IsCheckedChanged += (_, _) => ApplyInspectorToSelected();
-        _propUnderline.IsCheckedChanged += (_, _) => ApplyInspectorToSelected();
-
-        _propAlignCombo = new ComboBox { Width = 84 };
-        _propAlignCombo.ItemsSource = new[] { "Sol", "Orta", "Sağ" };
-        _propAlignCombo.SelectedIndex = 0;
-        _propAlignCombo.SelectionChanged += (_, _) => ApplyInspectorToSelected();
-
-        fontRow.Children.AddRange(new Control[] { _propFontSize, _propBold, _propItalic, _propUnderline, _propAlignCombo });
-        inspStack.Children.Add(fontRow);
-
-        // Shape switcher section
-        _propShapeCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        _propShapeCombo.ItemsSource = Enum.GetValues<ShapeKind>().Select(PagePresetHelper.GetShapeDisplayName).ToList();
-        _propShapeCombo.SelectedIndex = 0;
-        _propShapeCombo.SelectionChanged += (_, _) => ApplyInspectorToSelected();
-        _shapeSection = new Border
-        {
-            IsVisible = false,
-            Child = new StackPanel
-            {
-                Spacing = 4,
-                Children = { new TextBlock { Text = "Şekil Türü:", FontSize = 11.5, Classes = { "muted" } }, _propShapeCombo }
-            }
-        };
-        inspStack.Children.Add(_shapeSection);
-
-        // Table editor button section
-        _tableSection = new Border
-        {
-            IsVisible = false,
-            Child = UiHelpers.MakeButton("▦  Tablo Hücrelerini Düzenle...", "primary", () => _ = EditSelectedTableAsync())
-        };
-        inspStack.Children.Add(_tableSection);
-
-        // Colors & Stroke
-        var colGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto")
-        };
-        _propTextColor = new TextBox { Text = "#0F172A", Watermark = "Yazı #HEX", Margin = new Thickness(0, 0, 3, 4) };
-        _propFillColor = new TextBox { Text = "#00000000", Watermark = "Dolgu #HEX", Margin = new Thickness(3, 0, 0, 4) };
-        _propStrokeColor = new TextBox { Text = "#00000000", Watermark = "Kenar #HEX", Margin = new Thickness(0, 0, 3, 0) };
-        _propStrokeW = MakeSmallSpin(0, 24, 0);
-        _propTextColor.TextChanged += (_, _) => ApplyInspectorToSelected();
-        _propFillColor.TextChanged += (_, _) => ApplyInspectorToSelected();
-        _propStrokeColor.TextChanged += (_, _) => ApplyInspectorToSelected();
-
-        var strokeWRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            Margin = new Thickness(3, 0, 0, 0),
-            Children = { new TextBlock { Text = "Kalın:", FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } }, _propStrokeW }
-        };
-        Grid.SetRow(_propTextColor, 0); Grid.SetColumn(_propTextColor, 0);
-        Grid.SetRow(_propFillColor, 0); Grid.SetColumn(_propFillColor, 1);
-        Grid.SetRow(_propStrokeColor, 1); Grid.SetColumn(_propStrokeColor, 0);
-        Grid.SetRow(strokeWRow, 1); Grid.SetColumn(strokeWRow, 1);
-        colGrid.Children.AddRange(new Control[] { _propTextColor, _propFillColor, _propStrokeColor, strokeWRow });
-        inspStack.Children.Add(new TextBlock { Text = "Renkler (Yazı / Dolgu / Kenarlık):", FontSize = 11.5, Classes = { "muted" } });
-        inspStack.Children.Add(colGrid);
-
-        // Quick swatches for selected fill/text
-        var swatchPanel = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var hex in new[] { "#0F172A", "#FFFFFF", "#DC2626", "#2563EB", "#059669", "#D97706", "#7C3AED", "#00000000" })
-        {
-            string hCopy = hex;
-            var sw = new Button
-            {
-                Width = 24, Height = 20,
-                Margin = new Thickness(0, 2, 4, 2),
-                CornerRadius = new CornerRadius(4),
-                Background = new SolidColorBrush(Color.Parse(hex == "#00000000" ? "#F1F5F9" : hex)),
-                BorderBrush = new SolidColorBrush(Color.Parse("#CBD5E1")),
-                BorderThickness = new Thickness(1),
-                Content = hex == "#00000000" ? "∅" : "",
-                FontSize = 10,
-                Padding = new Thickness(0)
-            };
-            sw.Click += (_, _) =>
-            {
-                if (_selectedElement is null) return;
-                PushUndo();
-                if (_selectedElement.Type == ElementType.Text)
-                    _propTextColor.Text = hCopy == "#00000000" ? "#0F172A" : hCopy;
-                else
-                    _propFillColor.Text = hCopy;
-            };
-            swatchPanel.Children.Add(sw);
-        }
-        inspStack.Children.Add(swatchPanel);
-
-        inspStack.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        inspStack.Children.Add(UiHelpers.SectionTitle("ARKA PLAN PALETLERİ VE AÇI"));
-        var palGrid = new UniformGrid { Columns = 4 };
-        (string C1, string C2, bool Grad)[] palettes =
-        {
-            ("#FFFFFF", "#F8FAFC", false),
-            ("#FEFCE8", "#FEF3C7", true),
-            ("#0F172A", "#1E293B", true),
-            ("#1D4ED8", "#3B82F6", true),
-            ("#047857", "#10B981", true),
-            ("#991B1B", "#DC2626", true),
-            ("#B45309", "#F59E0B", true),
-            ("#111827", "#374151", true)
-        };
-        foreach (var pal in palettes)
-        {
-            var b = new Button
-            {
-                Background = new SolidColorBrush(Color.Parse(pal.C1)),
-                Height = 24,
-                Margin = new Thickness(2),
-                CornerRadius = new CornerRadius(5)
-            };
-            b.Click += (_, _) => ApplyBackground(pal.C1, pal.C2, pal.Grad, allSlides: false);
-            palGrid.Children.Add(b);
-        }
-        inspStack.Children.Add(palGrid);
-
-        var angHdr = new DockPanel();
-        DockPanel.SetDock(_bgAngleLabel, Dock.Right);
-        angHdr.Children.Add(_bgAngleLabel);
-        angHdr.Children.Add(new TextBlock { Text = "Gradyan Açısı:", FontSize = 11.5, Classes = { "muted" } });
-        inspStack.Children.Add(angHdr);
-
-        _bgAngleSlider = new Slider { Minimum = 0, Maximum = 360, Value = 135 };
-        _bgAngleSlider.PropertyChanged += (_, e) =>
-        {
-            if (_syncingInspector || e.Property != Slider.ValueProperty) return;
-            double ang = Math.Round(_bgAngleSlider.Value);
-            _bgAngleLabel.Text = $"{ang}°";
-            ActiveSlide.Background.GradientAngle = ang;
-            if (ActiveSlide.Background.Mode == BackgroundFillMode.LinearGradient)
-            {
-                IsModified = true;
-                RenderActiveCanvas();
-            }
-        };
-        inspStack.Children.Add(_bgAngleSlider);
-
-        var bgImgRow = new UniformGrid { Columns = 2 };
-        bgImgRow.Children.Add(UiHelpers.MakeButton("Arka Plan Görseli...", null, () => _ = PickBackgroundImageAsync()));
-        bgImgRow.Children.Add(UiHelpers.MakeButton("Görseli Kaldır", null, ClearBackgroundImage));
-        inspStack.Children.Add(bgImgRow);
-
-        inspStack.Children.Add(UiHelpers.MakeButton("Arka Planı Tüm Sayfalara Uygula", null, () =>
-        {
-            var bg = ActiveSlide.Background;
-            PushUndo();
-            foreach (var s in _slides) s.Background = bg.Clone();
-            IsModified = true;
-            RenderActiveCanvas();
-        }));
-
-        inspStack.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        inspStack.Children.Add(UiHelpers.SectionTitle("KONUŞMACI NOTLARI"));
-        _notesBox = new TextBox { AcceptsReturn = true, Height = 80, Watermark = "Bu slayt için sunucu notları..." };
+        // Speaker notes drawer + Bottom Filmstrip
         _notesBox.TextChanged += (_, _) =>
         {
-            if (_syncingInspector) return;
-            ActiveSlide.SpeakerNotes = _notesBox.Text ?? string.Empty;
-            IsModified = true;
+            if (ActiveSlide.SpeakerNotes != (_notesBox.Text ?? string.Empty))
+            {
+                ActiveSlide.SpeakerNotes = _notesBox.Text ?? string.Empty;
+                IsModified = true;
+            }
         };
-        inspStack.Children.Add(_notesBox);
 
-        var inspCard = UiHelpers.CreateCard(new ScrollViewer { Content = inspStack }, 12);
-        Grid.SetColumn(inspCard, 3);
-        workGrid.Children.Add(inspCard);
+        _notesDrawer = new Border
+        {
+            IsVisible = false,
+            Padding = new Thickness(12, 6),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "Konuşmacı Notları:",
+                        FontWeight = FontWeight.SemiBold,
+                        Margin = new Thickness(0, 0, 10, 0),
+                        VerticalAlignment = VerticalAlignment.Top
+                    },
+                    _notesBox
+                }
+            }
+        };
+        _notesDrawer.Bind(Border.BackgroundProperty, this.GetResourceObservable("CardBgBrush"));
+        _notesDrawer.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
 
-        root.Children.Add(workGrid);
+        var filmActionsLeft = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+            Children =
+            {
+                UiHelpers.MakeButton("+ Yeni Slayt", "primary", AddBlankSlide),
+                UiHelpers.MakeButton("Çoğalt", null, DuplicateCurrentSlide),
+                UiHelpers.MakeButton("◀", null, () => MoveCurrentSlide(-1)),
+                UiHelpers.MakeButton("▶", null, () => MoveCurrentSlide(1)),
+                UiHelpers.MakeButton("Sil", "danger", DeleteCurrentSlide)
+            }
+        };
+
+        var notesToggleBtn = UiHelpers.MakeButton("Notlar", null, () =>
+        {
+            _notesOpen = !_notesOpen;
+            _notesDrawer.IsVisible = _notesOpen;
+        });
+
+        var filmDock = new DockPanel { Margin = new Thickness(10, 8) };
+        DockPanel.SetDock(filmActionsLeft, Dock.Left);
+        DockPanel.SetDock(notesToggleBtn, Dock.Right);
+        filmDock.Children.Add(filmActionsLeft);
+        filmDock.Children.Add(notesToggleBtn);
+        filmDock.Children.Add(new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _filmstripPanel
+        });
+
+        var filmstripBorder = new Border
+        {
+            Height = 114,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = filmDock
+        };
+        filmstripBorder.Bind(Border.BackgroundProperty, this.GetResourceObservable("RailBgBrush"));
+        filmstripBorder.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+
+        // Assemble Full Studio Grid
+        var workspaceGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*") };
+        Grid.SetColumn(railBorder, 0);
+        Grid.SetColumn(_drawerBorder, 1);
+        Grid.SetColumn(_viewportScroll, 2);
+        workspaceGrid.Children.Add(railBorder);
+        workspaceGrid.Children.Add(_drawerBorder);
+        workspaceGrid.Children.Add(_viewportScroll);
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto") };
+        Grid.SetRow(mainBar, 0);
+        Grid.SetRow(contextBarBorder, 1);
+        Grid.SetRow(workspaceGrid, 2);
+        Grid.SetRow(_notesDrawer, 3);
+        Grid.SetRow(filmstripBorder, 4);
+
+        root.Children.Add(mainBar);
+        root.Children.Add(contextBarBorder);
+        root.Children.Add(workspaceGrid);
+        root.Children.Add(_notesDrawer);
+        root.Children.Add(filmstripBorder);
         Content = root;
 
         KeyDown += OnEditorKeyDown;
+        DetachedFromVisualTree += (_, _) => Dispose();
 
-        SetSlides(new List<SlideData> { SlideData.CreateBlank("Sayfa 1", initialPreset) }, markModified: false);
+        UpdateZoomLabel();
+        UpdateRailStyles();
+        RebuildDrawer();
+        RebuildContextualToolbar();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        UpdateUndoRedoButtons();
     }
 
-    private NumericUpDown MakeSmallSpin(decimal min, decimal max, decimal val)
+    private SlideData ActiveSlide
     {
-        var sp = new NumericUpDown
+        get
         {
-            Minimum = min,
-            Maximum = max,
-            Value = val,
-            ShowButtonSpinner = false,
-            Padding = new Thickness(6, 4),
-            FontSize = 11.5
-        };
-        sp.ValueChanged += (_, _) => ApplyInspectorToSelected();
-        return sp;
+            if (_slides.Count == 0) _slides.Add(SlideData.CreateBlank("Slayt 1", CurrentPagePreset));
+            _currentSlideIdx = Math.Clamp(_currentSlideIdx, 0, _slides.Count - 1);
+            return _slides[_currentSlideIdx];
+        }
     }
 
-    private SlideData ActiveSlide => _slides[Math.Clamp(_currentIndex, 0, _slides.Count - 1)];
-    public int CurrentSlideIndex => _currentIndex;
-    public PagePreset CurrentPagePreset => (PagePreset)Math.Clamp(_presetCombo.SelectedIndex, 0, (int)PagePreset.Social_Square);
+    private CanvasElementData? SelectedElement =>
+        string.IsNullOrEmpty(_selectedId)
+            ? null
+            : ActiveSlide.Elements.FirstOrDefault(e => e.Id == _selectedId);
+
+    // ─── Public APIs preserved for MainWindow.cs ───
 
     public List<SlideData> ExportSlides() => _slides.Select(s => s.Clone()).ToList();
 
-    public void SetSlides(List<SlideData> slides, bool markModified = false)
+    public void SetSlides(List<SlideData> slides, bool markModified = true)
     {
-        _slides = slides.Count > 0 ? slides : new List<SlideData> { SlideData.CreateBlank() };
-        _currentIndex = 0;
-        _selectedElement = null;
-        RebuildSlideList();
-        ApplyCanvasDisplaySize();
-        SyncInspector();
-        RenderActiveCanvas();
+        CommitInlineEdit();
+        _undoStack.Clear();
+        _redoStack.Clear();
+        _slides = slides is { Count: > 0 }
+            ? slides.Select(s => s.Clone()).ToList()
+            : new List<SlideData> { SlideData.CreateBlank("Slayt 1", CurrentPagePreset) };
+        _currentSlideIdx = 0;
+        _selectedId = null;
+        DetectPresetFromSlide(ActiveSlide);
+        SyncSlideControls();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        RebuildDrawer();
+        UpdateUndoRedoButtons();
         IsModified = markModified;
     }
 
-    public void InsertEditedPhoto(byte[] pngBytes, string name)
+    public void InsertEditedPhoto(byte[] imageBytes, string name = "Görsel")
     {
-        PushUndo();
-        ActiveSlide.Elements.Add(new CanvasElementData
+        if (imageBytes.Length == 0) return;
+        PushUndoSnapshot();
+        var s = ActiveSlide;
+        int nextZ = s.Elements.Count == 0 ? 1 : (int)Math.Round(s.Elements.Max(e => e.ZIndex)) + 1;
+        double targetW = s.Width * 0.44;
+        double targetH = s.Height * 0.44;
+
+        try
         {
-            Name = name,
+            using var skImg = SKImage.FromEncodedData(imageBytes);
+            if (skImg is not null && skImg.Width > 0 && skImg.Height > 0)
+            {
+                double aspect = (double)skImg.Width / skImg.Height;
+                targetW = Math.Clamp(s.Width * 0.45, 220, s.Width * 0.72);
+                targetH = targetW / aspect;
+                if (targetH > s.Height * 0.72)
+                {
+                    targetH = s.Height * 0.68;
+                    targetW = targetH * aspect;
+                }
+            }
+        }
+        catch { }
+
+        var el = new CanvasElementData
+        {
+            Name = string.IsNullOrWhiteSpace(name) ? "Görsel" : name,
             Type = ElementType.Image,
-            X = ActiveSlide.Width * 0.25,
-            Y = ActiveSlide.Height * 0.2,
-            Width = Math.Min(640, ActiveSlide.Width * 0.5),
-            Height = Math.Min(480, ActiveSlide.Height * 0.5),
-            ZIndex = NextZ(),
-            ImageBase64 = Convert.ToBase64String(pngBytes)
-        });
+            X = (s.Width - targetW) * 0.5,
+            Y = (s.Height - targetH) * 0.5,
+            Width = targetW,
+            Height = targetH,
+            CornerRadius = 10,
+            ShadowEnabled = true,
+            ShadowBlur = 14,
+            ImageBase64 = Convert.ToBase64String(imageBytes),
+            ZIndex = nextZ
+        };
+        s.Elements.Add(el);
+        _selectedId = el.Id;
         IsModified = true;
-        RenderActiveCanvas();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        if (_activeRailTab == RailTab.Layers) RebuildDrawer();
     }
 
-    private Button MakeRailBtn(string label, Action onClick)
+    // ─── Rail & Drawer Construction ───
+
+    private Button MakeRailButton(RailTab tab, string icon, string label)
     {
-        var b = UiHelpers.MakeButton(label, null, onClick);
-        b.HorizontalAlignment = HorizontalAlignment.Stretch;
-        b.HorizontalContentAlignment = HorizontalAlignment.Left;
-        b.FontSize = 12;
-        return b;
+        var btn = new Button
+        {
+            Width = 60,
+            Height = 56,
+            Padding = new Thickness(2, 5),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = new StackPanel
+            {
+                Spacing = 3,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = icon, FontSize = 17, HorizontalAlignment = HorizontalAlignment.Center },
+                    new TextBlock { Text = label, FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center }
+                }
+            }
+        };
+        btn.Click += (_, _) =>
+        {
+            if (_drawerOpen && _activeRailTab == tab)
+            {
+                SetDrawerOpen(false);
+            }
+            else
+            {
+                _activeRailTab = tab;
+                SetDrawerOpen(true);
+                UpdateRailStyles();
+                RebuildDrawer();
+            }
+        };
+        _railButtons[tab] = btn;
+        return btn;
     }
 
-    private double NextZ() => ActiveSlide.Elements.Count == 0 ? 1 : ActiveSlide.Elements.Max(e => e.ZIndex) + 1;
-
-    private void PushUndo()
+    private void SetDrawerOpen(bool open)
     {
-        _undoStack.Push(_slides.Select(s => s.Clone()).ToList());
+        _drawerOpen = open;
+        _drawerBorder.IsVisible = open;
+        UpdateRailStyles();
+    }
+
+    private void UpdateRailStyles()
+    {
+        foreach (var (tab, btn) in _railButtons)
+        {
+            bool active = _drawerOpen && tab == _activeRailTab;
+            btn.Classes.Set("primary", active);
+            btn.Classes.Set("ghost", !active);
+        }
+    }
+
+    private void RebuildDrawer()
+    {
+        _drawerContent.Children.Clear();
+        foreach (var bmp in _drawerBitmaps) bmp.Dispose();
+        _drawerBitmaps.Clear();
+
+        switch (_activeRailTab)
+        {
+            case RailTab.Templates:
+                _drawerTitle.Text = "Hazır Tören & Okul Şablonları";
+                BuildTemplatesDrawer();
+                break;
+            case RailTab.Elements:
+                _drawerTitle.Text = "Şekiller ve Tablo Bileşenleri";
+                BuildElementsDrawer();
+                break;
+            case RailTab.Text:
+                _drawerTitle.Text = "Metin Stilleri";
+                BuildTextDrawer();
+                break;
+            case RailTab.Media:
+                _drawerTitle.Text = "Görsel, Logo ve Medya";
+                BuildMediaDrawer();
+                break;
+            case RailTab.Background:
+                _drawerTitle.Text = "Slayt Arka Planı";
+                BuildBackgroundDrawer();
+                break;
+            case RailTab.Layers:
+                _drawerTitle.Text = "Katmanlar & Tablo Hücreleri";
+                BuildLayersDrawer();
+                break;
+        }
+    }
+
+    private void BuildTemplatesDrawer()
+    {
+        _drawerContent.Children.Add(new TextBlock
+        {
+            Text = "Tek tıkla MEB tören veya okul duyuru taslağını uygula:",
+            Classes = { "muted" },
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        var profile = SchoolProfileStore.Load();
+        foreach (var tpl in SlideTemplateLibrary.GetAvailableTemplates())
+        {
+            var previewSlides = SlideTemplateLibrary.BuildTemplate(tpl.Id, CurrentPagePreset, profile);
+            var thumb = new Image { Width = 96, Height = 56, Stretch = Stretch.Uniform };
+            if (previewSlides.Count > 0)
+            {
+                using var skThumb = SlideRenderer.RenderThumbnail(previewSlides[0], 140);
+                var avThumb = UiHelpers.ToAvaloniaBitmap(skThumb);
+                _drawerBitmaps.Add(avThumb);
+                thumb.Source = avThumb;
+            }
+
+            var applyBtn = UiHelpers.MakeButton("Uygula", "primary", () => _ = ApplyTemplateAsync(tpl.Id));
+            applyBtn.Padding = new Thickness(10, 4);
+            applyBtn.FontSize = 11.5;
+
+            var card = new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(8),
+                Child = new StackPanel
+                {
+                    Spacing = 6,
+                    Children =
+                    {
+                        new DockPanel
+                        {
+                            Children =
+                            {
+                                thumb,
+                                new StackPanel
+                                {
+                                    Margin = new Thickness(8, 0, 0, 0),
+                                    Spacing = 2,
+                                    Children =
+                                    {
+                                        new TextBlock { Text = tpl.Name, FontWeight = FontWeight.Bold, FontSize = 12.5, TextWrapping = TextWrapping.Wrap },
+                                        new TextBlock { Text = tpl.Description, Classes = { "muted" }, FontSize = 11, TextWrapping = TextWrapping.Wrap }
+                                    }
+                                }
+                            }
+                        },
+                        applyBtn
+                    }
+                }
+            };
+            _drawerContent.Children.Add(card);
+        }
+    }
+
+    private void BuildElementsDrawer()
+    {
+        _drawerContent.Children.Add(new TextBlock { Text = "Temel ve Tören Şekilleri", FontWeight = FontWeight.SemiBold, FontSize = 12.5 });
+        var grid = new UniformGrid { Columns = 2 };
+        (ShapeKind Kind, string Icon, string Hex)[] shapes =
+        {
+            (ShapeKind.Rectangle, "▭", "#2563EB"),
+            (ShapeKind.RoundedRect, "▢", "#1D4ED8"),
+            (ShapeKind.Ellipse, "●", "#0EA5E9"),
+            (ShapeKind.Triangle, "▲", "#16A34A"),
+            (ShapeKind.Diamond, "◆", "#7C3AED"),
+            (ShapeKind.Star, "★", "#F59E0B"),
+            (ShapeKind.ArrowRight, "➡", "#059669"),
+            (ShapeKind.Line, "━", "#0F172A"),
+            (ShapeKind.BannerRibbon, "🎀", "#DC2626"),
+            (ShapeKind.BadgeRosette, "🏵", "#B45309")
+        };
+
+        foreach (var (kind, icon, hex) in shapes)
+        {
+            var btn = new Button
+            {
+                Margin = new Thickness(3),
+                Padding = new Thickness(6, 9),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Content = new StackPanel
+                {
+                    Spacing = 2,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = icon, FontSize = 18, HorizontalAlignment = HorizontalAlignment.Center, Foreground = new SolidColorBrush(Color.Parse(hex)) },
+                        new TextBlock { Text = PagePresetHelper.GetShapeDisplayName(kind), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }
+                    }
+                }
+            };
+            var kLocal = kind;
+            var hLocal = hex;
+            btn.Click += (_, _) => AddShapeElement(kLocal, hLocal);
+            grid.Children.Add(btn);
+        }
+        _drawerContent.Children.Add(grid);
+
+        _drawerContent.Children.Add(new TextBlock { Text = "Hazır Tablo Ekle", FontWeight = FontWeight.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 6, 0, 0) });
+        var tblRow = new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                UiHelpers.MakeButton("+ 2×2 Bilgi Tablosu", null, () => AddTableElement(2, 2)),
+                UiHelpers.MakeButton("+ 3×4 Tören Akış Tablosu", null, () => AddTableElement(4, 3)),
+                UiHelpers.MakeButton("+ 4×4 Çizelge Tablosu", null, () => AddTableElement(4, 4))
+            }
+        };
+        _drawerContent.Children.Add(tblRow);
+    }
+
+    private void BuildTextDrawer()
+    {
+        _drawerContent.Children.Add(UiHelpers.MakeButton("T  Ana Başlık Ekle (56 pt)", "primary", () =>
+            AddTextElement("ANA BAŞLIK", 56, true, false, "#0F172A", "#00000000", false)));
+
+        _drawerContent.Children.Add(UiHelpers.MakeButton("T  Alt Başlık Ekle (34 pt)", null, () =>
+            AddTextElement("Alt Başlık Metni", 34, true, false, "#1E293B", "#00000000", false)));
+
+        _drawerContent.Children.Add(UiHelpers.MakeButton("¶  Gövde Metni Ekle (24 pt)", null, () =>
+            AddTextElement("Düzenlemek için metin kutusuna çift tıklayın...", 24, false, false, "#334155", "#00000000", false)));
+
+        _drawerContent.Children.Add(UiHelpers.MakeButton("❝  Vurgulu Alıntı Kartı Ekle", null, () =>
+            AddTextElement("“Hayatta en hakiki mürşit ilimdir.”\n— Mustafa Kemal Atatürk", 28, false, true, "#0F172A", "#F8FAFC", true)));
+
+        if (SelectedElement is { Type: ElementType.Text or ElementType.Shape } sel)
+        {
+            _drawerContent.Children.Add(new TextBlock { Text = "Seçili Metin İçeriği", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+            var tb = new TextBox
+            {
+                Text = sel.Text,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                MinHeight = 72
+            };
+            tb.TextChanged += (_, _) =>
+            {
+                if (SelectedElement is { } cur && cur.Id == sel.Id && cur.Text != (tb.Text ?? string.Empty))
+                {
+                    cur.Text = tb.Text ?? string.Empty;
+                    IsModified = true;
+                    RefreshCanvas();
+                }
+            };
+            _drawerContent.Children.Add(tb);
+
+            var lhLbl = new TextBlock { Text = $"Satır Aralığı: {sel.LineHeight:0.00}×", FontSize = 11.5 };
+            var lhSlider = new Slider { Minimum = 0.85, Maximum = 2.4, Value = Math.Clamp(sel.LineHeight, 0.85, 2.4) };
+            lhSlider.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == RangeBase.ValueProperty && SelectedElement is { } cur && cur.Id == sel.Id)
+                {
+                    cur.LineHeight = Math.Round(lhSlider.Value, 2);
+                    lhLbl.Text = $"Satır Aralığı: {cur.LineHeight:0.00}×";
+                    IsModified = true;
+                    RefreshCanvas();
+                }
+            };
+            _drawerContent.Children.Add(lhLbl);
+            _drawerContent.Children.Add(lhSlider);
+        }
+    }
+
+    private void BuildMediaDrawer()
+    {
+        _drawerContent.Children.Add(UiHelpers.MakeButton("🖼  Bilgisayardan Görsel Ekle", "primary", () => _ = AddImageFromFileAsync()));
+        _drawerContent.Children.Add(UiHelpers.MakeButton("🏫  Okul Profili Logosunu Ekle", null, AddSchoolLogoElement));
+        _drawerContent.Children.Add(UiHelpers.MakeButton("🎬  Video / Ses Medya Kutusu", null, () => _ = AddMediaBoxAsync()));
+    }
+
+    private void BuildBackgroundDrawer()
+    {
+        var bg = ActiveSlide.Background;
+        _drawerContent.Children.Add(new TextBlock { Text = "Dolgu Modu", FontWeight = FontWeight.SemiBold, FontSize = 12.5 });
+        var modeCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        modeCombo.Items.Add(new ComboBoxItem { Content = "Düz Renk", Tag = BackgroundFillMode.Solid });
+        modeCombo.Items.Add(new ComboBoxItem { Content = "Doğrusal Degrade", Tag = BackgroundFillMode.LinearGradient });
+        modeCombo.Items.Add(new ComboBoxItem { Content = "Arka Plan Görseli", Tag = BackgroundFillMode.Image });
+        modeCombo.SelectedIndex = (int)bg.Mode;
+        modeCombo.SelectionChanged += (_, _) =>
+        {
+            if (modeCombo.SelectedItem is ComboBoxItem ci && ci.Tag is BackgroundFillMode m && m != bg.Mode)
+            {
+                PushUndoSnapshot();
+                bg.Mode = m;
+                IsModified = true;
+                RefreshCanvas();
+                RefreshFilmstrip();
+            }
+        };
+        _drawerContent.Children.Add(modeCombo);
+
+        _drawerContent.Children.Add(new TextBlock { Text = "Hazır Tören & Tema Paletleri", FontWeight = FontWeight.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 6, 0, 0) });
+        (string Name, BackgroundFillMode Mode, string C1, string C2, double Ang)[] presets =
+        {
+            ("Cumhuriyet Kırmızısı", BackgroundFillMode.LinearGradient, "#991B1B", "#DC2626", 135),
+            ("10 Kasım Anma", BackgroundFillMode.LinearGradient, "#090D16", "#1F2937", 135),
+            ("Gök Mavisi", BackgroundFillMode.LinearGradient, "#0284C7", "#1D4ED8", 135),
+            ("Kurumsal Lacivert", BackgroundFillMode.LinearGradient, "#0F172A", "#1E3A8A", 145),
+            ("Zümrüt Yeşili", BackgroundFillMode.LinearGradient, "#064E3B", "#059669", 135),
+            ("Temiz Beyaz", BackgroundFillMode.Solid, "#FFFFFF", "#F1F5F9", 135),
+            ("Sıcak Kağıt", BackgroundFillMode.Solid, "#FAF6EE", "#E6DEC8", 135),
+            ("Açık Buz", BackgroundFillMode.LinearGradient, "#EFF6FF", "#DBEAFE", 160)
+        };
+        var pGrid = new UniformGrid { Columns = 2 };
+        foreach (var pr in presets)
+        {
+            var cardBtn = new Button
+            {
+                Margin = new Thickness(3),
+                Padding = new Thickness(6, 8),
+                Background = new SolidColorBrush(Color.Parse(pr.C1)),
+                Foreground = Color.Parse(pr.C1).R + Color.Parse(pr.C1).G > 360 ? Brushes.Black : Brushes.White,
+                Content = new TextBlock { Text = pr.Name, FontSize = 11, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }
+            };
+            cardBtn.Click += (_, _) =>
+            {
+                PushUndoSnapshot();
+                ActiveSlide.Background.Mode = pr.Mode;
+                ActiveSlide.Background.PrimaryColor = pr.C1;
+                ActiveSlide.Background.SecondaryColor = pr.C2;
+                ActiveSlide.Background.GradientAngle = pr.Ang;
+                IsModified = true;
+                RefreshCanvas();
+                RefreshFilmstrip();
+                RebuildDrawer();
+            };
+            pGrid.Children.Add(cardBtn);
+        }
+        _drawerContent.Children.Add(pGrid);
+
+        var c1Box = new TextBox { Text = bg.PrimaryColor, Watermark = "#FFFFFF" };
+        var c2Box = new TextBox { Text = bg.SecondaryColor, Watermark = "#E2E8F0" };
+        c1Box.LostFocus += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(c1Box.Text) && c1Box.Text != bg.PrimaryColor)
+            {
+                PushUndoSnapshot();
+                bg.PrimaryColor = c1Box.Text.Trim();
+                IsModified = true;
+                RefreshCanvas();
+                RefreshFilmstrip();
+            }
+        };
+        c2Box.LostFocus += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(c2Box.Text) && c2Box.Text != bg.SecondaryColor)
+            {
+                PushUndoSnapshot();
+                bg.SecondaryColor = c2Box.Text.Trim();
+                IsModified = true;
+                RefreshCanvas();
+                RefreshFilmstrip();
+            }
+        };
+
+        var angLbl = new TextBlock { Text = $"Degrade Açısı: {(int)bg.GradientAngle}°", FontSize = 11.5 };
+        var angSlider = new Slider { Minimum = 0, Maximum = 360, Value = Math.Clamp(bg.GradientAngle, 0, 360) };
+        angSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == RangeBase.ValueProperty)
+            {
+                bg.GradientAngle = Math.Round(angSlider.Value);
+                angLbl.Text = $"Degrade Açısı: {(int)bg.GradientAngle}°";
+                IsModified = true;
+                RefreshCanvas();
+            }
+        };
+
+        _drawerContent.Children.Add(new TextBlock { Text = "Birincil Renk (Hex)", FontSize = 11.5, Margin = new Thickness(0, 6, 0, 0) });
+        _drawerContent.Children.Add(c1Box);
+        _drawerContent.Children.Add(new TextBlock { Text = "İkincil Renk (Hex)", FontSize = 11.5 });
+        _drawerContent.Children.Add(c2Box);
+        _drawerContent.Children.Add(angLbl);
+        _drawerContent.Children.Add(angSlider);
+        _drawerContent.Children.Add(UiHelpers.MakeButton("🖼  Arka Plan Görseli Seç", null, () => _ = PickBackgroundImageAsync()));
+        _drawerContent.Children.Add(UiHelpers.MakeButton("Tüm Slaytlara Uygula", null, () =>
+        {
+            PushUndoSnapshot();
+            foreach (var s in _slides) s.Background = bg.Clone();
+            IsModified = true;
+            RefreshFilmstrip();
+        }));
+    }
+
+    private void BuildLayersDrawer()
+    {
+        var ordered = ActiveSlide.Elements.OrderByDescending(e => e.ZIndex).ToList();
+        if (ordered.Count == 0)
+        {
+            _drawerContent.Children.Add(new TextBlock { Text = "Bu slaytta henüz katman yok.", Classes = { "muted" } });
+            return;
+        }
+
+        foreach (var el in ordered)
+        {
+            bool sel = el.Id == _selectedId;
+            var elId = el.Id;
+            var row = new DockPanel();
+
+            var btns = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 2,
+                Children =
+                {
+                    MakeTinyLayerBtn(el.Locked ? "🔒" : "🔓", () =>
+                    {
+                        PushUndoSnapshot();
+                        el.Locked = !el.Locked;
+                        IsModified = true;
+                        RefreshOverlay();
+                        RebuildContextualToolbar();
+                        RebuildDrawer();
+                    }),
+                    MakeTinyLayerBtn("↑", () => { SelectElement(elId); AdjustZOrder(1); RebuildDrawer(); }),
+                    MakeTinyLayerBtn("↓", () => { SelectElement(elId); AdjustZOrder(-1); RebuildDrawer(); }),
+                    MakeTinyLayerBtn("✕", () => { SelectElement(elId); DeleteSelectedElement(); })
+                }
+            };
+            DockPanel.SetDock(btns, Dock.Right);
+            row.Children.Add(btns);
+
+            var selectBtn = new Button
+            {
+                Classes = { "ghost" },
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(4, 3),
+                Content = new TextBlock
+                {
+                    Text = $"{ElementGlyph(el)} {el.Name}",
+                    FontSize = 12,
+                    FontWeight = sel ? FontWeight.Bold : FontWeight.Normal,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                }
+            };
+            selectBtn.Click += (_, _) =>
+            {
+                SelectElement(elId);
+                RebuildDrawer();
+            };
+            row.Children.Add(selectBtn);
+
+            var border = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(4, 2),
+                BorderThickness = new Thickness(1),
+                Child = row
+            };
+            if (sel)
+            {
+                border.Bind(Border.BackgroundProperty, this.GetResourceObservable("SelectedItemBgBrush"));
+                border.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SelectedItemBorderBrush"));
+            }
+            else
+            {
+                border.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+            }
+            _drawerContent.Children.Add(border);
+        }
+
+        if (SelectedElement is { Type: ElementType.Table } tblEl)
+        {
+            _drawerContent.Children.Add(new TextBlock { Text = "Tablo Hücre Düzenleyici", FontWeight = FontWeight.Bold, Margin = new Thickness(0, 10, 0, 2) });
+            var rows = tblEl.TableCells;
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var rPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                int rIdx = r;
+                for (int c = 0; c < rows[r].Count; c++)
+                {
+                    int cIdx = c;
+                    var cellTb = new TextBox
+                    {
+                        Text = rows[r][c],
+                        Width = 72,
+                        Padding = new Thickness(4, 3),
+                        FontSize = 11
+                    };
+                    cellTb.LostFocus += (_, _) =>
+                    {
+                        if (rows[rIdx][cIdx] != (cellTb.Text ?? string.Empty))
+                        {
+                            PushUndoSnapshot();
+                            rows[rIdx][cIdx] = cellTb.Text ?? string.Empty;
+                            IsModified = true;
+                            RefreshCanvas();
+                            RefreshFilmstrip();
+                        }
+                    };
+                    rPanel.Children.Add(cellTb);
+                }
+                _drawerContent.Children.Add(rPanel);
+            }
+
+            var tableOps = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    UiHelpers.MakeButton("+ Satır", null, () =>
+                    {
+                        PushUndoSnapshot();
+                        int cols = rows.Count > 0 ? Math.Max(1, rows[0].Count) : 2;
+                        rows.Add(Enumerable.Repeat("Yeni Hücre", cols).ToList());
+                        IsModified = true;
+                        RefreshCanvas();
+                        RebuildDrawer();
+                    }),
+                    UiHelpers.MakeButton("+ Sütun", null, () =>
+                    {
+                        PushUndoSnapshot();
+                        foreach (var rowList in rows) rowList.Add("Sütun");
+                        IsModified = true;
+                        RefreshCanvas();
+                        RebuildDrawer();
+                    })
+                }
+            };
+            _drawerContent.Children.Add(tableOps);
+        }
+    }
+
+    // ─── Dynamic Canva Contextual Formatting Bar ───
+
+    private void RebuildContextualToolbar()
+    {
+        _contextBarHost.Children.Clear();
+        var el = SelectedElement;
+        if (el is null)
+        {
+            _contextBarHost.Children.Add(new TextBlock
+            {
+                Text = $"Slayt {_currentSlideIdx + 1}/{_slides.Count} ({ActiveSlide.Width:0}×{ActiveSlide.Height:0}) • Hızlı Ekle:",
+                Classes = { "muted" },
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("+ Başlık", null, () => AddTextElement("BAŞLIK METNİ", 52, true, false, "#0F172A", "#00000000", false)));
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("+ Metin Kutusu", null, () => AddTextElement("Yeni metin kutusu...", 24, false, false, "#334155", "#00000000", false)));
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("+ Kutu", null, () => AddShapeElement(ShapeKind.RoundedRect, "#2563EB")));
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("+ Görsel", null, () => _ = AddImageFromFileAsync()));
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("+ Tablo", null, () => AddTableElement(3, 3)));
+            _contextBarHost.Children.Add(new TextBlock { Text = "Başlık:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
+            var slideTitleTb = new TextBox { Text = ActiveSlide.Title, MinWidth = 150, Padding = new Thickness(8, 4) };
+            slideTitleTb.LostFocus += (_, _) =>
+            {
+                if (!string.IsNullOrWhiteSpace(slideTitleTb.Text) && ActiveSlide.Title != slideTitleTb.Text.Trim())
+                {
+                    ActiveSlide.Title = slideTitleTb.Text.Trim();
+                    IsModified = true;
+                    RefreshFilmstrip();
+                }
+            };
+            _contextBarHost.Children.Add(slideTitleTb);
+            return;
+        }
+
+        // Typography controls for Text / Shape / Table
+        if (el.Type is ElementType.Text or ElementType.Shape or ElementType.Table)
+        {
+            var fontBox = new ComboBox { Width = 128 };
+            foreach (var f in FontOptions) fontBox.Items.Add(f);
+            fontBox.SelectedItem = FontOptions.FirstOrDefault(f => f.Equals(el.FontFamily, StringComparison.OrdinalIgnoreCase)) ?? "Inter";
+            fontBox.SelectionChanged += (_, _) =>
+            {
+                if (SelectedElement is { } cur && cur.Id == el.Id && fontBox.SelectedItem is string ff && cur.FontFamily != ff)
+                {
+                    PushUndoSnapshot();
+                    cur.FontFamily = ff;
+                    IsModified = true;
+                    RefreshCanvas();
+                }
+            };
+            _contextBarHost.Children.Add(fontBox);
+
+            var sizeUpDown = new NumericUpDown
+            {
+                Minimum = 8,
+                Maximum = 200,
+                Increment = 2,
+                Value = (decimal)Math.Clamp(el.FontSize, 8, 200),
+                Width = 88,
+                FormatString = "0"
+            };
+            sizeUpDown.ValueChanged += (_, _) =>
+            {
+                if (SelectedElement is { } cur && cur.Id == el.Id && sizeUpDown.Value.HasValue)
+                {
+                    double nv = (double)sizeUpDown.Value.Value;
+                    if (Math.Abs(cur.FontSize - nv) > 0.1)
+                    {
+                        cur.FontSize = nv;
+                        IsModified = true;
+                        RefreshCanvas();
+                    }
+                }
+            };
+            _contextBarHost.Children.Add(sizeUpDown);
+
+            var bBtn = UiHelpers.MakeButton("K", el.Bold ? "primary" : null, () => { PushUndoSnapshot(); el.Bold = !el.Bold; IsModified = true; RefreshCanvas(); RebuildContextualToolbar(); });
+            bBtn.FontWeight = FontWeight.ExtraBold;
+            bBtn.SetValue(ToolTip.TipProperty, "Kalın");
+            var iBtn = UiHelpers.MakeButton("E", el.Italic ? "primary" : null, () => { PushUndoSnapshot(); el.Italic = !el.Italic; IsModified = true; RefreshCanvas(); RebuildContextualToolbar(); });
+            iBtn.FontStyle = FontStyle.Italic;
+            iBtn.SetValue(ToolTip.TipProperty, "Eğik");
+            var uBtn = UiHelpers.MakeButton("A", el.Underline ? "primary" : null, () => { PushUndoSnapshot(); el.Underline = !el.Underline; IsModified = true; RefreshCanvas(); RebuildContextualToolbar(); });
+            uBtn.SetValue(ToolTip.TipProperty, "Altı Çizili");
+            _contextBarHost.Children.Add(bBtn);
+            _contextBarHost.Children.Add(iBtn);
+            _contextBarHost.Children.Add(uBtn);
+
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("⫷", el.TextAlignment == "Left" ? "primary" : null, () => SetTextAlign(el, "Left")));
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("⫸", el.TextAlignment == "Center" ? "primary" : null, () => SetTextAlign(el, "Center")));
+            _contextBarHost.Children.Add(UiHelpers.MakeButton("⫸|", el.TextAlignment == "Right" ? "primary" : null, () => SetTextAlign(el, "Right")));
+
+            _contextBarHost.Children.Add(MakeColorPickerButton("Metin", el.TextColor, hex =>
+            {
+                PushUndoSnapshot();
+                el.TextColor = hex;
+                IsModified = true;
+                RefreshCanvas();
+                RebuildContextualToolbar();
+            }));
+        }
+
+        _contextBarHost.Children.Add(MakeColorPickerButton("Dolgu", el.FillColor, hex =>
+        {
+            PushUndoSnapshot();
+            el.FillColor = hex;
+            IsModified = true;
+            RefreshCanvas();
+            RebuildContextualToolbar();
+        }));
+
+        _contextBarHost.Children.Add(MakeColorPickerButton("Çerçeve", el.StrokeColor, hex =>
+        {
+            PushUndoSnapshot();
+            el.StrokeColor = hex;
+            if (el.StrokeWidth <= 0 && hex != "#00000000") el.StrokeWidth = 3;
+            IsModified = true;
+            RefreshCanvas();
+            RebuildContextualToolbar();
+        }));
+
+        var shadowBtn = UiHelpers.MakeButton("Gölge", el.ShadowEnabled ? "primary" : null, () =>
+        {
+            PushUndoSnapshot();
+            el.ShadowEnabled = !el.ShadowEnabled;
+            IsModified = true;
+            RefreshCanvas();
+            RebuildContextualToolbar();
+        });
+        _contextBarHost.Children.Add(shadowBtn);
+
+        _contextBarHost.Children.Add(new TextBlock { Text = "Opak:", VerticalAlignment = VerticalAlignment.Center, FontSize = 11.5 });
+        var opSlider = new Slider { Minimum = 0.1, Maximum = 1.0, Value = Math.Clamp(el.Opacity, 0.1, 1.0), Width = 78 };
+        opSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == RangeBase.ValueProperty && SelectedElement is { } cur && cur.Id == el.Id)
+            {
+                cur.Opacity = Math.Round(opSlider.Value, 2);
+                IsModified = true;
+                RefreshCanvas();
+            }
+        };
+        _contextBarHost.Children.Add(opSlider);
+
+        // Align-on-canvas flyout
+        var alignFly = new MenuFlyout();
+        alignFly.Items.Add(MakeMenuItem("Sola Hizala", () => AlignElement(el, 0, -1)));
+        alignFly.Items.Add(MakeMenuItem("Yatay Ortala", () => AlignElement(el, 1, -1)));
+        alignFly.Items.Add(MakeMenuItem("Sağa Hizala", () => AlignElement(el, 2, -1)));
+        alignFly.Items.Add(new Separator());
+        alignFly.Items.Add(MakeMenuItem("Üste Hizala", () => AlignElement(el, -1, 0)));
+        alignFly.Items.Add(MakeMenuItem("Dikey Ortala", () => AlignElement(el, -1, 1)));
+        alignFly.Items.Add(MakeMenuItem("Alta Hizala", () => AlignElement(el, -1, 2)));
+        _contextBarHost.Children.Add(new Button { Content = "Hizala ▾", Flyout = alignFly });
+
+        _contextBarHost.Children.Add(UiHelpers.MakeButton("Öne", null, () => AdjustZOrder(1)));
+        _contextBarHost.Children.Add(UiHelpers.MakeButton("Arkaya", null, () => AdjustZOrder(-1)));
+        _contextBarHost.Children.Add(UiHelpers.MakeButton(el.Locked ? "🔒 Kilitli" : "🔓 Kilitle", el.Locked ? "primary" : null, () =>
+        {
+            PushUndoSnapshot();
+            el.Locked = !el.Locked;
+            IsModified = true;
+            RefreshOverlay();
+            RebuildContextualToolbar();
+        }));
+        _contextBarHost.Children.Add(UiHelpers.MakeButton("⧉ Çoğalt", null, DuplicateSelectedElement));
+        _contextBarHost.Children.Add(UiHelpers.MakeButton("🗑 Sil", "danger", DeleteSelectedElement));
+    }
+
+    private Button MakeColorPickerButton(string caption, string currentHex, Action<string> onApply)
+    {
+        Color previewClr;
+        try { previewClr = Color.Parse(currentHex); }
+        catch { previewClr = Colors.Transparent; }
+
+        var swatch = new Border
+        {
+            Width = 14,
+            Height = 14,
+            CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(Color.Parse("#64748B")),
+            Background = new SolidColorBrush(previewClr)
+        };
+
+        var panel = new StackPanel { Spacing = 8, Width = 196 };
+        var grid = new UniformGrid { Columns = 7 };
+        foreach (var hex in PaletteSwatches)
+        {
+            var sBtn = new Button
+            {
+                Width = 24,
+                Height = 24,
+                Margin = new Thickness(2),
+                Padding = new Thickness(0),
+                Background = new SolidColorBrush(Color.Parse(hex))
+            };
+            var hLocal = hex;
+            sBtn.Click += (_, _) => onApply(hLocal);
+            grid.Children.Add(sBtn);
+        }
+        panel.Children.Add(grid);
+
+        var hexBox = new TextBox { Text = currentHex, Watermark = "#RRGGBB" };
+        var applyHexBtn = UiHelpers.MakeButton("Uygula", "primary", () =>
+        {
+            if (!string.IsNullOrWhiteSpace(hexBox.Text)) onApply(hexBox.Text.Trim());
+        });
+        var clearBtn = UiHelpers.MakeButton("Şeffaf", null, () => onApply("#00000000"));
+        panel.Children.Add(new DockPanel
+        {
+            Children =
+            {
+                applyHexBtn,
+                clearBtn
+            }
+        });
+        panel.Children.Insert(1, hexBox);
+
+        return new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                Children = { swatch, new TextBlock { Text = caption, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center } }
+            },
+            Flyout = new Flyout { Content = panel }
+        };
+    }
+
+    // ─── Interactive Canvas & Inline Editing ───
+
+    private void RefreshCanvas()
+    {
+        var s = ActiveSlide;
+        int w = Math.Max(160, (int)Math.Round(s.Width * _zoom));
+        int h = Math.Max(120, (int)Math.Round(s.Height * _zoom));
+
+        _canvasStage.Width = w;
+        _canvasStage.Height = h;
+        _canvasImage.Width = w;
+        _canvasImage.Height = h;
+        _overlayCanvas.Width = w;
+        _overlayCanvas.Height = h;
+
+        using var sk = SlideRenderer.RenderSlideToBitmap(s, w, h);
+        var nextBmp = UiHelpers.ToAvaloniaBitmap(sk);
+        var oldBmp = _canvasBitmap;
+        _canvasBitmap = nextBmp;
+        _canvasImage.Source = nextBmp;
+        oldBmp?.Dispose();
+
+        RefreshOverlay();
+    }
+
+    private void RefreshOverlay()
+    {
+        _overlayCanvas.Children.Clear();
+
+        if (_snapCenterX)
+        {
+            double cx = _overlayCanvas.Width * 0.5;
+            _overlayCanvas.Children.Add(new Line
+            {
+                StartPoint = new Point(cx, 0),
+                EndPoint = new Point(cx, _overlayCanvas.Height),
+                Stroke = new SolidColorBrush(Color.Parse("#EC4899")),
+                StrokeThickness = 1.2,
+                StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 5, 4 }
+            });
+        }
+        if (_snapCenterY)
+        {
+            double cy = _overlayCanvas.Height * 0.5;
+            _overlayCanvas.Children.Add(new Line
+            {
+                StartPoint = new Point(0, cy),
+                EndPoint = new Point(_overlayCanvas.Width, cy),
+                Stroke = new SolidColorBrush(Color.Parse("#EC4899")),
+                StrokeThickness = 1.2,
+                StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 5, 4 }
+            });
+        }
+
+        if (SelectedElement is { } sel)
+        {
+            double x = sel.X * _zoom;
+            double y = sel.Y * _zoom;
+            double w = sel.Width * _zoom;
+            double h = sel.Height * _zoom;
+
+            var selRect = new Rectangle
+            {
+                Width = Math.Max(4, w),
+                Height = Math.Max(4, h),
+                Stroke = new SolidColorBrush(Color.Parse(sel.Locked ? "#F59E0B" : "#2563EB")),
+                StrokeThickness = 2,
+                StrokeDashArray = sel.Locked ? new Avalonia.Collections.AvaloniaList<double> { 4, 3 } : null,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(selRect, x);
+            Canvas.SetTop(selRect, y);
+            _overlayCanvas.Children.Add(selRect);
+
+            if (!sel.Locked)
+            {
+                foreach (var (hx, hy) in GetHandleCenters(x, y, w, h))
+                {
+                    var knob = new Border
+                    {
+                        Width = 10,
+                        Height = 10,
+                        CornerRadius = new CornerRadius(5),
+                        Background = Brushes.White,
+                        BorderBrush = new SolidColorBrush(Color.Parse("#2563EB")),
+                        BorderThickness = new Thickness(2),
+                        IsHitTestVisible = false
+                    };
+                    Canvas.SetLeft(knob, hx - 5);
+                    Canvas.SetTop(knob, hy - 5);
+                    _overlayCanvas.Children.Add(knob);
+                }
+            }
+        }
+
+        if (_inlineEditor is not null)
+        {
+            _overlayCanvas.Children.Add(_inlineEditor);
+        }
+    }
+
+    private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(_overlayCanvas).Properties.IsLeftButtonPressed) return;
+        CommitInlineEdit();
+        Focus();
+
+        var p = e.GetPosition(_overlayCanvas);
+        double cx = p.X / _zoom;
+        double cy = p.Y / _zoom;
+
+        if (SelectedElement is { Locked: false } curSel)
+        {
+            var hm = HitTestHandle(curSel, p.X, p.Y);
+            if (hm != DragMode.None)
+            {
+                _dragMode = hm;
+                _dragStartCanvas = new Point(cx, cy);
+                _origX = curSel.X;
+                _origY = curSel.Y;
+                _origW = curSel.Width;
+                _origH = curSel.Height;
+                _dragSnapshotPushed = false;
+                e.Pointer.Capture(_overlayCanvas);
+                return;
+            }
+        }
+
+        var hit = ActiveSlide.Elements
+            .OrderByDescending(el => el.ZIndex)
+            .FirstOrDefault(el => cx >= el.X && cx <= el.X + el.Width && cy >= el.Y && cy <= el.Y + el.Height);
+
+        SelectElement(hit?.Id);
+        if (hit is not null && !hit.Locked)
+        {
+            _dragMode = DragMode.Move;
+            _dragStartCanvas = new Point(cx, cy);
+            _origX = hit.X;
+            _origY = hit.Y;
+            _origW = hit.Width;
+            _origH = hit.Height;
+            _dragSnapshotPushed = false;
+            e.Pointer.Capture(_overlayCanvas);
+        }
+        else
+        {
+            _dragMode = DragMode.None;
+        }
+    }
+
+    private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_dragMode == DragMode.None || SelectedElement is not { Locked: false } el) return;
+        var p = e.GetPosition(_overlayCanvas);
+        double dx = p.X / _zoom - _dragStartCanvas.X;
+        double dy = p.Y / _zoom - _dragStartCanvas.Y;
+        if (!_dragSnapshotPushed && (Math.Abs(dx) > 2 || Math.Abs(dy) > 2))
+        {
+            PushUndoSnapshot();
+            _dragSnapshotPushed = true;
+        }
+
+        _snapCenterX = false;
+        _snapCenterY = false;
+
+        if (_dragMode == DragMode.Move)
+        {
+            double nx = _origX + dx;
+            double ny = _origY + dy;
+            double slideMidX = ActiveSlide.Width * 0.5;
+            double slideMidY = ActiveSlide.Height * 0.5;
+            if (Math.Abs(nx + el.Width * 0.5 - slideMidX) < 14)
+            {
+                nx = slideMidX - el.Width * 0.5;
+                _snapCenterX = true;
+            }
+            if (Math.Abs(ny + el.Height * 0.5 - slideMidY) < 14)
+            {
+                ny = slideMidY - el.Height * 0.5;
+                _snapCenterY = true;
+            }
+            el.X = nx;
+            el.Y = ny;
+        }
+        else
+        {
+            double x = _origX, y = _origY, w = _origW, h = _origH;
+            if (_dragMode is DragMode.ResizeNW or DragMode.ResizeW or DragMode.ResizeSW)
+            {
+                double nw = Math.Max(32, _origW - dx);
+                x = _origX + (_origW - nw);
+                w = nw;
+            }
+            if (_dragMode is DragMode.ResizeNE or DragMode.ResizeE or DragMode.ResizeSE)
+            {
+                w = Math.Max(32, _origW + dx);
+            }
+            if (_dragMode is DragMode.ResizeNW or DragMode.ResizeN or DragMode.ResizeNE)
+            {
+                double nh = Math.Max(20, _origH - dy);
+                y = _origY + (_origH - nh);
+                h = nh;
+            }
+            if (_dragMode is DragMode.ResizeSW or DragMode.ResizeS or DragMode.ResizeSE)
+            {
+                h = Math.Max(20, _origH + dy);
+            }
+            el.X = x;
+            el.Y = y;
+            el.Width = w;
+            el.Height = h;
+        }
+
+        IsModified = true;
+        RefreshCanvas();
+    }
+
+    private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_dragMode != DragMode.None)
+        {
+            _dragMode = DragMode.None;
+            _snapCenterX = false;
+            _snapCenterY = false;
+            e.Pointer.Capture(null);
+            RefreshOverlay();
+            RefreshFilmstrip();
+        }
+    }
+
+    private void OnCanvasDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        var p = e.GetPosition(_overlayCanvas);
+        double cx = p.X / _zoom;
+        double cy = p.Y / _zoom;
+
+        var hit = ActiveSlide.Elements
+            .OrderByDescending(el => el.ZIndex)
+            .FirstOrDefault(el => !el.Locked
+                                  && el.Type is ElementType.Text or ElementType.Shape
+                                  && cx >= el.X && cx <= el.X + el.Width
+                                  && cy >= el.Y && cy <= el.Y + el.Height);
+
+        if (hit is null) return;
+        SelectElement(hit.Id);
+        BeginInlineEdit(hit);
+    }
+
+    private void BeginInlineEdit(CanvasElementData el)
+    {
+        CommitInlineEdit();
+        _inlineEditElementId = el.Id;
+        double x = el.X * _zoom;
+        double y = el.Y * _zoom;
+        double w = Math.Max(80, el.Width * _zoom);
+        double h = Math.Max(36, el.Height * _zoom);
+
+        var tb = new TextBox
+        {
+            Width = w,
+            Height = h,
+            Text = el.Text,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = Math.Clamp(el.FontSize * _zoom, 11, 64),
+            FontWeight = el.Bold ? FontWeight.Bold : FontWeight.Normal,
+            FontStyle = el.Italic ? FontStyle.Italic : FontStyle.Normal,
+            Background = new SolidColorBrush(Color.FromArgb(242, 255, 255, 255)),
+            Foreground = new SolidColorBrush(Color.Parse("#0F172A")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#2563EB")),
+            BorderThickness = new Thickness(2),
+            Padding = new Thickness(6)
+        };
+        Canvas.SetLeft(tb, x);
+        Canvas.SetTop(tb, y);
+
+        tb.KeyDown += (_, ke) =>
+        {
+            if (ke.Key == Key.Escape)
+            {
+                _inlineEditor = null;
+                _inlineEditElementId = null;
+                RefreshOverlay();
+                ke.Handled = true;
+            }
+            else if (ke.Key == Key.Enter && ke.KeyModifiers.HasFlag(KeyModifiers.Control))
+            {
+                CommitInlineEdit();
+                ke.Handled = true;
+            }
+        };
+        tb.LostFocus += (_, _) => CommitInlineEdit();
+
+        _inlineEditor = tb;
+        RefreshOverlay();
+        Dispatcher.UIThread.Post(() =>
+        {
+            tb.Focus();
+            tb.SelectAll();
+        });
+    }
+
+    private void CommitInlineEdit()
+    {
+        if (_inlineEditor is null) return;
+        var tb = _inlineEditor;
+        var targetId = _inlineEditElementId;
+        _inlineEditor = null;
+        _inlineEditElementId = null;
+
+        if (!string.IsNullOrEmpty(targetId))
+        {
+            var el = ActiveSlide.Elements.FirstOrDefault(e => e.Id == targetId);
+            var newText = tb.Text ?? string.Empty;
+            if (el is not null && el.Text != newText)
+            {
+                PushUndoSnapshot();
+                el.Text = newText;
+                IsModified = true;
+                RefreshCanvas();
+                RefreshFilmstrip();
+                if (_activeRailTab == RailTab.Text) RebuildDrawer();
+            }
+            else
+            {
+                RefreshOverlay();
+            }
+        }
+        else
+        {
+            RefreshOverlay();
+        }
+    }
+
+    private static (double X, double Y)[] GetHandleCenters(double x, double y, double w, double h) => new[]
+    {
+        (x, y),
+        (x + w * 0.5, y),
+        (x + w, y),
+        (x + w, y + h * 0.5),
+        (x + w, y + h),
+        (x + w * 0.5, y + h),
+        (x, y + h),
+        (x, y + h * 0.5)
+    };
+
+    private DragMode HitTestHandle(CanvasElementData sel, double px, double py)
+    {
+        double x = sel.X * _zoom;
+        double y = sel.Y * _zoom;
+        double w = sel.Width * _zoom;
+        double h = sel.Height * _zoom;
+        var handles = GetHandleCenters(x, y, w, h);
+        DragMode[] modes =
+        {
+            DragMode.ResizeNW, DragMode.ResizeN, DragMode.ResizeNE, DragMode.ResizeE,
+            DragMode.ResizeSE, DragMode.ResizeS, DragMode.ResizeSW, DragMode.ResizeW
+        };
+        for (int i = 0; i < handles.Length; i++)
+        {
+            if (Math.Abs(px - handles[i].X) <= 9 && Math.Abs(py - handles[i].Y) <= 9)
+                return modes[i];
+        }
+        return DragMode.None;
+    }
+    private void SelectElement(string? id)
+    {
+        _selectedId = id;
+        RefreshOverlay();
+        RebuildContextualToolbar();
+        if (_activeRailTab is RailTab.Layers or RailTab.Text) RebuildDrawer();
+    }
+
+    // ─── Visual Slide Filmstrip ───
+
+    private void RefreshFilmstrip()
+    {
+        _filmstripPanel.Children.Clear();
+        foreach (var bmp in _filmstripBitmaps) bmp.Dispose();
+        _filmstripBitmaps.Clear();
+
+        for (int i = 0; i < _slides.Count; i++)
+        {
+            int idx = i;
+            var s = _slides[i];
+            bool active = i == _currentSlideIdx;
+
+            using var skThumb = SlideRenderer.RenderThumbnail(s, 148);
+            var avBmp = UiHelpers.ToAvaloniaBitmap(skThumb);
+            _filmstripBitmaps.Add(avBmp);
+
+            var img = new Image { Source = avBmp, Height = 64, Stretch = Stretch.Uniform };
+            var numBadge = new Border
+            {
+                Background = new SolidColorBrush(Color.Parse(active ? "#2563EB" : "#334155")),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(3),
+                Child = new TextBlock { Text = $"{i + 1}", Foreground = Brushes.White, FontSize = 10, FontWeight = FontWeight.Bold }
+            };
+
+            var previewBox = new Grid
+            {
+                Height = 64,
+                Children = { img, numBadge }
+            };
+
+            var trText = s.Transition == SlideTransitionType.None ? string.Empty : " ✨";
+            var caption = new TextBlock
+            {
+                Text = s.Title + trText,
+                FontSize = 10.5,
+                FontWeight = active ? FontWeight.Bold : FontWeight.Normal,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 128
+            };
+
+            var cardBtn = new Button
+            {
+                Padding = new Thickness(4),
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(active ? 2.5 : 1),
+                BorderBrush = new SolidColorBrush(Color.Parse(active ? "#2563EB" : "#CBD5E1")),
+                Content = new StackPanel
+                {
+                    Spacing = 3,
+                    Children = { previewBox, caption }
+                }
+            };
+            cardBtn.Click += (_, _) =>
+            {
+                CommitInlineEdit();
+                _currentSlideIdx = idx;
+                _selectedId = null;
+                SyncSlideControls();
+                RefreshCanvas();
+                RefreshFilmstrip();
+                RebuildContextualToolbar();
+                if (_activeRailTab is RailTab.Background or RailTab.Layers) RebuildDrawer();
+            };
+
+            _filmstripPanel.Children.Add(cardBtn);
+        }
+    }
+
+    // ─── Slide & Element Mutations ───
+
+    private void AddBlankSlide()
+    {
+        CommitInlineEdit();
+        PushUndoSnapshot();
+        var s = SlideData.CreateBlank($"Slayt {_slides.Count + 1}", CurrentPagePreset);
+        _slides.Insert(_currentSlideIdx + 1, s);
+        _currentSlideIdx++;
+        _selectedId = null;
+        IsModified = true;
+        SyncSlideControls();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+    }
+
+    private void DuplicateCurrentSlide()
+    {
+        CommitInlineEdit();
+        PushUndoSnapshot();
+        var clone = ActiveSlide.Clone();
+        clone.Id = Guid.NewGuid().ToString("N")[..12];
+        clone.Title = ActiveSlide.Title + " (Kopya)";
+        _slides.Insert(_currentSlideIdx + 1, clone);
+        _currentSlideIdx++;
+        _selectedId = null;
+        IsModified = true;
+        SyncSlideControls();
+        RefreshCanvas();
+        RefreshFilmstrip();
+    }
+
+    private void MoveCurrentSlide(int delta)
+    {
+        int target = _currentSlideIdx + delta;
+        if (target < 0 || target >= _slides.Count) return;
+        CommitInlineEdit();
+        PushUndoSnapshot();
+        var s = _slides[_currentSlideIdx];
+        _slides.RemoveAt(_currentSlideIdx);
+        _slides.Insert(target, s);
+        _currentSlideIdx = target;
+        IsModified = true;
+        RefreshFilmstrip();
+    }
+
+    private void DeleteCurrentSlide()
+    {
+        if (_slides.Count <= 1) return;
+        CommitInlineEdit();
+        PushUndoSnapshot();
+        _slides.RemoveAt(_currentSlideIdx);
+        _currentSlideIdx = Math.Clamp(_currentSlideIdx, 0, _slides.Count - 1);
+        _selectedId = null;
+        IsModified = true;
+        SyncSlideControls();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+    }
+
+    private void AddTextElement(string text, double fontSize, bool bold, bool italic, string textColor, string fillColor, bool shadow)
+    {
+        PushUndoSnapshot();
+        var s = ActiveSlide;
+        int z = s.Elements.Count == 0 ? 1 : (int)Math.Round(s.Elements.Max(e => e.ZIndex)) + 1;
+        var el = new CanvasElementData
+        {
+            Name = bold ? "Başlık" : "Metin",
+            Type = ElementType.Text,
+            X = s.Width * 0.15,
+            Y = s.Height * 0.32,
+            Width = s.Width * 0.70,
+            Height = Math.Max(110, fontSize * 3.0),
+            Text = text,
+            FontSize = fontSize,
+            Bold = bold,
+            Italic = italic,
+            TextColor = textColor,
+            FillColor = fillColor,
+            CornerRadius = fillColor != "#00000000" ? 16 : 0,
+            ShadowEnabled = shadow,
+            TextAlignment = "Center",
+            ZIndex = z
+        };
+        s.Elements.Add(el);
+        _selectedId = el.Id;
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        if (_activeRailTab == RailTab.Layers) RebuildDrawer();
+    }
+
+    private void AddShapeElement(ShapeKind kind, string fillHex)
+    {
+        PushUndoSnapshot();
+        var s = ActiveSlide;
+        int z = s.Elements.Count == 0 ? 1 : (int)Math.Round(s.Elements.Max(e => e.ZIndex)) + 1;
+        double sz = Math.Min(s.Width, s.Height) * 0.25;
+        double w = kind is ShapeKind.BannerRibbon or ShapeKind.Line or ShapeKind.ArrowRight ? s.Width * 0.48 : sz;
+        double h = kind == ShapeKind.Line ? 12 : (kind == ShapeKind.BannerRibbon ? s.Height * 0.12 : sz);
+        var el = new CanvasElementData
+        {
+            Name = PagePresetHelper.GetShapeDisplayName(kind),
+            Type = ElementType.Shape,
+            ShapeKind = kind,
+            X = (s.Width - w) * 0.5,
+            Y = (s.Height - h) * 0.5,
+            Width = w,
+            Height = h,
+            FillColor = kind == ShapeKind.Line ? "#00000000" : fillHex,
+            StrokeColor = kind == ShapeKind.Line ? fillHex : "#FFFFFF",
+            StrokeWidth = kind == ShapeKind.Line ? 6 : 2,
+            CornerRadius = 16,
+            ZIndex = z
+        };
+        s.Elements.Add(el);
+        _selectedId = el.Id;
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        if (_activeRailTab == RailTab.Layers) RebuildDrawer();
+    }
+
+    private void AddTableElement(int rows, int cols)
+    {
+        PushUndoSnapshot();
+        var s = ActiveSlide;
+        int z = s.Elements.Count == 0 ? 1 : (int)Math.Round(s.Elements.Max(e => e.ZIndex)) + 1;
+        var cells = new List<List<string>>();
+        for (int r = 0; r < rows; r++)
+        {
+            var row = new List<string>();
+            for (int c = 0; c < cols; c++)
+                row.Add(r == 0 ? $"Başlık {c + 1}" : $"Veri {r}.{c + 1}");
+            cells.Add(row);
+        }
+
+        var el = new CanvasElementData
+        {
+            Name = $"{rows}×{cols} Tablo",
+            Type = ElementType.Table,
+            X = s.Width * 0.12,
+            Y = s.Height * 0.22,
+            Width = s.Width * 0.76,
+            Height = s.Height * 0.56,
+            FillColor = "#1E3A8A",
+            StrokeColor = "#CBD5E1",
+            StrokeWidth = 2,
+            FontSize = 22,
+            TableCells = cells,
+            ZIndex = z
+        };
+        s.Elements.Add(el);
+        _selectedId = el.Id;
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        if (_activeRailTab == RailTab.Layers) RebuildDrawer();
+    }
+
+    private void AddSchoolLogoElement()
+    {
+        var profile = SchoolProfileStore.Load();
+        if (string.IsNullOrWhiteSpace(profile.LogoBase64))
+        {
+            if (TopLevel.GetTopLevel(this) is Window w)
+                _ = UiHelpers.ShowInfoAsync(w, "Okul Logosu Eksik", "Önce 'Okul Profili' sekmesinden okul logosu yükleyin.");
+            return;
+        }
+        try
+        {
+            InsertEditedPhoto(Convert.FromBase64String(profile.LogoBase64), "Okul Logosu");
+        }
+        catch { }
+    }
+
+    private async Task AddImageFromFileAsync()
+    {
+        var path = await UiHelpers.PickOpenFileAsync(this, "Görsel Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp" }));
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            var bytes = await File.ReadAllBytesAsync(path);
+            InsertEditedPhoto(bytes, System.IO.Path.GetFileNameWithoutExtension(path));
+        }
+        catch { }
+    }
+
+    private async Task AddMediaBoxAsync()
+    {
+        var path = await UiHelpers.PickOpenFileAsync(this, "Video / Ses Seç", ("Medya Dosyaları", new[] { "*.mp4", "*.mkv", "*.mp3", "*.wav", "*.webm" }));
+        if (string.IsNullOrEmpty(path)) return;
+        PushUndoSnapshot();
+        var s = ActiveSlide;
+        int z = s.Elements.Count == 0 ? 1 : (int)Math.Round(s.Elements.Max(e => e.ZIndex)) + 1;
+        var el = new CanvasElementData
+        {
+            Name = "Medya: " + System.IO.Path.GetFileName(path),
+            Type = ElementType.Media,
+            X = s.Width * 0.25,
+            Y = s.Height * 0.25,
+            Width = s.Width * 0.50,
+            Height = s.Height * 0.50,
+            MediaPath = path,
+            Text = System.IO.Path.GetFileName(path),
+            ZIndex = z
+        };
+        s.Elements.Add(el);
+        _selectedId = el.Id;
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+    }
+
+    private async Task PickBackgroundImageAsync()
+    {
+        var path = await UiHelpers.PickOpenFileAsync(this, "Arka Plan Görseli Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.webp" }));
+        if (string.IsNullOrEmpty(path)) return;
+        PushUndoSnapshot();
+        var bytes = await File.ReadAllBytesAsync(path);
+        ActiveSlide.Background.Mode = BackgroundFillMode.Image;
+        ActiveSlide.Background.ImageBase64 = Convert.ToBase64String(bytes);
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildDrawer();
+    }
+
+    private async Task ApplyTemplateAsync(string templateId)
+    {
+        var profile = SchoolProfileStore.Load();
+        var tplSlides = SlideTemplateLibrary.BuildTemplate(templateId, CurrentPagePreset, profile);
+        if (tplSlides.Count == 0) return;
+
+        if (TopLevel.GetTopLevel(this) is Window owner)
+        {
+            var ans = await UiHelpers.ShowChoiceAsync(
+                owner,
+                "Şablon Uygulama",
+                "Şablon sunuma nasıl uygulansın?",
+                "Mevcut Desteye Ekle",
+                "Sunumu Değiştir",
+                "İptal");
+            if (ans == "İptal") return;
+
+            PushUndoSnapshot();
+            if (ans == "Sunumu Değiştir")
+            {
+                _slides = tplSlides;
+                _currentSlideIdx = 0;
+            }
+            else
+            {
+                _slides.AddRange(tplSlides);
+                _currentSlideIdx = _slides.Count - tplSlides.Count;
+            }
+        }
+        else
+        {
+            PushUndoSnapshot();
+            _slides.AddRange(tplSlides);
+        }
+
+        _selectedId = null;
+        IsModified = true;
+        SyncSlideControls();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+    }
+
+    private void ApplyPagePreset(PagePreset preset)
+    {
+        PushUndoSnapshot();
+        CurrentPagePreset = preset;
+        var (nw, nh) = PagePresetHelper.GetDimensions(preset);
+        foreach (var s in _slides)
+        {
+            double rx = nw / Math.Max(1.0, s.Width);
+            double ry = nh / Math.Max(1.0, s.Height);
+            double rScale = Math.Min(rx, ry);
+            foreach (var el in s.Elements)
+            {
+                el.X *= rx;
+                el.Y *= ry;
+                el.Width *= rx;
+                el.Height *= ry;
+                el.FontSize = Math.Clamp(Math.Round(el.FontSize * rScale), 8, 220);
+            }
+            s.Width = nw;
+            s.Height = nh;
+        }
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+    }
+
+    private void DetectPresetFromSlide(SlideData s)
+    {
+        if (Math.Abs(s.Width - 1600) < 20) CurrentPagePreset = PagePreset.Presentation_4_3;
+        else if (Math.Abs(s.Width - 1240) < 20) CurrentPagePreset = PagePreset.Poster_A4_Portrait;
+        else if (Math.Abs(s.Width - 1754) < 20) CurrentPagePreset = PagePreset.Poster_A4_Landscape;
+        else if (Math.Abs(s.Width - 1080) < 20) CurrentPagePreset = PagePreset.Social_Square;
+        else CurrentPagePreset = PagePreset.Presentation_16_9;
+
+        _presetCombo.SelectedIndex = (int)CurrentPagePreset;
+    }
+
+    private void SyncSlideControls()
+    {
+        _transitionCombo.SelectedIndex = (int)ActiveSlide.Transition;
+        _notesBox.Text = ActiveSlide.SpeakerNotes;
+    }
+
+    private void SetTextAlign(CanvasElementData el, string align)
+    {
+        PushUndoSnapshot();
+        el.TextAlignment = align;
+        IsModified = true;
+        RefreshCanvas();
+        RebuildContextualToolbar();
+    }
+
+    private void AlignElement(CanvasElementData el, int horiz, int vert)
+    {
+        PushUndoSnapshot();
+        var s = ActiveSlide;
+        if (horiz == 0) el.X = 0;
+        else if (horiz == 1) el.X = (s.Width - el.Width) * 0.5;
+        else if (horiz == 2) el.X = s.Width - el.Width;
+
+        if (vert == 0) el.Y = 0;
+        else if (vert == 1) el.Y = (s.Height - el.Height) * 0.5;
+        else if (vert == 2) el.Y = s.Height - el.Height;
+
+        IsModified = true;
+        RefreshCanvas();
+    }
+
+    private void AdjustZOrder(int delta)
+    {
+        if (SelectedElement is not { } el) return;
+        PushUndoSnapshot();
+        var sorted = ActiveSlide.Elements.OrderBy(e => e.ZIndex).ToList();
+        int idx = sorted.IndexOf(el);
+        int target = Math.Clamp(idx + delta, 0, sorted.Count - 1);
+        if (idx != target)
+        {
+            sorted.RemoveAt(idx);
+            sorted.Insert(target, el);
+            for (int i = 0; i < sorted.Count; i++) sorted[i].ZIndex = i + 1;
+            IsModified = true;
+            RefreshCanvas();
+            RefreshFilmstrip();
+        }
+    }
+
+    private void DuplicateSelectedElement()
+    {
+        if (SelectedElement is not { } el) return;
+        PushUndoSnapshot();
+        var clone = el.Clone();
+        clone.Id = Guid.NewGuid().ToString("N")[..12];
+        clone.Name = el.Name + " (Kopya)";
+        clone.X += 36;
+        clone.Y += 36;
+        clone.Locked = false;
+        clone.ZIndex = ActiveSlide.Elements.Max(e => e.ZIndex) + 1;
+        ActiveSlide.Elements.Add(clone);
+        _selectedId = clone.Id;
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        if (_activeRailTab == RailTab.Layers) RebuildDrawer();
+    }
+
+    private void DeleteSelectedElement()
+    {
+        if (SelectedElement is not { } el) return;
+        PushUndoSnapshot();
+        ActiveSlide.Elements.Remove(el);
+        _selectedId = null;
+        IsModified = true;
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        if (_activeRailTab == RailTab.Layers) RebuildDrawer();
+    }
+
+    // ─── Undo / Redo / Shortcuts ───
+
+    private void PushUndoSnapshot()
+    {
+        _undoStack.Add(_slides.Select(s => s.Clone()).ToList());
+        if (_undoStack.Count > 40) _undoStack.RemoveAt(0);
         _redoStack.Clear();
+        UpdateUndoRedoButtons();
     }
 
     private void Undo()
     {
         if (_undoStack.Count == 0) return;
-        _redoStack.Push(_slides.Select(s => s.Clone()).ToList());
-        _slides = _undoStack.Pop();
-        _currentIndex = Math.Clamp(_currentIndex, 0, _slides.Count - 1);
-        _selectedElement = null;
-        RebuildSlideList();
-        ApplyCanvasDisplaySize();
-        SyncInspector();
-        RenderActiveCanvas();
+        _redoStack.Add(_slides.Select(s => s.Clone()).ToList());
+        _slides = _undoStack[^1];
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        _currentSlideIdx = Math.Clamp(_currentSlideIdx, 0, Math.Max(0, _slides.Count - 1));
+        _selectedId = null;
+        SyncSlideControls();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        RebuildDrawer();
+        UpdateUndoRedoButtons();
         IsModified = true;
     }
 
     private void Redo()
     {
         if (_redoStack.Count == 0) return;
-        _undoStack.Push(_slides.Select(s => s.Clone()).ToList());
-        _slides = _redoStack.Pop();
-        _currentIndex = Math.Clamp(_currentIndex, 0, _slides.Count - 1);
-        _selectedElement = null;
-        RebuildSlideList();
-        ApplyCanvasDisplaySize();
-        SyncInspector();
-        RenderActiveCanvas();
+        _undoStack.Add(_slides.Select(s => s.Clone()).ToList());
+        _slides = _redoStack[^1];
+        _redoStack.RemoveAt(_redoStack.Count - 1);
+        _currentSlideIdx = Math.Clamp(_currentSlideIdx, 0, Math.Max(0, _slides.Count - 1));
+        _selectedId = null;
+        SyncSlideControls();
+        RefreshCanvas();
+        RefreshFilmstrip();
+        RebuildContextualToolbar();
+        RebuildDrawer();
+        UpdateUndoRedoButtons();
         IsModified = true;
     }
 
-    private void RebuildSlideList()
+    private void UpdateUndoRedoButtons()
     {
-        var items = _slides.Select((s, i) => $"{i + 1}. {s.Title}").ToList();
-        _slideList.ItemsSource = items;
-        _slideList.SelectedIndex = _currentIndex;
-    }
-
-    private double GetEffectiveDisplayScale()
-    {
-        if (!_zoomFit) return _manualZoom;
-        double vw = Math.Max(320, _canvasScroll.Bounds.Width - 36);
-        double vh = Math.Max(220, _canvasScroll.Bounds.Height - 36);
-        double sw = Math.Max(1.0, ActiveSlide.Width);
-        double sh = Math.Max(1.0, ActiveSlide.Height);
-        return Math.Clamp(Math.Min(vw / sw, vh / sh), 0.20, 2.0);
-    }
-
-    private void ApplyCanvasDisplaySize()
-    {
-        double scale = GetEffectiveDisplayScale();
-        _canvasImage.Width = Math.Max(160, Math.Round(ActiveSlide.Width * scale));
-        _canvasImage.Height = Math.Max(120, Math.Round(ActiveSlide.Height * scale));
-        _zoomLabel.Text = _zoomFit ? $"Sığdır (%{Math.Round(scale * 100)})" : $"%{Math.Round(scale * 100)}";
-    }
-
-    private void StepZoom(double delta)
-    {
-        if (_zoomFit)
-        {
-            _manualZoom = GetEffectiveDisplayScale();
-            _zoomFit = false;
-        }
-        _manualZoom = Math.Clamp(_manualZoom + delta, 0.25, 2.50);
-        ApplyCanvasDisplaySize();
-    }
-
-    private void ResetZoomFit()
-    {
-        _zoomFit = true;
-        ApplyCanvasDisplaySize();
-    }
-
-    private void RenderActiveCanvas()
-    {
-        double sw = Math.Max(1.0, ActiveSlide.Width);
-        double sh = Math.Max(1.0, ActiveSlide.Height);
-        int targetW = 1280;
-        int targetH = Math.Max(100, (int)Math.Round(targetW * sh / sw));
-        if (targetH > 1280)
-        {
-            targetH = 1280;
-            targetW = Math.Max(100, (int)Math.Round(targetH * sw / sh));
-        }
-
-        using var bmp = SlideRenderer.RenderSlideToBitmap(ActiveSlide, targetW, targetH);
-        using (var canvas = new SKCanvas(bmp))
-        {
-            float sx = (float)(bmp.Width / sw);
-            float sy = (float)(bmp.Height / sh);
-
-            // Smart snap guide lines
-            if (_snapGuidesX.Count > 0 || _snapGuidesY.Count > 0)
-            {
-                using var guidePaint = new SKPaint
-                {
-                    Color = new SKColor(0xEC, 0x48, 0x99),
-                    StrokeWidth = 1.8f,
-                    IsAntialias = true,
-                    PathEffect = SKPathEffect.CreateDash(new[] { 8f, 6f }, 0f)
-                };
-                foreach (var gx in _snapGuidesX.Distinct())
-                    canvas.DrawLine((float)gx * sx, 0, (float)gx * sx, bmp.Height, guidePaint);
-                foreach (var gy in _snapGuidesY.Distinct())
-                    canvas.DrawLine(0, (float)gy * sy, bmp.Width, (float)gy * sy, guidePaint);
-            }
-
-            // Selected element frame + 8 resize handles + top rotation stem
-            if (_selectedElement is { } sel)
-            {
-                canvas.Save();
-                float left = (float)sel.X * sx;
-                float top = (float)sel.Y * sy;
-                float right = (float)(sel.X + sel.Width) * sx;
-                float bottom = (float)(sel.Y + sel.Height) * sy;
-                float midX = (left + right) * 0.5f;
-                float midY = (top + bottom) * 0.5f;
-
-                if (Math.Abs(sel.Rotation) > 0.01)
-                    canvas.RotateDegrees((float)sel.Rotation, midX, midY);
-
-                var boxColor = sel.Locked ? new SKColor(0x64, 0x74, 0x8B) : new SKColor(0x25, 0x63, 0xEB);
-                using var framePaint = new SKPaint { Color = boxColor, Style = SKPaintStyle.Stroke, StrokeWidth = 2.5f, IsAntialias = true };
-                canvas.DrawRect(new SKRect(left, top, right, bottom), framePaint);
-
-                if (!sel.Locked)
-                {
-                    const float hs = 5.5f;
-                    const float rotStem = 28f;
-                    canvas.DrawLine(midX, top, midX, top - rotStem, framePaint);
-
-                    using var handleFill = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
-                    using var handleStroke = new SKPaint { Color = boxColor, Style = SKPaintStyle.Stroke, StrokeWidth = 2f, IsAntialias = true };
-
-                    canvas.DrawCircle(midX, top - rotStem, hs + 1f, handleFill);
-                    canvas.DrawCircle(midX, top - rotStem, hs + 1f, handleStroke);
-
-                    SKPoint[] pts =
-                    {
-                        new(left, top), new(midX, top), new(right, top),
-                        new(right, midY), new(right, bottom), new(midX, bottom),
-                        new(left, bottom), new(left, midY)
-                    };
-                    foreach (var pt in pts)
-                    {
-                        var hr = new SKRect(pt.X - hs, pt.Y - hs, pt.X + hs, pt.Y + hs);
-                        canvas.DrawRect(hr, handleFill);
-                        canvas.DrawRect(hr, handleStroke);
-                    }
-                }
-                canvas.Restore();
-            }
-        }
-
-        var nextBmp = UiHelpers.ToAvaloniaBitmap(bmp);
-        var prevBmp = _activeCanvasBitmap;
-        _activeCanvasBitmap = nextBmp;
-        _canvasImage.Source = nextBmp;
-        prevBmp?.Dispose();
-    }
-
-    private void SyncInspector()
-    {
-        _syncingInspector = true;
-        _notesBox.Text = ActiveSlide.SpeakerNotes;
-        _bgAngleSlider.Value = Math.Clamp(ActiveSlide.Background.GradientAngle, 0, 360);
-        _bgAngleLabel.Text = $"{Math.Round(_bgAngleSlider.Value)}°";
-
-        if (_selectedElement is null)
-        {
-            _selectionLabel.Text = "Bir öğeyi düzenlemek için tuvalden tıklayın.";
-            _coordsLabel.Text = $"Tuval: {Math.Round(ActiveSlide.Width)} × {Math.Round(ActiveSlide.Height)} px";
-            _shapeSection.IsVisible = false;
-            _tableSection.IsVisible = false;
-            _propText.Text = string.Empty;
-            SetInspectorEnabled(false);
-        }
-        else
-        {
-            var el = _selectedElement;
-            _selectionLabel.Text = $"Seçili: {el.Name} ({el.Type})";
-            _coordsLabel.Text = $"X: {Math.Round(el.X)}  Y: {Math.Round(el.Y)}  •  {Math.Round(el.Width)} × {Math.Round(el.Height)}  •  {Math.Round(el.Rotation)}°";
-            SetInspectorEnabled(true);
-
-            _propX.Value = (decimal)Math.Clamp(Math.Round(el.X), -2000, 4000);
-            _propY.Value = (decimal)Math.Clamp(Math.Round(el.Y), -2000, 4000);
-            _propW.Value = (decimal)Math.Clamp(Math.Round(el.Width), 20, 4000);
-            _propH.Value = (decimal)Math.Clamp(Math.Round(el.Height), 8, 4000);
-            _propRot.Value = (decimal)Math.Clamp(Math.Round(el.Rotation), -360, 360);
-            _propOpacity.Value = (decimal)Math.Clamp(Math.Round(el.Opacity * 100.0), 5, 100);
-            _propLocked.IsChecked = el.Locked;
-
-            _propText.Text = el.Text;
-            _propFontSize.Value = (decimal)Math.Clamp(el.FontSize, 8, 220);
-            _propBold.IsChecked = el.Bold;
-            _propItalic.IsChecked = el.Italic;
-            _propUnderline.IsChecked = el.Underline;
-            _propAlignCombo.SelectedIndex = el.TextAlignment switch
-            {
-                "Center" => 1,
-                "Right" => 2,
-                _ => 0
-            };
-
-            _shapeSection.IsVisible = el.Type == ElementType.Shape;
-            if (el.Type == ElementType.Shape)
-                _propShapeCombo.SelectedIndex = Math.Clamp((int)el.ShapeKind, 0, Enum.GetValues<ShapeKind>().Length - 1);
-
-            _tableSection.IsVisible = el.Type == ElementType.Table;
-
-            _propTextColor.Text = el.TextColor;
-            _propFillColor.Text = el.FillColor;
-            _propStrokeColor.Text = el.StrokeColor;
-            _propStrokeW.Value = (decimal)Math.Clamp(el.StrokeWidth, 0, 24);
-        }
-        _syncingInspector = false;
-    }
-
-    private void SetInspectorEnabled(bool enabled)
-    {
-        _propX.IsEnabled = enabled;
-        _propY.IsEnabled = enabled;
-        _propW.IsEnabled = enabled;
-        _propH.IsEnabled = enabled;
-        _propRot.IsEnabled = enabled;
-        _propOpacity.IsEnabled = enabled;
-        _propLocked.IsEnabled = enabled;
-        _propText.IsEnabled = enabled;
-        _propFontSize.IsEnabled = enabled;
-        _propBold.IsEnabled = enabled;
-        _propItalic.IsEnabled = enabled;
-        _propUnderline.IsEnabled = enabled;
-        _propAlignCombo.IsEnabled = enabled;
-        _propShapeCombo.IsEnabled = enabled;
-        _propTextColor.IsEnabled = enabled;
-        _propFillColor.IsEnabled = enabled;
-        _propStrokeColor.IsEnabled = enabled;
-        _propStrokeW.IsEnabled = enabled;
-    }
-
-    private void ApplyInspectorToSelected()
-    {
-        if (_syncingInspector || _selectedElement is null) return;
-
-        var el = _selectedElement;
-        el.X = (double)(_propX.Value ?? (decimal)el.X);
-        el.Y = (double)(_propY.Value ?? (decimal)el.Y);
-        el.Width = Math.Max(20, (double)(_propW.Value ?? (decimal)el.Width));
-        el.Height = Math.Max(8, (double)(_propH.Value ?? (decimal)el.Height));
-        el.Rotation = (double)(_propRot.Value ?? (decimal)el.Rotation);
-        el.Opacity = Math.Clamp((double)(_propOpacity.Value ?? 100) / 100.0, 0.05, 1.0);
-        el.Locked = _propLocked.IsChecked ?? false;
-
-        el.Text = _propText.Text ?? string.Empty;
-        el.FontSize = (double)(_propFontSize.Value ?? 42);
-        el.Bold = _propBold.IsChecked ?? false;
-        el.Italic = _propItalic.IsChecked ?? false;
-        el.Underline = _propUnderline.IsChecked ?? false;
-        el.TextAlignment = _propAlignCombo.SelectedIndex switch
-        {
-            1 => "Center",
-            2 => "Right",
-            _ => "Left"
-        };
-        if (el.Type == ElementType.Shape && _propShapeCombo.SelectedIndex >= 0)
-            el.ShapeKind = (ShapeKind)_propShapeCombo.SelectedIndex;
-
-        if (!string.IsNullOrWhiteSpace(_propTextColor.Text)) el.TextColor = _propTextColor.Text.Trim();
-        if (!string.IsNullOrWhiteSpace(_propFillColor.Text)) el.FillColor = _propFillColor.Text.Trim();
-        if (!string.IsNullOrWhiteSpace(_propStrokeColor.Text)) el.StrokeColor = _propStrokeColor.Text.Trim();
-        el.StrokeWidth = Math.Clamp((double)(_propStrokeW.Value ?? 0), 0, 24);
-
-        _coordsLabel.Text = $"X: {Math.Round(el.X)}  Y: {Math.Round(el.Y)}  •  {Math.Round(el.Width)} × {Math.Round(el.Height)}  •  {Math.Round(el.Rotation)}°";
-        IsModified = true;
-        RenderActiveCanvas();
-    }
-
-    private (double X, double Y) MapPointerToSlide(Point pt)
-    {
-        var b = _canvasImage.Bounds;
-        double bw = Math.Max(1.0, b.Width);
-        double bh = Math.Max(1.0, b.Height);
-        double sw = Math.Max(1.0, ActiveSlide.Width);
-        double sh = Math.Max(1.0, ActiveSlide.Height);
-        double scale = Math.Min(bw / sw, bh / sh);
-        double dispW = sw * scale;
-        double dispH = sh * scale;
-        double offX = (bw - dispW) / 2.0;
-        double offY = (bh - dispH) / 2.0;
-        return ((pt.X - offX) / scale, (pt.Y - offY) / scale);
-    }
-
-    private static (double X, double Y) RotatePoint(double px, double py, double cx, double cy, double deg)
-    {
-        if (Math.Abs(deg) < 0.001) return (px, py);
-        double rad = deg * Math.PI / 180.0;
-        double cos = Math.Cos(rad), sin = Math.Sin(rad);
-        double dx = px - cx, dy = py - cy;
-        return (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
-    }
-
-    private DragMode HitTestSelectedHandles(CanvasElementData el, double sx, double sy)
-    {
-        if (el.Locked) return DragMode.None;
-        double cx = el.X + el.Width * 0.5;
-        double cy = el.Y + el.Height * 0.5;
-        var (lx, ly) = RotatePoint(sx, sy, cx, cy, -el.Rotation);
-
-        double tol = Math.Max(16.0, ActiveSlide.Width / 85.0);
-        double rotStem = Math.Max(36.0, ActiveSlide.Height / 22.0);
-        if (Math.Abs(lx - cx) <= tol && Math.Abs(ly - (el.Y - rotStem)) <= tol)
-            return DragMode.Rotate;
-
-        double right = el.X + el.Width;
-        double bot = el.Y + el.Height;
-
-        bool Hit(double hx, double hy) => Math.Abs(lx - hx) <= tol && Math.Abs(ly - hy) <= tol;
-
-        if (Hit(el.X, el.Y)) return DragMode.HandleNW;
-        if (Hit(right, el.Y)) return DragMode.HandleNE;
-        if (Hit(right, bot)) return DragMode.HandleSE;
-        if (Hit(el.X, bot)) return DragMode.HandleSW;
-        if (Hit(cx, el.Y)) return DragMode.HandleN;
-        if (Hit(right, cy)) return DragMode.HandleE;
-        if (Hit(cx, bot)) return DragMode.HandleS;
-        if (Hit(el.X, cy)) return DragMode.HandleW;
-
-        return DragMode.None;
-    }
-
-    private void OnCanvasWheelChanged(object? sender, PointerWheelEventArgs e)
-    {
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
-        {
-            StepZoom(e.Delta.Y > 0 ? 0.10 : -0.10);
-            e.Handled = true;
-        }
-    }
-
-    private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        Focus();
-        var props = e.GetCurrentPoint(_canvasImage).Properties;
-        if (props.IsMiddleButtonPressed)
-        {
-            _panning = true;
-            _panStartPtr = e.GetPosition(_canvasScroll);
-            _panStartOffset = _canvasScroll.Offset;
-            return;
-        }
-
-        if (!props.IsLeftButtonPressed) return;
-
-        var (sx, sy) = MapPointerToSlide(e.GetPosition(_canvasImage));
-        _snapGuidesX.Clear();
-        _snapGuidesY.Clear();
-
-        if (_selectedElement is not null)
-        {
-            var handleMode = HitTestSelectedHandles(_selectedElement, sx, sy);
-            if (handleMode != DragMode.None)
-            {
-                PushUndo();
-                _dragMode = handleMode;
-                _dragStartSlide = new Point(sx, sy);
-                _dragStartElX = _selectedElement.X;
-                _dragStartElY = _selectedElement.Y;
-                _dragStartElW = _selectedElement.Width;
-                _dragStartElH = _selectedElement.Height;
-                _dragStartRot = _selectedElement.Rotation;
-                return;
-            }
-        }
-
-        _selectedElement = ActiveSlide.Elements
-            .OrderByDescending(el => el.ZIndex)
-            .FirstOrDefault(el =>
-            {
-                double cx = el.X + el.Width * 0.5;
-                double cy = el.Y + el.Height * 0.5;
-                var (lx, ly) = RotatePoint(sx, sy, cx, cy, -el.Rotation);
-                double pad = el.Type == ElementType.Shape && el.ShapeKind == ShapeKind.Line ? 12.0 : 0.0;
-                return lx >= el.X && lx <= el.X + el.Width && ly >= el.Y - pad && ly <= el.Y + el.Height + pad;
-            });
-
-        if (_selectedElement is { Locked: false } hit)
-        {
-            PushUndo();
-            _dragMode = DragMode.Move;
-            _dragStartSlide = new Point(sx, sy);
-            _dragStartElX = hit.X;
-            _dragStartElY = hit.Y;
-            _dragStartElW = hit.Width;
-            _dragStartElH = hit.Height;
-            _dragStartRot = hit.Rotation;
-        }
-        else
-        {
-            _dragMode = DragMode.None;
-        }
-
-        SyncInspector();
-        RenderActiveCanvas();
-    }
-
-    private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (_panning)
-        {
-            var cur = e.GetPosition(_canvasScroll);
-            var delta = cur - _panStartPtr;
-            _canvasScroll.Offset = new Vector(
-                Math.Max(0, _panStartOffset.X - delta.X),
-                Math.Max(0, _panStartOffset.Y - delta.Y));
-            return;
-        }
-
-        if (_dragMode == DragMode.None || _selectedElement is null || _selectedElement.Locked) return;
-
-        var el = _selectedElement;
-        var (sx, sy) = MapPointerToSlide(e.GetPosition(_canvasImage));
-        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-
-        _snapGuidesX.Clear();
-        _snapGuidesY.Clear();
-
-        if (_dragMode == DragMode.Move)
-        {
-            double nx = _dragStartElX + (sx - _dragStartSlide.X);
-            double ny = _dragStartElY + (sy - _dragStartSlide.Y);
-
-            if (!e.KeyModifiers.HasFlag(KeyModifiers.Alt))
-            {
-                (nx, ny) = ApplySmartSnap(el, nx, ny);
-            }
-
-            el.X = nx;
-            el.Y = ny;
-        }
-        else if (_dragMode == DragMode.Rotate)
-        {
-            double cx = _dragStartElX + _dragStartElW * 0.5;
-            double cy = _dragStartElY + _dragStartElH * 0.5;
-            double ang = Math.Atan2(sy - cy, sx - cx) * 180.0 / Math.PI + 90.0;
-            if (shift) ang = Math.Round(ang / 15.0) * 15.0;
-            while (ang > 180) ang -= 360;
-            while (ang <= -180) ang += 360;
-            el.Rotation = Math.Round(ang, 1);
-        }
-        else
-        {
-            ApplyResizeDrag(el, sx, sy, shift);
-        }
-
-        IsModified = true;
-        SyncInspector();
-        RenderActiveCanvas();
-    }
-
-    private (double X, double Y) ApplySmartSnap(CanvasElementData active, double nx, double ny)
-    {
-        double sw = ActiveSlide.Width;
-        double sh = ActiveSlide.Height;
-        double thresh = Math.Max(8.0, sw / 160.0);
-
-        var targetsX = new List<double> { 0, sw * 0.05, sw * 0.5, sw * 0.95, sw };
-        var targetsY = new List<double> { 0, sh * 0.05, sh * 0.5, sh * 0.95, sh };
-        foreach (var other in ActiveSlide.Elements)
-        {
-            if (ReferenceEquals(other, active)) continue;
-            targetsX.Add(other.X);
-            targetsX.Add(other.X + other.Width * 0.5);
-            targetsX.Add(other.X + other.Width);
-            targetsY.Add(other.Y);
-            targetsY.Add(other.Y + other.Height * 0.5);
-            targetsY.Add(other.Y + other.Height);
-        }
-
-        double bestDx = thresh + 1;
-        double snapAdjX = 0;
-        double? guideX = null;
-        double[] elPtsX = { nx, nx + active.Width * 0.5, nx + active.Width };
-        foreach (double ep in elPtsX)
-        {
-            foreach (double tx in targetsX)
-            {
-                double diff = tx - ep;
-                if (Math.Abs(diff) < bestDx)
-                {
-                    bestDx = Math.Abs(diff);
-                    snapAdjX = diff;
-                    guideX = tx;
-                }
-            }
-        }
-        if (guideX is { } gx && bestDx <= thresh)
-        {
-            nx += snapAdjX;
-            _snapGuidesX.Add(gx);
-        }
-
-        double bestDy = thresh + 1;
-        double snapAdjY = 0;
-        double? guideY = null;
-        double[] elPtsY = { ny, ny + active.Height * 0.5, ny + active.Height };
-        foreach (double ep in elPtsY)
-        {
-            foreach (double ty in targetsY)
-            {
-                double diff = ty - ep;
-                if (Math.Abs(diff) < bestDy)
-                {
-                    bestDy = Math.Abs(diff);
-                    snapAdjY = diff;
-                    guideY = ty;
-                }
-            }
-        }
-        if (guideY is { } gy && bestDy <= thresh)
-        {
-            ny += snapAdjY;
-            _snapGuidesY.Add(gy);
-        }
-
-        return (nx, ny);
-    }
-
-    private void ApplyResizeDrag(CanvasElementData el, double sx, double sy, bool keepAspect)
-    {
-        double worldDx = sx - _dragStartSlide.X;
-        double worldDy = sy - _dragStartSlide.Y;
-        var (ldx, ldy) = RotatePoint(worldDx, worldDy, 0, 0, -_dragStartRot);
-
-        double l = 0, t = 0, r = _dragStartElW, b = _dragStartElH;
-        const double minW = 30.0;
-        double minH = el.Type == ElementType.Shape && el.ShapeKind == ShapeKind.Line ? 8.0 : 20.0;
-
-        bool modL = _dragMode is DragMode.HandleNW or DragMode.HandleW or DragMode.HandleSW;
-        bool modR = _dragMode is DragMode.HandleNE or DragMode.HandleE or DragMode.HandleSE;
-        bool modT = _dragMode is DragMode.HandleNW or DragMode.HandleN or DragMode.HandleNE;
-        bool modB = _dragMode is DragMode.HandleSW or DragMode.HandleS or DragMode.HandleSE;
-
-        if (modL) l = Math.Min(r - minW, ldx);
-        if (modR) r = Math.Max(l + minW, _dragStartElW + ldx);
-        if (modT) t = Math.Min(b - minH, ldy);
-        if (modB) b = Math.Max(t + minH, _dragStartElH + ldy);
-
-        double nw = r - l;
-        double nh = b - t;
-        if (keepAspect && (modL || modR) && (modT || modB) && _dragStartElW > 1 && _dragStartElH > 1)
-        {
-            double aspect = _dragStartElW / _dragStartElH;
-            double candH = Math.Max(minH, nw / aspect);
-            if (modT) t = b - candH; else b = t + candH;
-            nh = candH;
-        }
-
-        // Shift center in rotated world space so opposite edges remain anchored
-        double dCenterLocalX = (l + r) * 0.5 - _dragStartElW * 0.5;
-        double dCenterLocalY = (t + b) * 0.5 - _dragStartElH * 0.5;
-        var (dCenterWorldX, dCenterWorldY) = RotatePoint(dCenterLocalX, dCenterLocalY, 0, 0, _dragStartRot);
-
-        double newCx = (_dragStartElX + _dragStartElW * 0.5) + dCenterWorldX;
-        double newCy = (_dragStartElY + _dragStartElH * 0.5) + dCenterWorldY;
-
-        el.X = newCx - nw * 0.5;
-        el.Y = newCy - nh * 0.5;
-        el.Width = nw;
-        el.Height = nh;
-    }
-
-    private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        _panning = false;
-        if (_dragMode != DragMode.None)
-        {
-            _dragMode = DragMode.None;
-            _snapGuidesX.Clear();
-            _snapGuidesY.Clear();
-            RenderActiveCanvas();
-        }
+        _undoBtn.IsEnabled = _undoStack.Count > 0;
+        _redoBtn.IsEnabled = _redoStack.Count > 0;
     }
 
     private void OnEditorKeyDown(object? sender, KeyEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox)
-            return;
+        if (_inlineEditor is not null) return;
 
-        if (e.Key == Key.Z && e.KeyModifiers.HasFlag(KeyModifiers.Control))
-        {
-            Undo();
-            e.Handled = true;
-            return;
-        }
-        if (e.Key == Key.Y && e.KeyModifiers.HasFlag(KeyModifiers.Control))
-        {
-            Redo();
-            e.Handled = true;
-            return;
-        }
-        if (e.Key == Key.D && e.KeyModifiers.HasFlag(KeyModifiers.Control))
-        {
-            DuplicateSelectedElement();
-            e.Handled = true;
-            return;
-        }
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        if (ctrl && e.Key == Key.Z) { Undo(); e.Handled = true; return; }
+        if (ctrl && e.Key == Key.Y) { Redo(); e.Handled = true; return; }
+        if (ctrl && e.Key == Key.D) { DuplicateSelectedElement(); e.Handled = true; return; }
 
-        if (_selectedElement is null) return;
-        if (e.Key == Key.Delete)
+        if (SelectedElement is { Locked: false } el)
         {
-            DeleteSelectedElement();
-            e.Handled = true;
-            return;
-        }
-
-        if (!_selectedElement.Locked && e.Key is Key.Left or Key.Right or Key.Up or Key.Down)
-        {
-            double step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 20.0 : 5.0;
-            PushUndo();
-            if (e.Key == Key.Left) _selectedElement.X -= step;
-            else if (e.Key == Key.Right) _selectedElement.X += step;
-            else if (e.Key == Key.Up) _selectedElement.Y -= step;
-            else if (e.Key == Key.Down) _selectedElement.Y += step;
-            IsModified = true;
-            SyncInspector();
-            RenderActiveCanvas();
-            e.Handled = true;
+            double step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 20 : 6;
+            if (e.Key == Key.Delete) { DeleteSelectedElement(); e.Handled = true; }
+            else if (e.Key == Key.Left) { el.X -= step; IsModified = true; RefreshCanvas(); e.Handled = true; }
+            else if (e.Key == Key.Right) { el.X += step; IsModified = true; RefreshCanvas(); e.Handled = true; }
+            else if (e.Key == Key.Up) { el.Y -= step; IsModified = true; RefreshCanvas(); e.Handled = true; }
+            else if (e.Key == Key.Down) { el.Y += step; IsModified = true; RefreshCanvas(); e.Handled = true; }
         }
     }
 
-    private void LoadMebTemplate(string templateId)
+    private void SetZoom(double next)
     {
-        PushUndo();
-        var profile = SchoolProfileStore.Load();
-        var deck = SlideTemplateLibrary.BuildTemplate(templateId, CurrentPagePreset, profile);
-        SetSlides(deck, markModified: true);
+        _zoom = Math.Clamp(next, 0.25, 1.80);
+        UpdateZoomLabel();
+        RefreshCanvas();
     }
 
-    private void InsertTextBox()
+    private void FitZoomToViewport()
     {
-        PushUndo();
-        var el = new CanvasElementData
-        {
-            Name = "Metin",
-            Type = ElementType.Text,
-            X = ActiveSlide.Width * 0.15,
-            Y = ActiveSlide.Height * 0.32,
-            Width = ActiveSlide.Width * 0.70,
-            Height = 160,
-            Text = "Metin eklemek için sağ panelden düzenleyin",
-            FontSize = 48,
-            Bold = true,
-            ZIndex = NextZ()
-        };
-        ActiveSlide.Elements.Add(el);
-        _selectedElement = el;
-        IsModified = true;
-        SyncInspector();
-        RenderActiveCanvas();
+        double vw = Math.Max(480, _viewportScroll.Bounds.Width - 84);
+        double vh = Math.Max(340, _viewportScroll.Bounds.Height - 84);
+        double zx = vw / Math.Max(1.0, ActiveSlide.Width);
+        double zy = vh / Math.Max(1.0, ActiveSlide.Height);
+        SetZoom(Math.Min(zx, zy));
     }
 
-    private void InsertShape(ShapeKind kind)
+    private void UpdateZoomLabel() => _zoomLabel.Text = $"{(int)Math.Round(_zoom * 100)}%";
+
+    // ─── File Export / Import ───
+
+    private async Task ImportPptxAsync()
     {
-        PushUndo();
-        var el = new CanvasElementData
-        {
-            Name = PagePresetHelper.GetShapeDisplayName(kind),
-            Type = ElementType.Shape,
-            ShapeKind = kind,
-            X = ActiveSlide.Width * 0.35,
-            Y = ActiveSlide.Height * 0.32,
-            Width = kind == ShapeKind.Line ? ActiveSlide.Width * 0.45 : 340,
-            Height = kind == ShapeKind.Line ? 24 : 220,
-            FillColor = kind == ShapeKind.Line ? "#00000000" : "#2563EB",
-            StrokeColor = "#1D4ED8",
-            StrokeWidth = kind == ShapeKind.Line ? 6 : 3,
-            TextColor = "#FFFFFF",
-            TextAlignment = "Center",
-            ZIndex = NextZ()
-        };
-        ActiveSlide.Elements.Add(el);
-        _selectedElement = el;
-        IsModified = true;
-        SyncInspector();
-        RenderActiveCanvas();
-    }
-
-    private void InsertTable()
-    {
-        PushUndo();
-        var el = new CanvasElementData
-        {
-            Name = "Tablo",
-            Type = ElementType.Table,
-            X = ActiveSlide.Width * 0.10,
-            Y = ActiveSlide.Height * 0.25,
-            Width = ActiveSlide.Width * 0.80,
-            Height = ActiveSlide.Height * 0.45,
-            FillColor = "#1E3A8A",
-            StrokeColor = "#CBD5E1",
-            StrokeWidth = 2,
-            FontSize = 24,
-            ZIndex = NextZ(),
-            TableCells = new List<List<string>>
-            {
-                new() { "Saat", "Program Bölümü", "Görevli" },
-                new() { "09:30", "Açılış ve Saygı Duruşu", "Tören Komisyonu" },
-                new() { "09:45", "Günün Anlam ve Önemi", "Okul Müdürü" }
-            }
-        };
-        ActiveSlide.Elements.Add(el);
-        _selectedElement = el;
-        IsModified = true;
-        SyncInspector();
-        RenderActiveCanvas();
-    }
-
-    private async Task EditSelectedTableAsync()
-    {
-        if (_selectedElement is not { Type: ElementType.Table } el) return;
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
-
-        var rawText = string.Join("\n", el.TableCells.Select(r => string.Join(" ; ", r)));
-        var box = new TextBox
-        {
-            Text = rawText,
-            AcceptsReturn = true,
-            Height = 220,
-            TextWrapping = TextWrapping.NoWrap
-        };
-
-        var dlg = new Window
-        {
-            Title = "Tablo Hücrelerini Düzenle",
-            Width = 540,
-            Height = 335,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false
-        };
-
-        bool saved = false;
-        var okBtn = UiHelpers.MakeButton("Tabloya Uygula", "primary", () => { saved = true; dlg.Close(); });
-        var cancelBtn = UiHelpers.MakeButton("İptal", null, () => dlg.Close());
-
-        dlg.Content = new StackPanel
-        {
-            Margin = new Thickness(16),
-            Spacing = 10,
-            Children =
-            {
-                new TextBlock { Text = "Her satır bir tablo satırıdır; sütunları ';' veya Tab ile ayırın (İlk satır başlıktır):", FontSize = 12, Classes = { "muted" } },
-                box,
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Spacing = 8,
-                    Children = { cancelBtn, okBtn }
-                }
-            }
-        };
-
-        await dlg.ShowDialog(owner);
-        if (!saved || string.IsNullOrWhiteSpace(box.Text)) return;
-
-        var rows = box.Text.Replace("\r\n", "\n").Split('\n')
-            .Where(l => !string.IsNullOrWhiteSpace(l))
-            .Select(l => l.Split(l.Contains('\t') ? '\t' : ';').Select(c => c.Trim()).ToList())
-            .ToList();
-        if (rows.Count == 0) return;
-
-        PushUndo();
-        el.TableCells = rows;
-        IsModified = true;
-        RenderActiveCanvas();
-    }
-
-    private async Task InsertImageAsync()
-    {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Görsel Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "PowerPoint Dosyası Aç", ("PowerPoint Sunusu", new[] { "*.pptx" }));
         if (string.IsNullOrEmpty(path)) return;
-        InsertEditedPhoto(await File.ReadAllBytesAsync(path), Path.GetFileNameWithoutExtension(path));
-    }
-
-    private async Task InsertSchoolLogoAsync()
-    {
-        var profile = SchoolProfileStore.Load();
-        if (string.IsNullOrWhiteSpace(profile.LogoBase64))
+        if (PptxHandler.ImportPptx(path, out var slides, out var err))
         {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "Okul Logosu Bulunamadı", "Henüz okul logosu yüklenmemiş. 'Okul Profili ve Yedek' ekranından logo ekleyebilirsiniz.");
-            return;
+            SetSlides(slides, markModified: true);
         }
-
-        try
+        else if (TopLevel.GetTopLevel(this) is Window w)
         {
-            var bytes = Convert.FromBase64String(profile.LogoBase64);
-            PushUndo();
-            double sz = Math.Min(280, Math.Min(ActiveSlide.Width, ActiveSlide.Height) * 0.25);
-            var el = new CanvasElementData
-            {
-                Name = "Okul Logosu",
-                Type = ElementType.Image,
-                X = (ActiveSlide.Width - sz) * 0.5,
-                Y = ActiveSlide.Height * 0.08,
-                Width = sz,
-                Height = sz,
-                ZIndex = NextZ(),
-                ImageBase64 = profile.LogoBase64
-            };
-            using var _ = SKBitmap.Decode(bytes);
-            ActiveSlide.Elements.Add(el);
-            _selectedElement = el;
-            IsModified = true;
-            SyncInspector();
-            RenderActiveCanvas();
-        }
-        catch { }
-    }
-
-    private async Task InsertQrCodeAsync()
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
-        var text = await UiHelpers.PromptTextAsync(owner, "QR Kod Ekle", "QR kod içeriği (URL, duyuru veya metin):", "https://www.meb.gov.tr");
-        if (string.IsNullOrWhiteSpace(text)) return;
-        var qr = QrCodeEncoder.EncodeText(text.Trim());
-        if (!qr.IsValid) return;
-        using var bmp = QrCodeEncoder.RenderToBitmap(qr, 480, 4);
-        InsertEditedPhoto(ImageProcessor.EncodePng(bmp), "QR Kod");
-    }
-
-    private void ChangeZOrder(int delta)
-    {
-        if (_selectedElement is null) return;
-        PushUndo();
-        _selectedElement.ZIndex += delta * 2;
-        IsModified = true;
-        RenderActiveCanvas();
-    }
-
-    private void DuplicateSelectedElement()
-    {
-        if (_selectedElement is null) return;
-        PushUndo();
-        var copy = _selectedElement.Clone();
-        copy.Id = Guid.NewGuid().ToString("N")[..12];
-        copy.X += 36;
-        copy.Y += 36;
-        copy.ZIndex = NextZ();
-        ActiveSlide.Elements.Add(copy);
-        _selectedElement = copy;
-        IsModified = true;
-        SyncInspector();
-        RenderActiveCanvas();
-    }
-
-    private void DeleteSelectedElement()
-    {
-        if (_selectedElement is null) return;
-        PushUndo();
-        ActiveSlide.Elements.Remove(_selectedElement);
-        _selectedElement = null;
-        IsModified = true;
-        SyncInspector();
-        RenderActiveCanvas();
-    }
-
-    private void ApplyBackground(string c1, string c2, bool grad, bool allSlides)
-    {
-        PushUndo();
-        var bg = new BackgroundStyle
-        {
-            Mode = grad ? BackgroundFillMode.LinearGradient : BackgroundFillMode.Solid,
-            PrimaryColor = c1,
-            SecondaryColor = c2,
-            GradientAngle = _bgAngleSlider.Value
-        };
-        if (allSlides)
-            foreach (var s in _slides) s.Background = bg.Clone();
-        else
-            ActiveSlide.Background = bg;
-        IsModified = true;
-        RenderActiveCanvas();
-    }
-
-    private async Task PickBackgroundImageAsync()
-    {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Arka Plan Görseli Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp" }));
-        if (string.IsNullOrEmpty(path)) return;
-        var bytes = await File.ReadAllBytesAsync(path);
-        PushUndo();
-        ActiveSlide.Background.Mode = BackgroundFillMode.Image;
-        ActiveSlide.Background.ImageBase64 = Convert.ToBase64String(bytes);
-        IsModified = true;
-        RenderActiveCanvas();
-    }
-
-    private void ClearBackgroundImage()
-    {
-        PushUndo();
-        ActiveSlide.Background.Mode = BackgroundFillMode.Solid;
-        ActiveSlide.Background.ImageBase64 = string.Empty;
-        IsModified = true;
-        RenderActiveCanvas();
-    }
-
-    private void ApplyLayout(int kind)
-    {
-        PushUndo();
-        var s = ActiveSlide;
-        s.Elements.Clear();
-        double w = s.Width, h = s.Height;
-        if (kind == 1)
-        {
-            s.Elements.Add(new CanvasElementData { Name = "Ana Başlık", Type = ElementType.Text, X = w * 0.1, Y = h * 0.30, Width = w * 0.8, Height = h * 0.18, Text = "Sunum Başlığı", FontSize = 72, Bold = true, TextAlignment = "Center", ZIndex = 1 });
-            s.Elements.Add(new CanvasElementData { Name = "Alt Başlık", Type = ElementType.Text, X = w * 0.16, Y = h * 0.52, Width = w * 0.68, Height = h * 0.12, Text = "Alt başlık, tarih veya konuşmacı bilgisi", FontSize = 34, TextColor = "#475569", TextAlignment = "Center", ZIndex = 2 });
-        }
-        else if (kind == 2)
-        {
-            s.Elements.Add(new CanvasElementData { Name = "Başlık", Type = ElementType.Text, X = w * 0.06, Y = h * 0.07, Width = w * 0.88, Height = h * 0.12, Text = "Slayt Başlığı", FontSize = 54, Bold = true, ZIndex = 1 });
-            s.Elements.Add(new CanvasElementData { Name = "İçerik", Type = ElementType.Text, X = w * 0.06, Y = h * 0.23, Width = w * 0.88, Height = h * 0.68, Text = "• Birinci madde\n• İkinci madde\n• Üçüncü madde", FontSize = 32, TextColor = "#334155", ZIndex = 2 });
-        }
-        else if (kind == 3)
-        {
-            s.Elements.Add(new CanvasElementData { Name = "Başlık", Type = ElementType.Text, X = w * 0.06, Y = h * 0.07, Width = w * 0.88, Height = h * 0.12, Text = "İki Sütunlu Karşılaştırma", FontSize = 52, Bold = true, ZIndex = 1 });
-            s.Elements.Add(new CanvasElementData { Name = "Sol Kutu", Type = ElementType.Shape, ShapeKind = ShapeKind.RoundedRect, X = w * 0.06, Y = h * 0.23, Width = w * 0.42, Height = h * 0.68, FillColor = "#F1F5F9", Text = "Birinci Bölüm", FontSize = 30, TextAlignment = "Center", ZIndex = 2 });
-            s.Elements.Add(new CanvasElementData { Name = "Sağ Kutu", Type = ElementType.Shape, ShapeKind = ShapeKind.RoundedRect, X = w * 0.52, Y = h * 0.23, Width = w * 0.42, Height = h * 0.68, FillColor = "#F1F5F9", Text = "İkinci Bölüm", FontSize = 30, TextAlignment = "Center", ZIndex = 3 });
-        }
-        else if (kind == 4)
-        {
-            s.Elements.Add(new CanvasElementData { Name = "Vurgu", Type = ElementType.Text, X = w * 0.12, Y = h * 0.28, Width = w * 0.76, Height = h * 0.34, Text = "“Önemli bir söz veya ana mesajı burada öne çıkarın.”", FontSize = 54, Bold = true, TextAlignment = "Center", ZIndex = 1 });
-        }
-        _selectedElement = null;
-        IsModified = true;
-        SyncInspector();
-        RenderActiveCanvas();
-    }
-
-    private void OnPresetChanged()
-    {
-        if (_slides.Count == 0) return;
-        var (w, h) = PagePresetHelper.GetDimensions(CurrentPagePreset);
-        ActiveSlide.Width = w;
-        ActiveSlide.Height = h;
-        IsModified = true;
-        ApplyCanvasDisplaySize();
-        RenderActiveCanvas();
-    }
-
-    private void AddNewSlide()
-    {
-        PushUndo();
-        var s = SlideData.CreateBlank($"Sayfa {_slides.Count + 1}", CurrentPagePreset);
-        _slides.Insert(_currentIndex + 1, s);
-        _currentIndex++;
-        _selectedElement = null;
-        RebuildSlideList();
-        ApplyCanvasDisplaySize();
-        SyncInspector();
-        RenderActiveCanvas();
-        IsModified = true;
-    }
-
-    private void DuplicateCurrentSlide()
-    {
-        PushUndo();
-        var copy = ActiveSlide.Clone(newIds: true);
-        copy.Title += " (Kopya)";
-        _slides.Insert(_currentIndex + 1, copy);
-        _currentIndex++;
-        RebuildSlideList();
-        RenderActiveCanvas();
-        IsModified = true;
-    }
-
-    private void DeleteCurrentSlide()
-    {
-        if (_slides.Count <= 1) return;
-        PushUndo();
-        _slides.RemoveAt(_currentIndex);
-        _currentIndex = Math.Clamp(_currentIndex, 0, _slides.Count - 1);
-        _selectedElement = null;
-        RebuildSlideList();
-        ApplyCanvasDisplaySize();
-        SyncInspector();
-        RenderActiveCanvas();
-        IsModified = true;
-    }
-
-    private async Task OpenExternalAsync()
-    {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Dosya Aç (PPTX / Görsel)",
-            ("Sunum ve Görseller", new[] { "*.pptx", "*.png", "*.jpg", "*.jpeg", "*.bmp" }));
-        if (string.IsNullOrEmpty(path)) return;
-        if (path.EndsWith(".pptx", StringComparison.OrdinalIgnoreCase))
-        {
-            if (PptxHandler.ImportPptx(path, out var imported, out var err))
-                SetSlides(imported, markModified: false);
-            else if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "PPTX Hatası", err);
-        }
-        else
-        {
-            InsertEditedPhoto(await File.ReadAllBytesAsync(path), Path.GetFileNameWithoutExtension(path));
+            await UiHelpers.ShowInfoAsync(w, "PPTX İçe Aktarma Hatası", err);
         }
     }
 
     private async Task ExportPptxAsync()
     {
-        var path = await UiHelpers.PickSaveFileAsync(this, "PowerPoint Olarak Kaydet", "Sunum.pptx", "pptx", "PowerPoint Sunumu", "*.pptx");
+        var path = await UiHelpers.PickSaveFileAsync(this, "PowerPoint Olarak Kaydet", BaseTabTitle + ".pptx", "pptx", "PowerPoint Sunusu", "*.pptx");
         if (string.IsNullOrEmpty(path)) return;
         bool ok = PptxHandler.ExportPptx(_slides, path, out var err);
         if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? "PPTX dosyası kaydedildi." : err);
+        {
+            await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? $"PowerPoint sunusu kaydedildi:\n{path}" : err);
+        }
     }
 
     private async Task ExportPdfAsync()
     {
-        var path = await UiHelpers.PickSaveFileAsync(this, "PDF Olarak Dışa Aktar", "Sunum.pdf", "pdf", "PDF Belgesi", "*.pdf");
+        var path = await UiHelpers.PickSaveFileAsync(this, "PDF Olarak Kaydet", BaseTabTitle + ".pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-        try
+        bool ok = SlideRenderer.ExportSlidesToPdf(_slides, path);
+        if (TopLevel.GetTopLevel(this) is Window w)
         {
-            bool ok = SlideRenderer.ExportSlidesToPdf(_slides, path);
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? "PDF belgesi oluşturuldu." : "PDF belgesi oluşturulamadı.");
-        }
-        catch (Exception ex)
-        {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "PDF Hatası", "PDF dışa aktarılamadı: " + ex.Message);
+            await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? $"PDF dışa aktarıldı:\n{path}" : "PDF oluşturulamadı.");
         }
     }
 
     private async Task ExportPngAsync()
     {
-        var path = await UiHelpers.PickSaveFileAsync(this, "Sayfayı PNG Olarak Kaydet", "Sayfa.png", "png", "PNG Görsel", "*.png");
+        var path = await UiHelpers.PickSaveFileAsync(this, "Aktif Slaydı PNG Kaydet", $"{BaseTabTitle}_Slayt{_currentSlideIdx + 1}.png", "png", "PNG Görsel", "*.png");
         if (string.IsNullOrEmpty(path)) return;
-        try
+        bool ok = SlideRenderer.ExportSlideToPng(ActiveSlide, path, (int)ActiveSlide.Width, (int)ActiveSlide.Height);
+        if (TopLevel.GetTopLevel(this) is Window w)
         {
-            bool ok = SlideRenderer.ExportSlideToPng(ActiveSlide, path, (int)ActiveSlide.Width, (int)ActiveSlide.Height);
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? "PNG görseli kaydedildi." : "PNG kaydedilemedi.");
+            await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? $"PNG kaydedildi:\n{path}" : "PNG kaydedilemedi.");
         }
-        catch (Exception ex)
-        {
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, "PNG Hatası", "PNG kaydedilemedi: " + ex.Message);
-        }
+    }
+
+    // ─── Helpers ───
+
+    private static string TransitionDisplayName(SlideTransitionType tr) => tr switch
+    {
+        SlideTransitionType.Fade => "Soluklaşma",
+        SlideTransitionType.PushLeft => "Sola İtme",
+        SlideTransitionType.PushUp => "Yukarı İtme",
+        SlideTransitionType.WipeRight => "Sağa Silme",
+        SlideTransitionType.ZoomIn => "Yakınlaşma",
+        _ => "Geçiş Yok"
+    };
+
+    private static string ElementGlyph(CanvasElementData el) => el.Type switch
+    {
+        ElementType.Text => "T",
+        ElementType.Shape => "◆",
+        ElementType.Image => "🖼",
+        ElementType.Table => "▦",
+        ElementType.Media => "▶",
+        _ => "□"
+    };
+
+    private static MenuItem MakeMenuItem(string header, Action onClick)
+    {
+        var mi = new MenuItem { Header = header };
+        mi.Click += (_, _) => onClick();
+        return mi;
+    }
+
+    private static Button MakeTinyLayerBtn(string text, Action onClick)
+    {
+        var btn = UiHelpers.MakeButton(text, "ghost", onClick);
+        btn.Padding = new Thickness(5, 2);
+        btn.FontSize = 11;
+        return btn;
     }
 
     public void Dispose()
     {
-        _activeCanvasBitmap?.Dispose();
-        _activeCanvasBitmap = null;
+        if (_disposed) return;
+        _disposed = true;
+        _canvasImage.Source = null;
+        _canvasBitmap?.Dispose();
+        _canvasBitmap = null;
+        _filmstripPanel.Children.Clear();
+        _drawerContent.Children.Clear();
+        foreach (var bmp in _filmstripBitmaps) bmp.Dispose();
+        _filmstripBitmaps.Clear();
+        foreach (var bmp in _drawerBitmaps) bmp.Dispose();
+        _drawerBitmaps.Clear();
     }
 }
 
@@ -1688,135 +2352,211 @@ public class PresentationWindow : Window
 {
     private readonly List<SlideData> _slides;
     private int _index;
-    private int _blackoutMode; // 0=normal, 1=black, 2=white
-    private bool _hudPinned;
-    private Bitmap? _slideBmp;
-    private readonly Image _img = new() { Stretch = Stretch.Uniform };
-    private readonly Border _blackoutOverlay = new() { IsVisible = false };
-    private readonly Border _hudBar;
-    private readonly TextBlock _hud = new() { Foreground = Brushes.White, FontSize = 13, Margin = new Thickness(12, 6) };
-    private readonly Avalonia.Threading.DispatcherTimer _hudTimer;
+    private bool _blackout;
 
-    public PresentationWindow(List<SlideData> slides, int startIndex)
+    private readonly Image _prevImage = new() { Stretch = Stretch.Uniform };
+    private readonly Image _currImage = new() { Stretch = Stretch.Uniform };
+    private readonly TranslateTransform _currTranslate = new();
+    private readonly ScaleTransform _currScale = new();
+    private readonly TranslateTransform _prevTranslate = new();
+    private readonly Border _blackoutOverlay = new() { Background = Brushes.Black, IsVisible = false };
+    private readonly TextBlock _hudText = new() { Foreground = Brushes.White, FontSize = 12, FontWeight = FontWeight.SemiBold };
+
+    private Bitmap? _prevBitmap;
+    private Bitmap? _currBitmap;
+    private readonly DispatcherTimer _animTimer;
+    private double _animProgress = 1.0;
+    private SlideTransitionType _activeTransition = SlideTransitionType.None;
+
+    public PresentationWindow(List<SlideData> slides, int startIndex = 0)
     {
-        _slides = slides;
-        _index = Math.Clamp(startIndex, 0, Math.Max(0, slides.Count - 1));
-        Title = "OkulTorenStudio — Canlı Sunum (ESC: Çıkış, ←/→: Gezin)";
-        Background = Brushes.Black;
+        _slides = slides is { Count: > 0 } ? slides : new List<SlideData> { SlideData.CreateBlank() };
+        _index = Math.Clamp(startIndex, 0, _slides.Count - 1);
+
+        Title = "Sunum Gösterisi — OkulTorenStudio";
+        Background = new SolidColorBrush(Color.Parse("#020617"));
         WindowState = WindowState.FullScreen;
+        SystemDecorations = SystemDecorations.None;
 
-        var overlay = new Grid();
-        overlay.Children.Add(_img);
-        overlay.Children.Add(_blackoutOverlay);
+        _currImage.RenderTransformOrigin = RelativePoint.Center;
+        _currImage.RenderTransform = new TransformGroup { Children = { _currScale, _currTranslate } };
+        _prevImage.RenderTransform = _prevTranslate;
 
-        _hudBar = new Border
+        var hudBorder = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(150, 15, 23, 42)),
-            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.FromArgb(170, 15, 23, 42)),
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(14, 7),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(16),
-            Child = _hud
+            Margin = new Thickness(24),
+            Child = _hudText
         };
-        overlay.Children.Add(_hudBar);
-        Content = overlay;
 
-        _hudTimer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
-        _hudTimer.Tick += (_, _) =>
+        Content = new Grid
         {
-            _hudTimer.Stop();
-            if (!_hudPinned) _hudBar.IsVisible = false;
-        };
-
-        KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape)
+            Children =
             {
-                Close();
-            }
-            else if (e.Key == Key.B)
-            {
-                _blackoutMode = _blackoutMode == 1 ? 0 : 1;
-                ApplyBlackout();
-            }
-            else if (e.Key == Key.W)
-            {
-                _blackoutMode = _blackoutMode == 2 ? 0 : 2;
-                ApplyBlackout();
-            }
-            else if (e.Key == Key.H)
-            {
-                _hudPinned = !_hudPinned;
-                _hudBar.IsVisible = _hudPinned || !_hudBar.IsVisible;
-                if (_hudBar.IsVisible && !_hudPinned)
-                {
-                    _hudTimer.Stop();
-                    _hudTimer.Start();
-                }
-            }
-            else if (e.Key is Key.Right or Key.Space or Key.Enter or Key.PageDown)
-            {
-                if (_index + 1 < _slides.Count) { _index++; Render(); }
-            }
-            else if (e.Key is Key.Left or Key.Back or Key.PageUp)
-            {
-                if (_index > 0) { _index--; Render(); }
+                _prevImage,
+                _currImage,
+                _blackoutOverlay,
+                hudBorder
             }
         };
 
+        _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _animTimer.Tick += OnAnimTick;
+
+        KeyDown += OnPresKeyDown;
         PointerPressed += (_, e) =>
         {
-            var props = e.GetCurrentPoint(this).Properties;
-            if (props.IsRightButtonPressed)
-            {
-                if (_index > 0) { _index--; Render(); }
-            }
-            else if (props.IsLeftButtonPressed)
-            {
-                if (_index + 1 < _slides.Count) { _index++; Render(); }
-            }
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) GoNext();
+            else if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed) GoPrev();
         };
-
         Closed += (_, _) =>
         {
-            _hudTimer.Stop();
-            _slideBmp?.Dispose();
-            _slideBmp = null;
+            _animTimer.Stop();
+            _prevImage.Source = null;
+            _currImage.Source = null;
+            _prevBitmap?.Dispose();
+            _currBitmap?.Dispose();
         };
 
-        Render();
-        _hudTimer.Start();
+        ShowCurrentSlide(animate: false);
     }
 
-    private void ApplyBlackout()
+    private void GoNext()
     {
-        if (_blackoutMode == 0)
+        if (_index < _slides.Count - 1)
         {
-            _blackoutOverlay.IsVisible = false;
+            _index++;
+            ShowCurrentSlide(animate: true);
+        }
+    }
+
+    private void GoPrev()
+    {
+        if (_index > 0)
+        {
+            _index--;
+            ShowCurrentSlide(animate: true);
+        }
+    }
+
+    private void ShowCurrentSlide(bool animate)
+    {
+        var slide = _slides[_index];
+        int w = (int)Math.Clamp(slide.Width, 960, 1920);
+        int h = (int)Math.Clamp(slide.Height, 540, 1440);
+        using var sk = SlideRenderer.RenderSlideToBitmap(slide, w, h);
+        var nextBmp = UiHelpers.ToAvaloniaBitmap(sk);
+
+        _prevImage.Source = null;
+        _prevBitmap?.Dispose();
+        _prevBitmap = _currBitmap;
+        _prevImage.Source = _prevBitmap;
+
+        _currBitmap = nextBmp;
+        _currImage.Source = _currBitmap;
+
+        _hudText.Text = $"Slayt {_index + 1} / {_slides.Count}  •  [→ / Boşluk] İleri   [←] Geri   [B] Karart   [Esc] Çık";
+
+        _activeTransition = animate ? slide.Transition : SlideTransitionType.None;
+        if (_activeTransition == SlideTransitionType.None || _prevBitmap is null)
+        {
+            _animProgress = 1.0;
+            _animTimer.Stop();
+            ApplyTransitionFrame(1.0);
         }
         else
         {
-            _blackoutOverlay.Background = _blackoutMode == 1 ? Brushes.Black : Brushes.White;
-            _blackoutOverlay.IsVisible = true;
+            _animProgress = 0.0;
+            ApplyTransitionFrame(0.0);
+            _animTimer.Start();
         }
     }
 
-    private void Render()
+    private void OnAnimTick(object? sender, EventArgs e)
     {
-        if (_slides.Count == 0) return;
-        var s = _slides[_index];
-        double sw = Math.Max(1.0, s.Width);
-        double sh = Math.Max(1.0, s.Height);
-        double scale = Math.Min(1920.0 / sw, 1080.0 / sh);
-        int targetW = Math.Max(1, (int)Math.Round(sw * scale));
-        int targetH = Math.Max(1, (int)Math.Round(sh * scale));
+        _animProgress = Math.Min(1.0, _animProgress + 0.06);
+        ApplyTransitionFrame(_animProgress);
+        if (_animProgress >= 1.0)
+        {
+            _animTimer.Stop();
+            _prevImage.IsVisible = false;
+        }
+    }
 
-        using var bmp = SlideRenderer.RenderSlideToBitmap(s, targetW, targetH);
-        var next = UiHelpers.ToAvaloniaBitmap(bmp);
-        var prev = _slideBmp;
-        _slideBmp = next;
-        _img.Source = next;
-        prev?.Dispose();
-        _hud.Text = $"Slayt {_index + 1} / {_slides.Count}   •   ←/→ Gezin   •   B/W Karart   •   H Bilgi   •   ESC Çıkış";
+    private void ApplyTransitionFrame(double t)
+    {
+        double ease = 1.0 - Math.Pow(1.0 - t, 3.0);
+        double w = Bounds.Width > 100 ? Bounds.Width : 1920;
+        double h = Bounds.Height > 100 ? Bounds.Height : 1080;
+
+        _prevImage.IsVisible = t < 1.0 && _prevBitmap is not null;
+        _prevImage.Opacity = 1.0;
+        _currImage.Opacity = 1.0;
+        _currScale.ScaleX = 1.0;
+        _currScale.ScaleY = 1.0;
+        _currTranslate.X = 0;
+        _currTranslate.Y = 0;
+        _prevTranslate.X = 0;
+        _prevTranslate.Y = 0;
+        _currImage.Clip = null;
+
+        switch (_activeTransition)
+        {
+            case SlideTransitionType.Fade:
+                _currImage.Opacity = ease;
+                _prevImage.Opacity = 1.0 - ease;
+                break;
+
+            case SlideTransitionType.PushLeft:
+                _currTranslate.X = (1.0 - ease) * w;
+                _prevTranslate.X = -ease * w;
+                break;
+
+            case SlideTransitionType.PushUp:
+                _currTranslate.Y = (1.0 - ease) * h;
+                _prevTranslate.Y = -ease * h;
+                break;
+
+            case SlideTransitionType.WipeRight:
+                _currImage.Clip = new RectangleGeometry(new Rect(0, 0, Math.Max(1, w * ease), h));
+                break;
+
+            case SlideTransitionType.ZoomIn:
+                double sc = 0.84 + 0.16 * ease;
+                _currScale.ScaleX = sc;
+                _currScale.ScaleY = sc;
+                _currImage.Opacity = ease;
+                _prevImage.Opacity = 1.0 - ease * 0.85;
+                break;
+        }
+    }
+
+    private void OnPresKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Right or Key.Space or Key.Enter or Key.Down or Key.PageDown)
+        {
+            GoNext();
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Left or Key.Up or Key.PageUp)
+        {
+            GoPrev();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.B)
+        {
+            _blackout = !_blackout;
+            _blackoutOverlay.IsVisible = _blackout;
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            Close();
+            e.Handled = true;
+        }
     }
 }
