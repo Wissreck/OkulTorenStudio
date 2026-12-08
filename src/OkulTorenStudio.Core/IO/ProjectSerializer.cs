@@ -1,4 +1,5 @@
 using System.Text.Json;
+using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.Models;
 
 namespace OkulTorenStudio.Core.IO;
@@ -65,20 +66,7 @@ public static class ProjectSerializer
         }
     }
 
-    public static string GetAppDataDirectory()
-    {
-        var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        if (string.IsNullOrWhiteSpace(baseDir))
-            baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
-        var dir = Path.Combine(baseDir, "OkulTorenStudio");
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
+    public static string GetAppDataDirectory() => AppStoragePaths.GetDataDirectory();
 
-    public static string GetAutoSaveDirectory()
-    {
-        var dir = Path.Combine(GetAppDataDirectory(), "autosave");
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
+    public static string GetAutoSaveDirectory() => AppStoragePaths.GetAutoSaveDirectory();
 }

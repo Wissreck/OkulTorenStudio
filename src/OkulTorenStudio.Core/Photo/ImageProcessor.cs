@@ -15,10 +15,61 @@ public class PhotoAdjustments
     public bool FlipVertical { get; set; } = false;
     public bool RemoveBackground { get; set; } = false;
     public int BgTolerance { get; set; } = 36;
+
+    // Normalized crop region [0..1] applied after rotate/flip
+    public double CropLeft { get; set; } = 0.0;
+    public double CropTop { get; set; } = 0.0;
+    public double CropRight { get; set; } = 1.0;
+    public double CropBottom { get; set; } = 1.0;
+
+    // Optional eyedropper key color (#RRGGBB) used instead of 4-corner average
+    public string? CustomBgKeyColorHex { get; set; }
 }
 
 public static class ImageProcessor
 {
+    public static SKBitmap CreatePreviewCopy(SKBitmap source, int maxDimension = 1280)
+    {
+        int sw = Math.Max(1, source.Width);
+        int sh = Math.Max(1, source.Height);
+        double scale = Math.Max(sw, sh) > maxDimension
+            ? (double)maxDimension / Math.Max(sw, sh)
+            : 1.0;
+
+        int nw = Math.Max(1, (int)Math.Round(sw * scale));
+        int nh = Math.Max(1, (int)Math.Round(sh * scale));
+        var bmp = new SKBitmap(nw, nh, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.Transparent);
+        using var p = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+        canvas.DrawBitmap(source, new SKRect(0, 0, nw, nh), p);
+        return bmp;
+    }
+
+    public static SKBitmap RenderWithCheckerboard(SKBitmap image, int tileSize = 14)
+    {
+        int w = Math.Max(1, image.Width);
+        int h = Math.Max(1, image.Height);
+        var outBmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(outBmp);
+
+        using var light = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill };
+        using var dark = new SKPaint { Color = new SKColor(0xE2, 0xE8, 0xF0), Style = SKPaintStyle.Fill };
+        int ts = Math.Max(4, tileSize);
+        for (int y = 0; y < h; y += ts)
+        {
+            for (int x = 0; x < w; x += ts)
+            {
+                bool isDark = (((x / ts) + (y / ts)) & 1) == 1;
+                canvas.DrawRect(x, y, ts, ts, isDark ? dark : light);
+            }
+        }
+
+        using var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+        canvas.DrawBitmap(image, 0, 0, imgPaint);
+        return outBmp;
+    }
+
     public static SKBitmap ApplyAdjustments(SKBitmap source, PhotoAdjustments adj)
     {
         // Step 1: Rotate & flip
@@ -27,7 +78,7 @@ public static class ImageProcessor
         int outW = swap ? source.Height : source.Width;
         int outH = swap ? source.Width : source.Height;
 
-        var working = new SKBitmap(outW, outH, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var working = new SKBitmap(Math.Max(1, outW), Math.Max(1, outH), SKColorType.Bgra8888, SKAlphaType.Unpremul);
         using (var canvas = new SKCanvas(working))
         {
             canvas.Clear(SKColors.Transparent);
@@ -37,6 +88,32 @@ public static class ImageProcessor
             if (rot != 0) canvas.RotateDegrees(rot);
             canvas.Translate(-source.Width / 2f, -source.Height / 2f);
             canvas.DrawBitmap(source, 0, 0);
+        }
+
+        // Step 1b: Normalized Crop
+        double cl = Math.Clamp(adj.CropLeft, 0.0, 0.99);
+        double ct = Math.Clamp(adj.CropTop, 0.0, 0.99);
+        double cr = Math.Clamp(adj.CropRight, cl + 0.01, 1.0);
+        double cb = Math.Clamp(adj.CropBottom, ct + 0.01, 1.0);
+        if (cl > 0.001 || ct > 0.001 || cr < 0.999 || cb < 0.999)
+        {
+            int x0 = Math.Clamp((int)Math.Floor(cl * outW), 0, Math.Max(0, outW - 1));
+            int y0 = Math.Clamp((int)Math.Floor(ct * outH), 0, Math.Max(0, outH - 1));
+            int x1 = Math.Clamp((int)Math.Ceiling(cr * outW), x0 + 1, outW);
+            int y1 = Math.Clamp((int)Math.Ceiling(cb * outH), y0 + 1, outH);
+            int cw = Math.Max(1, x1 - x0);
+            int ch = Math.Max(1, y1 - y0);
+
+            var cropped = new SKBitmap(cw, ch, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+            using (var cc = new SKCanvas(cropped))
+            {
+                cc.Clear(SKColors.Transparent);
+                cc.DrawBitmap(working, new SKRect(x0, y0, x0 + cw, y0 + ch), new SKRect(0, 0, cw, ch));
+            }
+            working.Dispose();
+            working = cropped;
+            outW = cw;
+            outH = ch;
         }
 
         // Step 2: Pixel-level color adjustments
@@ -56,12 +133,10 @@ public static class ImageProcessor
             double g = c.Green;
             double b = c.Blue;
 
-            // Brightness & contrast
             r = contrastFactor * (r - 128.0) + 128.0 + bright + warmR;
             g = contrastFactor * (g - 128.0) + 128.0 + bright;
             b = contrastFactor * (b - 128.0) + 128.0 + bright + warmB;
 
-            // Saturation
             double luma = 0.299 * r + 0.587 * g + 0.114 * b;
             r = luma + (r - luma) * satFactor;
             g = luma + (g - luma) * satFactor;
@@ -87,29 +162,44 @@ public static class ImageProcessor
                 c.Alpha);
         }
 
-        // Step 3: Flood-fill border transparent background removal (1-click)
+        // Step 3: Flood-fill border transparent background removal
         if (adj.RemoveBackground && outW > 2 && outH > 2)
         {
-            RemoveBorderBackground(pixels, outW, outH, Math.Clamp(adj.BgTolerance, 5, 140));
+            SKColor? customKey = null;
+            if (!string.IsNullOrWhiteSpace(adj.CustomBgKeyColorHex) && SKColor.TryParse(adj.CustomBgKeyColorHex.Trim(), out var parsedKey))
+            {
+                customKey = parsedKey;
+            }
+            RemoveBorderBackground(pixels, outW, outH, Math.Clamp(adj.BgTolerance, 5, 140), customKey);
         }
 
         working.Pixels = pixels;
         return working;
     }
 
-    private static void RemoveBorderBackground(SKColor[] pixels, int w, int h, int tolerance)
+    private static void RemoveBorderBackground(SKColor[] pixels, int w, int h, int tolerance, SKColor? customKeyColor = null)
     {
-        // Sample average of 4 corners as key color
-        SKColor[] corners =
+        int keyR, keyG, keyB;
+        if (customKeyColor is { } ck)
         {
-            pixels[0],
-            pixels[w - 1],
-            pixels[(h - 1) * w],
-            pixels[h * w - 1]
-        };
-        int keyR = (int)corners.Average(c => c.Red);
-        int keyG = (int)corners.Average(c => c.Green);
-        int keyB = (int)corners.Average(c => c.Blue);
+            keyR = ck.Red;
+            keyG = ck.Green;
+            keyB = ck.Blue;
+        }
+        else
+        {
+            SKColor[] corners =
+            {
+                pixels[0],
+                pixels[w - 1],
+                pixels[(h - 1) * w],
+                pixels[h * w - 1]
+            };
+            keyR = (int)corners.Average(c => c.Red);
+            keyG = (int)corners.Average(c => c.Green);
+            keyB = (int)corners.Average(c => c.Blue);
+        }
+
         int tolSq = tolerance * tolerance * 3;
 
         bool Matches(int idx)

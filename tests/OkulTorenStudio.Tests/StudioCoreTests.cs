@@ -1,4 +1,9 @@
+using System.IO.Compression;
+using System.Text;
+using System.Xml.Linq;
 using OkulTorenStudio.Core.Audio;
+using OkulTorenStudio.Core.Ceremony;
+using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Models;
 using OkulTorenStudio.Core.Petition;
@@ -273,5 +278,936 @@ public class StudioCoreTests
 
         Assert.True(MediaDownloadEngine.ParseProgressLine("[Merger] Merging formats into \"/tmp/okul_dl/Ders.mp4\"", out var p2));
         Assert.Equal("/tmp/okul_dl/Ders.mp4", p2.DestinationFile);
+    }
+
+    [Fact]
+    public void QrCodeEncoder_SvgIsValidXml_AndWifiEscapingWorks()
+    {
+        var qr = QrCodeEncoder.EncodeText("https://www.meb.gov.tr/okul");
+        Assert.True(qr.IsValid);
+
+        var svg = QrCodeEncoder.RenderToSvg(qr, "#0F172A", "#FFFFFF");
+        var doc = XDocument.Parse(svg);
+        Assert.Equal("svg", doc.Root?.Name.LocalName);
+        var pathEl = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "path");
+        Assert.NotNull(pathEl);
+        Assert.False(string.IsNullOrWhiteSpace(pathEl!.Attribute("d")?.Value));
+
+        var wifi = QrCodeEncoder.BuildWifiPayload("Okul;Ag:1", "Sifre\\123,!", "WPA", hidden: true);
+        Assert.Equal(@"WIFI:T:WPA;S:Okul\;Ag\:1;P:Sifre\\123\,!;H:true;;", wifi);
+
+        var openWifi = QrCodeEncoder.BuildWifiPayload("Misafir", "ignored", "nopass");
+        Assert.Equal("WIFI:T:nopass;S:Misafir;;", openWifi);
+    }
+
+    [Fact]
+    public void BellScheduleEngine_NormalizesTimes_SupportsTeacherBellProfilesAndNextBell()
+    {
+        Assert.True(BellTimeHelper.TryNormalizeHHmm("8:30", out var n1, out _));
+        Assert.Equal("08:30", n1);
+        Assert.True(BellTimeHelper.TryNormalizeHHmm("8.05", out var n2, out _));
+        Assert.Equal("08:05", n2);
+        Assert.False(BellTimeHelper.TryNormalizeHHmm("25:00", out _, out _));
+        Assert.False(BellTimeHelper.TryNormalizeHHmm("08:3", out _, out _));
+
+        var dir = Path.Combine(Path.GetTempPath(), "okul_bell_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var cfgPath = Path.Combine(dir, "bell_schedule.json");
+            using var engine = new BellScheduleEngine(cfgPath);
+
+            var normal = new BellProfile
+            {
+                Id = "normal",
+                Name = "Normal Gün",
+                ActiveWeekdays = new[] { true, true, true, true, false, false, false },
+                UseTeacherBell = true,
+                Periods = new List<BellPeriod>
+                {
+                    new() { Number = 1, Title = "1. Ders", EntryTime = "8:30", TeacherEntryTime = "08:32", ExitTime = "9:10", Enabled = true }
+                }
+            };
+            var friday = new BellProfile
+            {
+                Id = "cuma",
+                Name = "Cuma",
+                ActiveWeekdays = new[] { false, false, false, false, true, false, false },
+                UseTeacherBell = false,
+                Periods = new List<BellPeriod>
+                {
+                    new() { Number = 1, Title = "1. Ders", EntryTime = "08:45", TeacherEntryTime = "08:47", ExitTime = "09:25", Enabled = true }
+                }
+            };
+
+            var plan = new BellPlan
+            {
+                Active = true,
+                AutoSwitchProfileByWeekday = true,
+                ActiveProfileId = "normal",
+                EntryAudioPath = "sounds/klasik_okul_zili.wav",
+                TeacherAudioPath = "sounds/ogretmen_zili.wav",
+                ExitAudioPath = "sounds/cikis_zili.wav",
+                Profiles = new List<BellProfile> { normal, friday },
+                SpecialBells = new List<ScheduledSpecialBell>
+                {
+                    new()
+                    {
+                        Id = "sp1",
+                        Title = "İstiklal Marşı",
+                        Time = "8.25",
+                        ActiveWeekdays = new[] { true, false, false, false, false, false, false },
+                        AudioPath = "sounds/toren_sinyali.wav",
+                        Enabled = true
+                    }
+                }
+            };
+            engine.SetPlan(plan, persist: true);
+
+            var events = new List<BellTriggerEvent>();
+            engine.BellEventTriggered += ev => events.Add(ev);
+
+            // Monday 2026-12-07
+            Assert.True(engine.CheckNow(new DateTime(2026, 12, 7, 8, 25, 0)));
+            Assert.Equal(BellKind.Special, events[^1].Kind);
+
+            Assert.True(engine.CheckNow(new DateTime(2026, 12, 7, 8, 30, 0)));
+            Assert.Equal(BellKind.StudentEntry, events[^1].Kind);
+
+            var next = engine.GetNextBell(new DateTime(2026, 12, 7, 8, 31, 0));
+            Assert.NotNull(next);
+            Assert.Equal(BellKind.TeacherEntry, next!.Kind);
+            Assert.Equal("08:32", next.TriggerAt.ToString("HH:mm"));
+
+            Assert.True(engine.CheckNow(new DateTime(2026, 12, 7, 8, 32, 0)));
+            Assert.Equal(BellKind.TeacherEntry, events[^1].Kind);
+            Assert.False(engine.CheckNow(new DateTime(2026, 12, 7, 8, 32, 45)));
+
+            Assert.True(engine.CheckNow(new DateTime(2026, 12, 7, 9, 10, 0)));
+            Assert.Equal(BellKind.Exit, events[^1].Kind);
+
+            // Friday 2026-12-11 auto-switches to Friday profile
+            Assert.False(engine.CheckNow(new DateTime(2026, 12, 11, 8, 30, 0)));
+            Assert.True(engine.CheckNow(new DateTime(2026, 12, 11, 8, 45, 0)));
+            Assert.Equal("Cuma", events[^1].ProfileName);
+
+            // Reload from disk preserves profiles & special bells
+            using var reloaded = new BellScheduleEngine(cfgPath);
+            Assert.Equal(2, reloaded.Plan.Profiles.Count);
+            Assert.Single(reloaded.Plan.SpecialBells);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void BellSoundSynthesizer_GeneratesValidWavFiles()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_wav_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var sounds = BellSoundSynthesizer.EnsureBuiltInSounds(dir);
+            Assert.Equal(4, sounds.Count);
+            foreach (var s in sounds)
+            {
+                Assert.True(File.Exists(s.FilePath));
+                Assert.StartsWith("sounds/", s.RelativePath);
+                var bytes = File.ReadAllBytes(s.FilePath);
+                Assert.True(bytes.Length > 1000);
+                Assert.Equal("RIFF", Encoding.ASCII.GetString(bytes, 0, 4));
+                Assert.Equal("WAVE", Encoding.ASCII.GetString(bytes, 8, 4));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void SchoolProfileAndBackup_PortableRelativePathsAndZipRoundTrip()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "okul_bak_" + Guid.NewGuid().ToString("N")[..8]);
+        var srcDir = Path.Combine(root, "src");
+        var dstDir = Path.Combine(root, "dst");
+        var zipPath = Path.Combine(root, "backup.zip");
+        var evilZipPath = Path.Combine(root, "evil.zip");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+        try
+        {
+            var sounds = BellSoundSynthesizer.EnsureBuiltInSounds(srcDir);
+            var rel = AppStoragePaths.ToPortablePath(sounds[0].FilePath, srcDir);
+            Assert.Equal("sounds/klasik_okul_zili.wav", rel);
+
+            var resolvedInDst = AppStoragePaths.ResolveStoredPath(rel, dstDir);
+            Assert.Equal(Path.GetFullPath(Path.Combine(dstDir, "sounds", "klasik_okul_zili.wav")), resolvedInDst);
+
+            var profile = new SchoolProfile
+            {
+                SchoolName = "Cumhuriyet Fen Lisesi",
+                Province = "Ankara",
+                District = "Çankaya",
+                PrincipalName = "Kemal Aydın",
+                AcademicYear = "2026-2027",
+                Phone = "0312 111 22 33"
+            };
+            SchoolProfileStore.Save(profile, srcDir);
+            var petitionMap = profile.BuildDefaultPetitionValues();
+            Assert.Equal("Cumhuriyet Fen Lisesi", petitionMap["OKUL_ADI"]);
+            Assert.Equal("Kemal Aydın", petitionMap["MUDUR_ADI"]);
+
+            AppSettingsStore.Save(new AppSettings { ThemeIndex = 2, RoleFilter = "Auditorium" }, srcDir);
+
+            Assert.True(SchoolProfileStore.ExportBackupZip(zipPath, srcDir, out var err), err);
+            Assert.True(File.Exists(zipPath));
+
+            Assert.True(SchoolProfileStore.ImportBackupZip(zipPath, dstDir, out err), err);
+            var loadedProfile = SchoolProfileStore.Load(dstDir);
+            var loadedSettings = AppSettingsStore.Load(dstDir);
+            Assert.Equal("Cumhuriyet Fen Lisesi", loadedProfile.SchoolName);
+            Assert.Equal(2, loadedSettings.ThemeIndex);
+            Assert.Equal("Auditorium", loadedSettings.RoleFilter);
+            Assert.True(File.Exists(resolvedInDst));
+
+            // Path traversal rejection test
+            using (var fs = new FileStream(evilZipPath, FileMode.Create))
+            using (var za = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var entry = za.CreateEntry("../escape.txt");
+                using var sw = new StreamWriter(entry.Open());
+                sw.Write("malicious");
+            }
+            Assert.False(SchoolProfileStore.ImportBackupZip(evilZipPath, dstDir, out var secErr));
+            Assert.Contains("Güvenlik", secErr);
+            Assert.False(File.Exists(Path.Combine(root, "escape.txt")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void SingleInstanceGuard_BlocksSecondInstanceAndReleasesOnDispose()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_lock_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using (var g1 = SingleInstanceGuard.TryAcquire(dir))
+            {
+                Assert.True(g1.IsPrimaryInstance);
+                using var g2 = SingleInstanceGuard.TryAcquire(dir);
+                Assert.False(g2.IsPrimaryInstance);
+            }
+
+            using var g3 = SingleInstanceGuard.TryAcquire(dir);
+            Assert.True(g3.IsPrimaryInstance);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void CeremonyRundown_PresetsAndClone_BuildStructuredCues()
+    {
+        var profile = new SchoolProfile { SchoolName = "Gazi Lisesi", PrincipalName = "Selim Kaya", PrincipalTitle = "Okul Müdürü" };
+        var resmi = CeremonyRundown.CreatePreset("resmi_bayram", profile);
+        var kasim = CeremonyRundown.CreatePreset("10_kasim", profile);
+        var veli = CeremonyRundown.CreatePreset("veli_konferans", profile);
+
+        Assert.True(resmi.Cues.Count >= 6);
+        Assert.Contains(resmi.Cues, c => c.Type == CeremonyCueType.MomentOfSilenceAndAnthem && c.SilenceDurationSeconds == 60);
+        Assert.Contains(resmi.Cues, c => c.Type == CeremonyCueType.SlideDeck && c.AutoShowKj && c.SpeakerOrKjTitle == "Selim Kaya");
+        Assert.Contains(kasim.Cues, c => c.Type == CeremonyCueType.MomentOfSilenceAndAnthem && c.SilenceDurationSeconds == 120);
+        Assert.True(veli.Cues.Count >= 3);
+
+        var cloned = resmi.Clone(newIds: true);
+        Assert.Equal(resmi.Cues.Count, cloned.Cues.Count);
+        Assert.NotEqual(resmi.Cues[0].Id, cloned.Cues[0].Id);
+        Assert.Equal(resmi.Cues[2].Slides.Count, cloned.Cues[2].Slides.Count);
+        Assert.NotEqual(resmi.Cues[2].Slides[0].Id, cloned.Cues[2].Slides[0].Id);
+    }
+
+    [Fact]
+    public void CeremonyPackageSerializer_SaveAndLoadTorenpak_BundlesMediaAndRejectsTraversal()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "okul_pak_" + Guid.NewGuid().ToString("N")[..8]);
+        var srcMediaDir = Path.Combine(root, "src_media");
+        var sessionsDir = Path.Combine(root, "sessions");
+        var pakPath = Path.Combine(root, "CumhuriyetToreni.torenpak");
+        var evilPakPath = Path.Combine(root, "evil.torenpak");
+        Directory.CreateDirectory(srcMediaDir);
+
+        try
+        {
+            var sounds = BellSoundSynthesizer.EnsureBuiltInSounds(srcMediaDir);
+            var dummyVideo = Path.Combine(srcMediaDir, "okul_tanitim.mp4");
+            File.WriteAllBytes(dummyVideo, new byte[] { 0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70 });
+
+            var rundown = CeremonyRundown.CreatePreset("bos");
+            rundown.Title = "29 Ekim Paketi";
+            rundown.DefaultAnthemPath = sounds[0].FilePath;
+            rundown.Cues.Add(new CeremonyCue
+            {
+                Title = "Tören Videosu",
+                Type = CeremonyCueType.Video,
+                MediaPath = dummyVideo
+            });
+
+            Assert.True(CeremonyPackageSerializer.SavePackage(rundown, pakPath, out var err), err);
+            Assert.True(File.Exists(pakPath));
+
+            Assert.True(CeremonyPackageSerializer.LoadPackage(pakPath, out var loaded, out var workDir, out err, sessionsDir), err);
+            Assert.Equal("29 Ekim Paketi", loaded.Title);
+            Assert.Equal(2, loaded.Cues.Count);
+            Assert.True(File.Exists(loaded.DefaultAnthemPath));
+            Assert.True(File.Exists(loaded.Cues[1].MediaPath));
+            Assert.StartsWith(Path.GetFullPath(workDir), Path.GetFullPath(loaded.Cues[1].MediaPath));
+
+            // Path traversal rejection test
+            using (var fs = new FileStream(evilPakPath, FileMode.Create))
+            using (var za = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var m = za.CreateEntry("manifest.json");
+                using (var sw = new StreamWriter(m.Open())) sw.Write("{}");
+                var evil = za.CreateEntry("media/../../outside.txt");
+                using (var sw = new StreamWriter(evil.Open())) sw.Write("bad");
+            }
+            Assert.False(CeremonyPackageSerializer.LoadPackage(evilPakPath, out _, out _, out var secErr, sessionsDir));
+            Assert.Contains("Güvenlik", secErr);
+            Assert.False(File.Exists(Path.Combine(root, "outside.txt")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void AudioEngine_MomentOfSilence_CountdownTransitionsToAnthemAndCanCancel()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_sil_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var sounds = BellSoundSynthesizer.EnsureBuiltInSounds(dir);
+            var anthemPath = sounds[0].FilePath;
+
+            using var audio = new AudioEngine();
+            int? startedSec = null;
+            var ticks = new List<int>();
+            bool? finishedLaunchingAnthem = null;
+
+            audio.SilenceStarted += tot => startedSec = tot;
+            audio.SilenceTick += (rem, _) => ticks.Add(rem);
+            audio.SilenceFinished += launch => finishedLaunchingAnthem = launch;
+
+            audio.StartMomentOfSilence(5, null, anthemPath);
+            Assert.True(audio.IsSilenceActive);
+            Assert.Equal(5, startedSec);
+            Assert.Equal(5, audio.SilenceRemainingSeconds);
+
+            Assert.True(audio.AdvanceSilenceOneSecond());
+            Assert.True(audio.AdvanceSilenceOneSecond());
+            Assert.True(audio.AdvanceSilenceOneSecond());
+            Assert.True(audio.AdvanceSilenceOneSecond());
+            Assert.False(audio.AdvanceSilenceOneSecond());
+
+            Assert.False(audio.IsSilenceActive);
+            Assert.True(finishedLaunchingAnthem);
+            Assert.Equal(new[] { 5, 4, 3, 2, 1, 0 }, ticks);
+
+            audio.StopAll();
+
+            // Cancel path
+            finishedLaunchingAnthem = null;
+            audio.StartMomentOfSilence(10, null, anthemPath);
+            Assert.True(audio.IsSilenceActive);
+            audio.CancelMomentOfSilence();
+            Assert.False(audio.IsSilenceActive);
+            Assert.False(finishedLaunchingAnthem);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void StageRenderer_RendersLogoHoldSilenceAndLowerThirdToBitmap()
+    {
+        var profile = new SchoolProfile
+        {
+            SchoolName = "Atatürk Anadolu Lisesi",
+            Motto = "Bilim ve Kültürle Geleceğe"
+        };
+
+        using var holdBmp = StageRenderer.RenderLogoHoldBitmap(profile, "29 EKİM TÖRENİ", "Hoş Geldiniz", 640, 360);
+        Assert.Equal(640, holdBmp.Width);
+        Assert.Equal(360, holdBmp.Height);
+
+        using var silBmp = StageRenderer.RenderSilenceOrAnthemBitmap(profile, isAnthemPhase: false, 45, 60, 640, 360);
+        Assert.Equal(640, silBmp.Width);
+
+        using var antBmp = StageRenderer.RenderSilenceOrAnthemBitmap(profile, isAnthemPhase: true, 0, 60, 640, 360);
+        Assert.Equal(640, antBmp.Width);
+
+        using (var canvas = new SKCanvas(holdBmp))
+        {
+            StageRenderer.DrawLowerThirdOverlay(canvas, holdBmp.Width, holdBmp.Height, "Ahmet Yılmaz", "Okul Müdürü");
+        }
+        var png = ImageProcessor.EncodePng(holdBmp);
+        Assert.True(png.Length > 2000);
+    }
+
+    [Fact]
+    public void TabularImportHelper_ParsesCsvTsvAndXlsx_ForStudentsAndTeachers()
+    {
+        var csv = "Sınıf;No;Ad Soyad\n9-A;101;Zeynep Kaya\n102\tMehmet Demir\t10-B\n";
+        var parsedRows = TabularImportHelper.ParseDelimitedText(csv);
+        Assert.Equal(3, parsedRows.Count);
+        Assert.True(TabularImportHelper.LooksLikeHeaderRow(parsedRows[0]));
+
+        var studentsFromCsv = ExamSeatingSolver.ParseStudentsFromRows(parsedRows);
+        Assert.Equal(2, studentsFromCsv.Count);
+        Assert.Equal("9-A", studentsFromCsv[0].ClassName);
+        Assert.Equal("Zeynep Kaya", studentsFromCsv[0].Name);
+        Assert.Equal("10-B", studentsFromCsv[1].ClassName);
+        Assert.Equal("102", studentsFromCsv[1].Number);
+
+        var teacherRows = TabularImportHelper.ParseDelimitedText("Öğretmen;Branş;Günlük Maks\nAhmet Yılmaz;Matematik;6\nAyşe Demir;Türkçe;5");
+        var teachers = OkulTorenStudio.Core.Timetable.TimetableDataset.ParseTeachersFromRows(teacherRows);
+        Assert.Equal(2, teachers.Count);
+        Assert.Equal("Matematik", teachers[0].Branch);
+        Assert.Equal(5, teachers[1].MaxDailyHours);
+
+        // Build a minimal real .xlsx ZIP testing sharedStrings, inlineStr, numeric <v>, and sparse r="C2"
+        var xlsxPath = Path.Combine(Path.GetTempPath(), $"test_import_{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            using (var fs = new FileStream(xlsxPath, FileMode.Create, FileAccess.Write))
+            using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                static void WriteXml(System.IO.Compression.ZipArchive z, string entry, string content)
+                {
+                    var e = z.CreateEntry(entry);
+                    using var sw = new StreamWriter(e.Open(), System.Text.Encoding.UTF8);
+                    sw.Write(content);
+                }
+
+                WriteXml(zip, "[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>");
+                WriteXml(zip, "xl/sharedStrings.xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
+                    "<si><t>Sınıf</t></si><si><t>No</t></si><si><t>Ad Soyad</t></si><si><t>11-A</t></si><si><t>Ali Öztürk</t></si></sst>");
+                WriteXml(zip, "xl/worksheets/sheet1.xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" +
+                    "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c></row>" +
+                    "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>3</v></c><c r=\"C2\" t=\"inlineStr\"><is><t>Ali Öztürk</t></is></c></row>" +
+                    "<row r=\"3\"><c r=\"A3\" t=\"inlineStr\"><is><t>12-A</t></is></c><c r=\"B3\"><v>305</v></c><c r=\"C3\" t=\"s\"><v>4</v></c></row>" +
+                    "</sheetData></worksheet>");
+            }
+
+            var xlsxRows = TabularImportHelper.ReadRowsFromFile(xlsxPath);
+            Assert.Equal(3, xlsxRows.Count);
+            Assert.Equal(3, xlsxRows[1].Length); // Sparse C2 expands row to index 2
+            Assert.Equal(string.Empty, xlsxRows[1][1]);
+            Assert.Equal("Ali Öztürk", xlsxRows[1][2]);
+            Assert.Equal("305", xlsxRows[2][1]);
+
+            var parsedXlsxStudents = ExamSeatingSolver.ParseStudentsFromRows(xlsxRows);
+            Assert.Equal(2, parsedXlsxStudents.Count);
+            Assert.Equal("11-A", parsedXlsxStudents[0].ClassName);
+            Assert.Equal(12, parsedXlsxStudents[1].GradeLevel);
+        }
+        finally
+        {
+            if (File.Exists(xlsxPath)) File.Delete(xlsxPath);
+        }
+    }
+
+    [Fact]
+    public void TimetableSolver_RoomConstraints_JsonSerialization_AndInteractiveSwap()
+    {
+        var ds = new OkulTorenStudio.Core.Timetable.TimetableDataset
+        {
+            Title = "Test Ders Programı",
+            NumDays = 5,
+            HoursPerDay = 4,
+            Classes = new List<string> { "9-A", "9-B" },
+            Rooms = new List<string> { "Fizik Lab" },
+            Teachers = new List<OkulTorenStudio.Core.Timetable.TimetableTeacher>
+            {
+                new() { Id = "t1", Name = "Ahmet Hoca", Branch = "Fizik", ClosedSlots = { (0, 0) }, MaxDailyHours = 4 },
+                new() { Id = "t2", Name = "Ayşe Hoca", Branch = "Kimya", MaxDailyHours = 4 }
+            },
+            Courses = new List<OkulTorenStudio.Core.Timetable.TimetableCourse>
+            {
+                new() { ClassName = "9-A", SubjectName = "Fizik", TeacherId = "t1", RoomName = "Fizik Lab", WeeklyHours = 2, BlockSize = 1 },
+                new() { ClassName = "9-B", SubjectName = "Kimya", TeacherId = "t2", RoomName = "Fizik Lab", WeeklyHours = 2, BlockSize = 1 }
+            }
+        };
+
+        var ttPath = Path.Combine(Path.GetTempPath(), $"test_{Guid.NewGuid():N}.ttproj");
+        try
+        {
+            Assert.True(OkulTorenStudio.Core.Timetable.TimetableDataset.SaveToFile(ds, ttPath, out _));
+            Assert.True(OkulTorenStudio.Core.Timetable.TimetableDataset.LoadFromFile(ttPath, out var loaded, out _));
+            Assert.Contains((0, 0), loaded.Teachers[0].ClosedSlots);
+            Assert.Contains("Fizik Lab", loaded.Rooms);
+
+            var sol = OkulTorenStudio.Core.Timetable.TimetableSolver.Solve(loaded);
+            Assert.True(sol.Success);
+
+            // Same room cannot be occupied simultaneously at any (Day, Hour)
+            var roomCollisions = sol.Placements
+                .Where(p => !string.IsNullOrWhiteSpace(p.RoomName))
+                .GroupBy(p => (p.RoomName, p.Day, p.Hour))
+                .Any(g => g.Count() > 1);
+            Assert.False(roomCollisions);
+
+            var p9A = sol.Placements.First(p => p.ClassName == "9-A");
+            // Moving t1 into closed slot (0,0) must fail
+            Assert.False(OkulTorenStudio.Core.Timetable.TimetableSolver.TrySwapOrMoveSlot(
+                loaded, sol, "9-A", p9A.Day, p9A.Hour, 0, 0, out _));
+
+            // Find a slot in 9-A that does not collide with room or teacher and isn't (0,0)
+            var validTarget = Enumerable.Range(0, loaded.NumDays)
+                .SelectMany(d => Enumerable.Range(0, loaded.HoursPerDay).Select(h => (d, h)))
+                .First(s => (s.d, s.h) != (0, 0)
+                         && !sol.Placements.Any(p => p.Day == s.d && p.Hour == s.h));
+
+            Assert.True(OkulTorenStudio.Core.Timetable.TimetableSolver.TrySwapOrMoveSlot(
+                loaded, sol, "9-A", p9A.Day, p9A.Hour, validTarget.d, validTarget.h, out _));
+            Assert.Contains(sol.Placements, p => p.ClassName == "9-A" && p.Day == validTarget.d && p.Hour == validTarget.h);
+        }
+        finally
+        {
+            if (File.Exists(ttPath)) File.Delete(ttPath);
+        }
+    }
+
+    [Fact]
+    public void ExamSeatingSolver_BulkParseAndManualSeatSwap_WorkCorrectly()
+    {
+        var raw = "Sınıf\tNo\tAd Soyad\n9-A\t101\tAyşe Yılmaz\n102\tMehmet Demir\t10-B\n11-C;103;Zeynep Kaya";
+        var students = ExamSeatingSolver.ParseStudentsFromBulkText(raw);
+        Assert.Equal(3, students.Count);
+        Assert.Equal("9-A", students[0].ClassName);
+        Assert.Equal(10, students[1].GradeLevel);
+        Assert.Equal("11-C", students[2].ClassName);
+
+        var ds = ExamSeatingDataset.CreateSample();
+        var res = ExamSeatingSolver.Solve(ds.Halls, ds.Students);
+        Assert.True(res.Success);
+        var hall = ds.Halls[0];
+        var door = res.GetDoorList(hall);
+        Assert.Equal(hall.Capacity, door.Count);
+        Assert.Equal(1, door[0].SeatOrder);
+
+        var firstBefore = door[0].Student.Number;
+        var secondBefore = door[1].Student.Number;
+        Assert.True(ExamSeatingSolver.TrySwapSeats(res, hall.Name, 0, 0, 0, 1, out _));
+
+        var doorAfter = res.GetDoorList(hall);
+        Assert.Equal(secondBefore, doorAfter[0].Student.Number);
+        Assert.Equal(firstBefore, doorAfter[1].Student.Number);
+    }
+
+    [Fact]
+    public void DutyRosterSolver_ManualSwap_EnforcesClosedDaysAndDoubleDuty()
+    {
+        var ds = DutyRosterDataset.CreateSample();
+        var path = Path.Combine(Path.GetTempPath(), $"test_{Guid.NewGuid():N}.nobetproj");
+        try
+        {
+            Assert.True(DutyRosterDataset.SaveToFile(ds, path, out _));
+            Assert.True(DutyRosterDataset.LoadFromFile(path, out var loaded, out _));
+
+            var res = DutyRosterSolver.Solve(loaded);
+            Assert.True(res.Success);
+
+            // Pick t1 (Ahmet Yılmaz, closed on Friday Day=4)
+            var t1Assign = res.Assignments.First(a => a.TeacherId == "t1");
+            Assert.NotEqual(4, t1Assign.Day);
+
+            // Moving t1 to Friday (Day=4) must fail due to ClosedDays
+            Assert.False(DutyRosterSolver.TrySwapOrMove(loaded, res, t1Assign.Day, t1Assign.Location, 4, loaded.Locations[0], out var closedErr));
+            Assert.Contains("kapalı", closedErr, StringComparison.OrdinalIgnoreCase);
+
+            // Find two teachers on different days where swapping neither violates ClosedDays nor double-duty-on-same-day
+            var secondAssign = res.Assignments.FirstOrDefault(a =>
+                a.Day != t1Assign.Day
+                && !loaded.Teachers.First(t => t.Id == a.TeacherId).ClosedDays[t1Assign.Day % 7]
+                && !loaded.Teachers.First(t => t.Id == t1Assign.TeacherId).ClosedDays[a.Day % 7]
+                && !res.Assignments.Any(x => x.TeacherId == a.TeacherId && x.Day == t1Assign.Day)
+                && !res.Assignments.Any(x => x.TeacherId == t1Assign.TeacherId && x.Day == a.Day));
+            Assert.NotNull(secondAssign);
+
+            Assert.True(DutyRosterSolver.TrySwapOrMove(loaded, res, t1Assign.Day, t1Assign.Location, secondAssign.Day, secondAssign.Location, out _));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void OfficialPdfAndDocxExporters_GenerateValidPdfAndOpenXmlDocx()
+    {
+        var bmp = new SKBitmap(4, 4);
+        bmp.Erase(SKColors.Navy);
+        using var img = SKImage.FromBitmap(bmp);
+        using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+
+        var profile = new OkulTorenStudio.Core.Config.SchoolProfile
+        {
+            SchoolName = "Atatürk Anadolu Lisesi",
+            Province = "Ankara",
+            District = "Çankaya",
+            PrincipalName = "Ahmet Yılmaz",
+            PrincipalTitle = "Okul Müdürü",
+            AcademicYear = "2026-2027",
+            LogoBase64 = Convert.ToBase64String(data.ToArray())
+        };
+
+        var builtIns = PetitionStore.CreateBuiltInTemplates();
+        Assert.True(builtIns.Count >= 10);
+        var (hdr, body) = builtIns[0].RenderParts(profile.BuildDefaultPetitionValues());
+        Assert.Contains("Atatürk Anadolu Lisesi", hdr);
+
+        var dir = Path.Combine(Path.GetTempPath(), $"ot_phase3_exp_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var pdf1 = Path.Combine(dir, "dilekce.pdf");
+            var pdf2 = Path.Combine(dir, "ders.pdf");
+            var pdf3 = Path.Combine(dir, "sinav.pdf");
+            var pdf4 = Path.Combine(dir, "nobet.pdf");
+            var docx1 = Path.Combine(dir, "dilekce.docx");
+            var docx2 = Path.Combine(dir, "nobet.docx");
+
+            var ttDs = OkulTorenStudio.Core.Timetable.TimetableDataset.CreateSample();
+            var ttSol = OkulTorenStudio.Core.Timetable.TimetableSolver.Solve(ttDs);
+            var exDs = ExamSeatingDataset.CreateSample();
+            var exSol = ExamSeatingSolver.Solve(exDs.Halls, exDs.Students);
+            var duDs = DutyRosterDataset.CreateSample();
+            var duSol = DutyRosterSolver.Solve(duDs);
+
+            Assert.True(OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, "İzin Dilekçesi", hdr, body, pdf1));
+            Assert.True(OfficialDocumentPdfRenderer.ExportTimetablePdf(profile, ttDs, ttSol, "All", pdf2));
+            Assert.True(OfficialDocumentPdfRenderer.ExportExamSeatingPdf(profile, exDs, exSol, pdf3));
+            Assert.True(OfficialDocumentPdfRenderer.ExportDutyRosterPdf(profile, duDs, duSol, pdf4));
+
+            foreach (var p in new[] { pdf1, pdf2, pdf3, pdf4 })
+            {
+                var bytes = File.ReadAllBytes(p);
+                Assert.True(bytes.Length > 800);
+                Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
+            }
+
+            Assert.True(DocxExporter.ExportPetitionDocx(profile, "İzin Dilekçesi", hdr, body, docx1, out _));
+            Assert.True(DocxExporter.ExportTabularDocumentDocx(
+                profile,
+                duDs.Title,
+                duDs.EffectiveDate,
+                new[]
+                {
+                    new DocxTableSection("Nöbet Çizelgesi", "Haftalık Dağılım", new[] { "Nöbet Yeri", "Pazartesi" },
+                        new[] { (IReadOnlyList<string>)new[] { "Bahçe", "Ahmet Yılmaz\n(Matematik)" } })
+                },
+                landscape: true,
+                docx2,
+                out _));
+
+            foreach (var dx in new[] { docx1, docx2 })
+            {
+                using var zip = System.IO.Compression.ZipFile.OpenRead(dx);
+                var docEntry = zip.GetEntry("word/document.xml");
+                Assert.NotNull(docEntry);
+                using var s = docEntry!.Open();
+                var xdoc = System.Xml.Linq.XDocument.Load(s);
+                Assert.Equal("document", xdoc.Root?.Name.LocalName);
+                var xmlText = xdoc.ToString();
+                if (dx == docx2)
+                {
+                    Assert.Contains("ATATÜRK ANADOLU LİSESİ", xmlText);
+                    Assert.Contains("(Matematik)", xmlText);
+                    var ps = xdoc.Descendants().Where(el => el.Name.LocalName == "p" && el.Value.Contains("Matematik")).ToList();
+                    Assert.Single(ps);
+                }
+                else
+                {
+                    Assert.Contains("Atatürk Anadolu Lisesi", xmlText);
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void SlideRenderer_RendersAllShapesUnderlineGradientAngleAndTable()
+    {
+        var slide = SlideData.CreateBlank("Test Şekiller", PagePreset.Presentation_16_9);
+        slide.Background = new BackgroundStyle
+        {
+            Mode = BackgroundFillMode.LinearGradient,
+            PrimaryColor = "#0F172A",
+            SecondaryColor = "#1D4ED8",
+            GradientAngle = 45
+        };
+
+        int idx = 0;
+        foreach (var kind in Enum.GetValues<ShapeKind>())
+        {
+            int col = idx % 5;
+            int row = idx / 5;
+            slide.Elements.Add(new CanvasElementData
+            {
+                Name = kind.ToString(),
+                Type = ElementType.Shape,
+                ShapeKind = kind,
+                X = 60 + col * 360,
+                Y = 50 + row * 240,
+                Width = 300,
+                Height = 180,
+                FillColor = "#F59E0B",
+                StrokeColor = "#FFFFFF",
+                StrokeWidth = 4,
+                Text = kind.ToString(),
+                FontSize = 24,
+                TextColor = "#FFFFFF",
+                TextAlignment = "Center",
+                ZIndex = idx + 1
+            });
+            idx++;
+        }
+
+        slide.Elements.Add(new CanvasElementData
+        {
+            Name = "Altı Çizili Metin",
+            Type = ElementType.Text,
+            X = 80, Y = 560, Width = 800, Height = 120,
+            Rotation = -5,
+            Text = "Cumhuriyet Bayramı Kutlu Olsun",
+            FontSize = 42, Bold = true, Underline = true, TextColor = "#FFFFFF", TextAlignment = "Center", ZIndex = 20
+        });
+
+        slide.Elements.Add(new CanvasElementData
+        {
+            Name = "Tablo",
+            Type = ElementType.Table,
+            X = 80, Y = 700, Width = 1760, Height = 300,
+            FillColor = "#991B1B", StrokeColor = "#CBD5E1", StrokeWidth = 2,
+            FontSize = 24, ZIndex = 21,
+            TableCells = new List<List<string>>
+            {
+                new() { "Saat", "Etkinlik", "Görevli" },
+                new() { "09:30", "Saygı Duruşu & İstiklal Marşı", "Tüm Okul" }
+            }
+        });
+
+        using var bmp = SlideRenderer.RenderSlideToBitmap(slide, 960, 540);
+        Assert.Equal(960, bmp.Width);
+        Assert.Equal(540, bmp.Height);
+        var png = ImageProcessor.EncodePng(bmp);
+        Assert.True(png.Length > 5000);
+    }
+
+    [Fact]
+    public void SlideTemplateLibrary_CreatesValidMebCeremonyDecks()
+    {
+        var profile = new SchoolProfile
+        {
+            SchoolName = "Cumhuriyet Anadolu Lisesi",
+            PrincipalName = "Ayşe Kaya",
+            PrincipalTitle = "Okul Müdürü",
+            AcademicYear = "2026-2027"
+        };
+
+        var list = SlideTemplateLibrary.GetAvailableTemplates();
+        Assert.True(list.Count >= 6);
+
+        foreach (var tpl in list)
+        {
+            var wDeck = SlideTemplateLibrary.BuildTemplate(tpl.Id, PagePreset.Presentation_16_9, profile);
+            Assert.NotEmpty(wDeck);
+            Assert.Equal(1920, wDeck[0].Width);
+            var trCompare = System.Globalization.CultureInfo.GetCultureInfo("tr-TR").CompareInfo;
+            Assert.Contains(wDeck[0].Elements, e => trCompare.IndexOf(e.Text ?? string.Empty, "Cumhuriyet Anadolu Lisesi", System.Globalization.CompareOptions.IgnoreCase) >= 0);
+
+            var a4Deck = SlideTemplateLibrary.BuildTemplate(tpl.Id, PagePreset.Poster_A4_Portrait, profile);
+            Assert.Equal(1240, a4Deck[0].Width);
+            Assert.Equal(1754, a4Deck[0].Height);
+        }
+    }
+
+    [Fact]
+    public void PptxHandler_FullOfficePackage_RoundTripsNotesRotationShapesTablesAndMimeTypes()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"office_pptx_{Guid.NewGuid():N}.pptx");
+        try
+        {
+            using var jpgBmp = new SKBitmap(16, 16);
+            jpgBmp.Erase(SKColors.Crimson);
+            using var jpgImg = SKImage.FromBitmap(jpgBmp);
+            using var jpgData = jpgImg.Encode(SKEncodedImageFormat.Jpeg, 90);
+
+            var s = SlideData.CreateBlank("Tören Slaydı", PagePreset.Presentation_16_9);
+            s.SpeakerNotes = "Saygı duruşu anonsu yapılacak.";
+            s.Background = new BackgroundStyle { Mode = BackgroundFillMode.LinearGradient, PrimaryColor = "#1E3A8A", SecondaryColor = "#3B82F6", GradientAngle = 120 };
+            s.Elements.Add(new CanvasElementData
+            {
+                Name = "Yıldız",
+                Type = ElementType.Shape,
+                ShapeKind = ShapeKind.Star,
+                X = 120, Y = 100, Width = 240, Height = 240, Rotation = 22.5,
+                FillColor = "#F59E0B", StrokeColor = "#FFFFFF", StrokeWidth = 4,
+                Text = "100. Yıl", FontSize = 32, Bold = true, Italic = true, Underline = true, TextAlignment = "Center", ZIndex = 1
+            });
+            s.Elements.Add(new CanvasElementData
+            {
+                Name = "Tablo",
+                Type = ElementType.Table,
+                X = 420, Y = 120, Width = 900, Height = 360,
+                FillColor = "#0F172A", StrokeColor = "#CBD5E1", StrokeWidth = 2,
+                ZIndex = 2,
+                TableCells = new List<List<string>>
+                {
+                    new() { "Sıra", "Konu" },
+                    new() { "1", "Açılış Konuşması" }
+                }
+            });
+            s.Elements.Add(new CanvasElementData
+            {
+                Name = "Foto JPEG",
+                Type = ElementType.Image,
+                X = 1400, Y = 120, Width = 320, Height = 320,
+                ImageBase64 = Convert.ToBase64String(jpgData.ToArray()),
+                ZIndex = 3
+            });
+
+            Assert.True(PptxHandler.ExportPptx(new[] { s }, path, out var err), err);
+
+            using (var zip = ZipFile.OpenRead(path))
+            {
+                Assert.NotNull(zip.GetEntry("ppt/theme/theme1.xml"));
+                Assert.NotNull(zip.GetEntry("ppt/slideMasters/slideMaster1.xml"));
+                Assert.NotNull(zip.GetEntry("ppt/slideLayouts/slideLayout1.xml"));
+                Assert.NotNull(zip.GetEntry("ppt/notesSlides/notesSlide1.xml"));
+                Assert.NotNull(zip.GetEntry("ppt/media/image1.jpg"));
+            }
+
+            Assert.True(PptxHandler.ImportPptx(path, out var imported, out err), err);
+            Assert.Single(imported);
+            var rs = imported[0];
+            Assert.Equal("Saygı duruşu anonsu yapılacak.", rs.SpeakerNotes);
+            Assert.Equal(BackgroundFillMode.LinearGradient, rs.Background.Mode);
+
+            var star = Assert.Single(rs.Elements, e => e.ShapeKind == ShapeKind.Star);
+            Assert.InRange(star.Rotation, 22.0, 23.0);
+            Assert.True(star.Italic);
+            Assert.True(star.Underline);
+            Assert.Equal("Center", star.TextAlignment);
+
+            var tbl = Assert.Single(rs.Elements, e => e.Type == ElementType.Table);
+            Assert.Equal(2, tbl.TableCells.Count);
+            Assert.Equal("Açılış Konuşması", tbl.TableCells[1][1]);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ImageProcessor_CropCustomBgKeyPreviewScaleAndCheckerboard_Work()
+    {
+        using var bmp = new SKBitmap(200, 100, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        using (var c = new SKCanvas(bmp))
+        {
+            c.Clear(new SKColor(0x00, 0xAA, 0x44));
+            using var p = new SKPaint { Color = SKColors.Red };
+            c.DrawRect(40, 20, 120, 60, p);
+        }
+
+        using var preview = ImageProcessor.CreatePreviewCopy(bmp, 100);
+        Assert.Equal(100, preview.Width);
+        Assert.Equal(50, preview.Height);
+
+        using var outBmp = ImageProcessor.ApplyAdjustments(bmp, new PhotoAdjustments
+        {
+            CropLeft = 0.1,
+            CropTop = 0.1,
+            CropRight = 0.9,
+            CropBottom = 0.9,
+            RemoveBackground = true,
+            CustomBgKeyColorHex = "#00AA44",
+            BgTolerance = 25
+        });
+
+        Assert.Equal(160, outBmp.Width);
+        Assert.Equal(80, outBmp.Height);
+        Assert.Equal(0, outBmp.GetPixel(0, 0).Alpha);
+        Assert.Equal(255, outBmp.GetPixel(outBmp.Width / 2, outBmp.Height / 2).Alpha);
+
+        using var checker = ImageProcessor.RenderWithCheckerboard(outBmp, 10);
+        Assert.Equal(255, checker.GetPixel(0, 0).Alpha);
+        Assert.NotEqual(checker.GetPixel(0, 0), checker.GetPixel(12, 0));
+    }
+
+    [Fact]
+    public void MediaDownloadEngine_ClipTrimSectionValidationAndArgs_Work()
+    {
+        Assert.True(MediaDownloadEngine.TryBuildDownloadSection("00:15", "01:30", out var s1, out _));
+        Assert.Equal("*00:15-01:30", s1);
+
+        Assert.True(MediaDownloadEngine.TryBuildDownloadSection("45", "", out var s2, out _));
+        Assert.Equal("*00:45-inf", s2);
+
+        Assert.False(MediaDownloadEngine.TryBuildDownloadSection("02:00", "01:00", out _, out _));
+        Assert.False(MediaDownloadEngine.TryBuildDownloadSection("abc", "10", out _, out _));
+
+        var req = new MediaDownloadRequest
+        {
+            Url = "https://example.com/v",
+            Format = MediaDownloadFormat.Mp3Audio,
+            ClipStartTime = "00:10",
+            ClipEndTime = "00:35"
+        };
+        var args = MediaDownloadEngine.BuildYtDlpArguments(req, "/usr/bin/ffmpeg");
+        int idx = args.IndexOf("--download-sections");
+        Assert.True(idx >= 0);
+        Assert.Equal("*00:10-00:35", args[idx + 1]);
+        Assert.Contains("--force-keyframes-at-cuts", args);
+    }
+
+    [Fact]
+    public void QrCodeEncoder_CenterLogo_RendersToBitmapAndSvg()
+    {
+        var qr = QrCodeEncoder.EncodeText("https://www.meb.gov.tr");
+        Assert.True(qr.IsValid);
+
+        using var logoBmp = new SKBitmap(24, 24);
+        logoBmp.Erase(SKColors.Crimson);
+        var logoBytes = ImageProcessor.EncodePng(logoBmp);
+        var logoB64 = Convert.ToBase64String(logoBytes);
+
+        using var outBmp = QrCodeEncoder.RenderToBitmap(qr, 400, 4, "#0F172A", "#FFFFFF", "Okul Web", logoBytes, 0.20);
+        var centerPx = outBmp.GetPixel(200, 200);
+        Assert.Equal(SKColors.Crimson.Red, centerPx.Red);
+
+        var svg = QrCodeEncoder.RenderToSvg(qr, "#0F172A", "#FFFFFF", 4, logoB64, 0.20);
+        Assert.Contains("<rect", svg);
+        Assert.Contains("data:image/png;base64,", svg);
     }
 }

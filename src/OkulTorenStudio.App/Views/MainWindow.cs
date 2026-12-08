@@ -9,6 +9,8 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Audio;
+using OkulTorenStudio.Core.Ceremony;
+using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Models;
 
@@ -23,16 +25,22 @@ public class MainWindow : Window
     private readonly ComboBox _themeCombo = new() { MinWidth = 152 };
     private readonly TextBlock _statusText = new() { Text = "Hazır — Otomatik yedekleme etkin (.NET 8)", FontSize = 12, Classes = { "muted" } };
     private readonly DispatcherTimer _autoSaveTimer;
+    private readonly DispatcherTimer _uiStatusTimer;
     private readonly List<string> _recentFiles = new();
 
+    private AppSettings _settings = new();
+    private SchoolProfile _schoolProfile = new();
     private TrayIcon? _trayIcon;
+    private bool _trayRegistered;
+    private bool _syncingSettings;
     private bool _forceQuit;
     private bool _closingConfirmed;
+    private int _trayTickCounter;
     private int _designCounter, _photoCounter, _mediaCounter, _ttCounter, _petCounter, _examCounter, _dutyCounter, _qrCounter;
 
     public MainWindow()
     {
-        Title = "OkulTorenStudio v2.5.0 (.NET 8)";
+        Title = "OkulTorenStudio v2.6.0 (.NET 8)";
         Width = 1520;
         Height = 910;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -45,16 +53,45 @@ public class MainWindow : Window
         }
         catch { }
 
-        _bell.StartMonitoring();
-        _bell.BellTriggered += (title, isEntry, audioPath) => Dispatcher.UIThread.Post(() =>
+        _settings = AppSettingsStore.Load();
+        _schoolProfile = SchoolProfileStore.Load();
+
+        int savedThemeIdx = Math.Clamp(_settings.ThemeIndex, 0, (int)AppTheme.WarmPaper);
+        ThemeManager.ApplyTheme((AppTheme)savedThemeIdx);
+
+        if (!Program.IsDuplicateInstance)
         {
-            var kind = isEntry ? "Giriş Zili" : "Çıkış Zili";
-            if (!string.IsNullOrEmpty(audioPath))
-                _audio.PlayFile(audioPath, $"{title} — {kind}");
-            else
-                _statusText.Text = $"{title} ({kind}) saati geldi ancak zil ses dosyası seçilmemiş.";
-        });
-        _audio.StatusChanged += (msg, _) => Dispatcher.UIThread.Post(() => _statusText.Text = msg);
+            BellSoundSynthesizer.EnsureBuiltInSounds();
+            bool hadBellConfig = File.Exists(BellScheduleEngine.GetConfigPath());
+            _bell.Plan.EnsureInitializedWithDefaults();
+            if (!hadBellConfig)
+            {
+                _bell.SaveToDisk();
+            }
+
+            _audio.VolumePercent = _bell.Plan.VolumePercent;
+            _bell.StartMonitoring();
+            _bell.BellEventTriggered += ev => Dispatcher.UIThread.Post(() =>
+            {
+                var kindLabel = ev.Kind switch
+                {
+                    BellKind.StudentEntry => "Öğrenci Giriş",
+                    BellKind.TeacherEntry => "Öğretmen Giriş",
+                    BellKind.Exit => "Çıkış / Teneffüs",
+                    _ => "Özel Zil"
+                };
+
+                if (!string.IsNullOrWhiteSpace(ev.AudioPath))
+                {
+                    _audio.PlayFile(ev.AudioPath, $"{ev.Title} — {kindLabel}", _bell.Plan.VolumePercent, _bell.Plan.MaxBellDurationSeconds);
+                }
+                else
+                {
+                    _statusText.Text = $"{ev.Title} ({kindLabel}, {ev.ScheduledTime}) saati geldi ancak zil ses dosyası seçilmemiş.";
+                }
+            });
+            _audio.StatusChanged += (msg, _) => Dispatcher.UIThread.Post(() => _statusText.Text = msg);
+        }
 
         var root = new DockPanel();
 
@@ -70,6 +107,7 @@ public class MainWindow : Window
         var newTabMenu = new ContextMenu();
         newTabMenu.ItemsSource = new Control[]
         {
+            MakeMenuItem("Tören ve Sahne Masası (Operatör Konsolu)", () => OpenCeremonyConsoleTab()),
             MakeMenuItem("Sunum / Tasarım Sekmesi", () => OpenNewDesignTab(PagePreset.Presentation_16_9)),
             MakeMenuItem("A4 Afiş / Belge Sekmesi", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş")),
             MakeMenuItem("Fotoğraf Editörü Sekmesi", () => OpenNewPhotoEditorTab()),
@@ -80,18 +118,25 @@ public class MainWindow : Window
             MakeMenuItem("Dilekçe Taslağı Sekmesi", () => OpenNewPetitionTab()),
             MakeMenuItem("Kelebek Sınav Planı Sekmesi", () => OpenNewExamSeatingTab()),
             MakeMenuItem("Nöbet Çizelgesi Sekmesi", () => OpenNewDutyRosterTab()),
-            MakeMenuItem("QR Kod Oluşturucu Sekmesi", () => OpenNewQrCodeTab())
+            MakeMenuItem("QR Kod Oluşturucu Sekmesi", () => OpenNewQrCodeTab()),
+            new Separator(),
+            MakeMenuItem("Okul Profili ve USB Yedekleme", () => OpenSchoolProfileTab())
         };
         btnNewTab.Click += (_, _) => newTabMenu.Open(btnNewTab);
         DockPanel.SetDock(btnNewTab, Dock.Left);
 
+        _syncingSettings = true;
         for (int i = 0; i <= (int)AppTheme.WarmPaper; i++)
             _themeCombo.Items.Add(ThemeManager.GetDisplayName((AppTheme)i));
-        _themeCombo.SelectedIndex = 0;
+        _themeCombo.SelectedIndex = savedThemeIdx;
+        _syncingSettings = false;
+
         _themeCombo.SelectionChanged += (_, _) =>
         {
-            if (_themeCombo.SelectedIndex >= 0)
-                ThemeManager.ApplyTheme((AppTheme)_themeCombo.SelectedIndex);
+            if (_syncingSettings || _themeCombo.SelectedIndex < 0) return;
+            ThemeManager.ApplyTheme((AppTheme)_themeCombo.SelectedIndex);
+            _settings.ThemeIndex = _themeCombo.SelectedIndex;
+            AppSettingsStore.Save(_settings);
         };
         DockPanel.SetDock(_themeCombo, Dock.Right);
 
@@ -115,10 +160,18 @@ public class MainWindow : Window
         Content = root;
 
         // Wire HomeView events
+        _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
+        _homeView.RoleFilterChanged += role =>
+        {
+            _settings.RoleFilter = role;
+            AppSettingsStore.Save(_settings);
+        };
+        _homeView.OpenSchoolProfileRequested += () => OpenSchoolProfileTab();
         _homeView.OpenExternalFileRequested += () => _ = OpenExternalFileDialogAsync();
         _homeView.OpenProjectRequested += () => _ = OpenProjectDialogAsync();
         _homeView.OpenRecentFileRequested += p => _ = OpenFileByPathAsync(p);
         _homeView.ClearRecentFilesRequested += ClearRecentFiles;
+        _homeView.NewCeremonyConsoleRequested += () => OpenCeremonyConsoleTab();
         _homeView.NewPresentationRequested += () => OpenNewDesignTab(PagePreset.Presentation_16_9);
         _homeView.NewPosterA4Requested += () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş");
         _homeView.NewPhotoEditorRequested += () => OpenNewPhotoEditorTab();
@@ -151,18 +204,43 @@ public class MainWindow : Window
         _autoSaveTimer.Tick += (_, _) => PerformAutoSaveBackup();
         _autoSaveTimer.Start();
 
+        // 1s Live Status Strip + Tray Tooltip Timer
+        _uiStatusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _uiStatusTimer.Tick += (_, _) => RefreshLiveStatus();
+        _uiStatusTimer.Start();
+
         SetupTrayIcon();
         LoadRecentFiles();
+        RefreshLiveStatus();
 
         Opened += async (_, _) =>
         {
+            if (Program.IsDuplicateInstance)
+            {
+                await UiHelpers.ShowInfoAsync(this, "Uygulama Zaten Açık",
+                    "OkulTorenStudio zaten çalışıyor (sistem tepsisini veya açık pencereyi kontrol edin).\nİkinci zil motorunu önlemek için bu pencere kapatılacaktır.");
+                _forceQuit = true;
+                _closingConfirmed = true;
+                Close();
+                return;
+            }
+
             if (!string.IsNullOrEmpty(Program.ScreenshotOutDir))
             {
                 await CaptureScreenshotsAsync(Program.ScreenshotOutDir);
+                return;
             }
-            else
+
+            await CheckAutoSaveRecoveryAsync();
+
+            if (!string.IsNullOrEmpty(Program.StartupFilePath))
             {
-                await CheckAutoSaveRecoveryAsync();
+                await OpenFileByPathAsync(Program.StartupFilePath);
+            }
+
+            if (Program.StartMinimizedToTray && _trayRegistered && _bell.Plan.Active)
+            {
+                Hide();
             }
         };
 
@@ -174,12 +252,13 @@ public class MainWindow : Window
         var fileMenu = new MenuItem { Header = "_Dosya" };
         fileMenu.ItemsSource = new Control[]
         {
+            MakeMenuItem("Tören ve Sahne Masası", () => OpenCeremonyConsoleTab()),
             MakeMenuItem("Yeni Sunum / Tasarım", () => OpenNewDesignTab(PagePreset.Presentation_16_9)),
             MakeMenuItem("Yeni A4 Afiş / Belge", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş")),
             MakeMenuItem("Fotoğraf Editörü", () => OpenNewPhotoEditorTab()),
             MakeMenuItem("Video ve Ses İndirici", () => OpenNewMediaDownloaderTab()),
             new Separator(),
-            MakeMenuItem("Dosya Aç (PPTX / Görsel / .toren)...", () => _ = OpenExternalFileDialogAsync()),
+            MakeMenuItem("Dosya Aç (PPTX / Görsel / .toren / .torenpak)...", () => _ = OpenExternalFileDialogAsync()),
             MakeMenuItem("Projeyi Kaydet (Ctrl+S)", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, false); }),
             MakeMenuItem("Projeyi Farklı Kaydet (Ctrl+Shift+S)...", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, true); }),
             new Separator(),
@@ -190,16 +269,25 @@ public class MainWindow : Window
         themeMenu.ItemsSource = Enum.GetValues<AppTheme>().Select(t => MakeMenuItem(ThemeManager.GetDisplayName(t), () =>
         {
             _themeCombo.SelectedIndex = (int)t;
-            ThemeManager.ApplyTheme(t);
         })).ToList();
 
         var presMenu = new MenuItem { Header = "_Sunum" };
         presMenu.ItemsSource = new[]
         {
+            MakeMenuItem("Tören ve Sahne Masasını Aç", () => OpenCeremonyConsoleTab()),
             MakeMenuItem("Sunumu Başlat (F5)", () => { if (ActiveDesignView() is { } ed) LaunchPresentation(ed, ed.CurrentSlideIndex); })
         };
 
-        return new Menu { ItemsSource = new[] { fileMenu, themeMenu, presMenu } };
+        var settingsMenu = new MenuItem { Header = "_Ayarlar" };
+        settingsMenu.ItemsSource = new Control[]
+        {
+            MakeMenuItem("Okul Profili ve Logo", () => OpenSchoolProfileTab()),
+            MakeMenuItem("Taşınabilir Mod / USB Yedekleme", () => OpenSchoolProfileTab()),
+            new Separator(),
+            MakeMenuItem("Ders ve Zil Planı", () => OpenNewBellScheduleTab())
+        };
+
+        return new Menu { ItemsSource = new[] { fileMenu, themeMenu, presMenu, settingsMenu } };
     }
 
     private static MenuItem MakeMenuItem(string header, Action onClick)
@@ -236,7 +324,21 @@ public class MainWindow : Window
             if (!await ConfirmCloseDesignAsync(ed)) return;
             RemoveRecoveryFile(ed);
         }
+        if (tab.Content is IDisposable disp)
+        {
+            disp.Dispose();
+        }
         _tabs.Items.Remove(tab);
+    }
+
+    public CeremonyConsoleView OpenCeremonyConsoleTab()
+    {
+        foreach (var item in _tabs.Items.OfType<TabItem>())
+            if (item.Content is CeremonyConsoleView existing) { _tabs.SelectedItem = item; return existing; }
+
+        var v = new CeremonyConsoleView(() => ActiveDesignView()?.ExportSlides() ?? new List<SlideData>());
+        AddClosableTab("Tören & Sahne Masası", v);
+        return v;
     }
 
     public SlideEditorView OpenNewDesignTab(PagePreset preset = PagePreset.Presentation_16_9, string? title = null)
@@ -251,6 +353,12 @@ public class MainWindow : Window
         ed.SaveProjectRequested += () => _ = SaveDesignAsync(ed, false);
         ed.SaveProjectAsRequested += () => _ = SaveDesignAsync(ed, true);
         ed.StartPresentationRequested += idx => LaunchPresentation(ed, idx);
+        ed.SendToCeremonyConsoleRequested += () =>
+        {
+            var console = OpenCeremonyConsoleTab();
+            console.AddSlideDeckCue(ed.BaseTabTitle, ed.ExportSlides());
+            _statusText.Text = $"“{ed.BaseTabTitle}” Tören & Sahne Masası akışına eklendi.";
+        };
         return ed;
     }
 
@@ -272,17 +380,77 @@ public class MainWindow : Window
     {
         _mediaCounter++;
         var v = new MediaDownloaderView();
+        v.SendDownloadedMediaToCeremony += (path, isVideo) =>
+        {
+            var console = OpenCeremonyConsoleTab();
+            console.AddMediaCue(path, isVideo);
+            _statusText.Text = $"“{Path.GetFileName(path)}” Tören & Sahne Masası akışına eklendi.";
+        };
+        v.SendDownloadedAudioToBell += (path, slotKind) =>
+        {
+            var bellView = OpenNewBellScheduleTab();
+            bellView.AssignAudioFromExternal(path, slotKind);
+            _statusText.Text = $"“{Path.GetFileName(path)}” Ders ve Zil Planı sekmesine aktarıldı.";
+        };
         AddClosableTab(_mediaCounter == 1 ? "Video / Ses İndirici" : $"Video / Ses İndirici {_mediaCounter}", v);
         return v;
     }
 
     public BellScheduleView OpenNewBellScheduleTab()
     {
-        foreach (TabItem item in _tabs.Items)
+        foreach (var item in _tabs.Items.OfType<TabItem>())
             if (item.Content is BellScheduleView existing) { _tabs.SelectedItem = item; return existing; }
         var v = new BellScheduleView(_audio, _bell);
         AddClosableTab("Ders ve Zil Planı", v);
         return v;
+    }
+
+    public SchoolProfileView OpenSchoolProfileTab()
+    {
+        foreach (var item in _tabs.Items.OfType<TabItem>())
+            if (item.Content is SchoolProfileView existing) { _tabs.SelectedItem = item; return existing; }
+
+        var v = new SchoolProfileView();
+        v.ProfileSaved += profile =>
+        {
+            _schoolProfile = profile;
+            RefreshLiveStatus();
+            _statusText.Text = $"Okul profili güncellendi: {profile.SchoolName}";
+        };
+        v.PortableModeChanged += () =>
+        {
+            RefreshLiveStatus();
+            _statusText.Text = "Taşınabilir (USB) veri modu etkinleştirildi.";
+        };
+        v.BackupRestored += OnBackupRestored;
+
+        AddClosableTab("Okul Profili & Yedek", v);
+        return v;
+    }
+
+    private void OnBackupRestored()
+    {
+        _schoolProfile = SchoolProfileStore.Load();
+        _settings = AppSettingsStore.Load();
+        _bell.LoadFromDisk();
+        _bell.Plan.EnsureInitializedWithDefaults();
+        _audio.VolumePercent = _bell.Plan.VolumePercent;
+
+        int themeIdx = Math.Clamp(_settings.ThemeIndex, 0, (int)AppTheme.WarmPaper);
+        _syncingSettings = true;
+        _themeCombo.SelectedIndex = themeIdx;
+        _syncingSettings = false;
+        ThemeManager.ApplyTheme((AppTheme)themeIdx);
+        _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
+
+        foreach (var item in _tabs.Items.OfType<TabItem>())
+        {
+            if (item.Content is BellScheduleView bv) bv.ReloadFromEngine();
+        }
+
+        LoadRecentFiles();
+        RefreshLiveStatus();
+        _statusText.Text = "Yedek paketi başarıyla geri yüklendi.";
     }
 
     public TimetableView OpenNewTimetableTab()
@@ -334,14 +502,14 @@ public class MainWindow : Window
     private SlideEditorView? ActiveDesignView()
     {
         if (_tabs.SelectedItem is TabItem cur && cur.Content is SlideEditorView ed) return ed;
-        foreach (TabItem item in _tabs.Items)
+        foreach (var item in _tabs.Items.OfType<TabItem>())
             if (item.Content is SlideEditorView first) return first;
         return null;
     }
 
     private void SelectTabFor(Control content)
     {
-        foreach (TabItem item in _tabs.Items)
+        foreach (var item in _tabs.Items.OfType<TabItem>())
             if (item.Content == content) { _tabs.SelectedItem = item; break; }
     }
 
@@ -359,8 +527,8 @@ public class MainWindow : Window
 
     private async Task OpenExternalFileDialogAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Dosya Aç (PPTX / Görsel / Proje)",
-            ("Tüm Desteklenenler", new[] { "*.toren", "*.pptx", "*.png", "*.jpg", "*.jpeg", "*.bmp" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Dosya Aç (PPTX / Görsel / Proje / Tören Paketi)",
+            ("Tüm Desteklenenler", new[] { "*.toren", "*.torenpak", "*.pptx", "*.png", "*.jpg", "*.jpeg", "*.bmp" }));
         if (!string.IsNullOrEmpty(path)) await OpenFileByPathAsync(path);
     }
 
@@ -378,6 +546,17 @@ public class MainWindow : Window
             return;
         }
         var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".torenpak")
+        {
+            if (CeremonyPackageSerializer.LoadPackage(path, out var rundown, out _, out var err))
+            {
+                OpenCeremonyConsoleTab().LoadRundown(rundown, path);
+                RecordRecentFile(path);
+                _statusText.Text = $"Tören paketi açıldı: {Path.GetFileName(path)}";
+            }
+            else await UiHelpers.ShowInfoAsync(this, "Tören Paketi Hatası", err);
+            return;
+        }
         if (ext == ".toren")
         {
             if (ProjectSerializer.LoadProject(path, out var proj, out var err))
@@ -470,7 +649,7 @@ public class MainWindow : Window
     private void PerformAutoSaveBackup()
     {
         int count = 0;
-        foreach (TabItem item in _tabs.Items)
+        foreach (var item in _tabs.Items.OfType<TabItem>())
         {
             if (item.Content is SlideEditorView ed && ed.IsModified)
             {
@@ -508,8 +687,27 @@ public class MainWindow : Window
         }
     }
 
+    private void RefreshLiveStatus()
+    {
+        var now = DateTime.Now;
+        var next = _bell.GetNextBell(now);
+        _homeView.UpdateStatusStrip(_schoolProfile, AppStoragePaths.IsPortableMode, _bell.Plan.Active, next);
+
+        _trayTickCounter++;
+        if (_trayIcon is not null && _trayRegistered && _trayTickCounter % 15 == 1)
+        {
+            if (!_bell.Plan.Active)
+                _trayIcon.ToolTipText = "OkulTorenStudio — Zil Devre Dışı";
+            else if (next is not null)
+                _trayIcon.ToolTipText = $"OkulTorenStudio — Sıradaki: {next.Title} ({next.TriggerAt:HH:mm})";
+            else
+                _trayIcon.ToolTipText = "OkulTorenStudio — Zil Etkin";
+        }
+    }
+
     private void SetupTrayIcon()
     {
+        if (Program.IsDuplicateInstance || Application.Current is null) return;
         try
         {
             using var s = AssetLoader.Open(new Uri("avares://OkulTorenStudio/Assets/app_icon.png"));
@@ -517,19 +715,35 @@ public class MainWindow : Window
             {
                 Icon = new WindowIcon(s),
                 ToolTipText = "OkulTorenStudio — Zil ve Okul Stüdyosu",
+                IsVisible = true,
                 Menu = new NativeMenu
                 {
                     Items =
                     {
-                        CreateNativeItem("Uygulamayı Göster", () => { Show(); WindowState = WindowState.Normal; Activate(); }),
+                        CreateNativeItem("Uygulamayı Göster", RestoreFromTray),
+                        CreateNativeItem("Ders ve Zil Planı", () => { RestoreFromTray(); OpenNewBellScheduleTab(); }),
                         CreateNativeItem("Sesi Durdur", () => _audio.StopAll()),
+                        new NativeMenuItemSeparator(),
                         CreateNativeItem("Tamamen Çıkış", () => { _forceQuit = true; Close(); })
                     }
                 }
             };
-            _trayIcon.Clicked += (_, _) => { Show(); WindowState = WindowState.Normal; Activate(); };
+            _trayIcon.Clicked += (_, _) => RestoreFromTray();
+
+            TrayIcon.SetIcons(Application.Current, new TrayIcons { _trayIcon });
+            _trayRegistered = true;
         }
-        catch { }
+        catch
+        {
+            _trayRegistered = false;
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
     }
 
     private static NativeMenuItem CreateNativeItem(string header, Action act)
@@ -541,7 +755,7 @@ public class MainWindow : Window
 
     private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (!_forceQuit && _bell.Plan.Active && _trayIcon is not null)
+        if (!_forceQuit && _bell.Plan.Active && _trayRegistered && _settings.MinimizeToTrayWhenBellActive)
         {
             e.Cancel = true;
             Hide();
@@ -569,8 +783,19 @@ public class MainWindow : Window
         }
 
         _autoSaveTimer.Stop();
+        _uiStatusTimer.Stop();
+
+        foreach (var item in _tabs.Items.OfType<TabItem>())
+        {
+            if (item.Content is IDisposable disp) disp.Dispose();
+        }
+
         _bell.Dispose();
         _audio.Dispose();
+        if (Application.Current is not null && _trayRegistered)
+        {
+            try { TrayIcon.SetIcons(Application.Current, new TrayIcons()); } catch { }
+        }
         _trayIcon?.Dispose();
     }
 
@@ -599,7 +824,7 @@ public class MainWindow : Window
         _recentFiles.Remove(path);
         _recentFiles.Insert(0, path);
         while (_recentFiles.Count > 10) _recentFiles.RemoveAt(_recentFiles.Count - 1);
-        try { File.WriteAllText(RecentFilesPath, JsonSerializer.Serialize(_recentFiles)); } catch { }
+        try { AppStoragePaths.WriteJsonAtomic(RecentFilesPath, _recentFiles); } catch { }
         _homeView.SetRecentFiles(_recentFiles);
     }
 

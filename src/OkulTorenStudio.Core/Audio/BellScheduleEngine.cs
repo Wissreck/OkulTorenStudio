@@ -1,108 +1,240 @@
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text.Json;
+using System.Globalization;
+using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
-using OkulTorenStudio.Core.Models;
 
 namespace OkulTorenStudio.Core.Audio;
 
-public class AudioEngine : IDisposable
+public static class BellTimeHelper
 {
-    private Process? _activeProcess;
-    public event Action<string, bool>? StatusChanged;
-
-    public void PlayFile(string filePath, string? displayLabel = null)
+    public static bool TryNormalizeHHmm(string? raw, out string normalized, out TimeSpan time)
     {
-        StopAll();
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        normalized = string.Empty;
+        time = TimeSpan.Zero;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        var trimmed = raw.Trim();
+        var parts = trimmed.Split(':', '.');
+        if (parts.Length != 2) return false;
+        if (parts[0].Length is < 1 or > 2 || parts[1].Length != 2) return false;
+
+        if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int hour) ||
+            !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int minute))
         {
-            StatusChanged?.Invoke("Ses dosyası bulunamadı.", false);
-            return;
+            return false;
         }
 
-        try
-        {
-            var label = string.IsNullOrWhiteSpace(displayLabel) ? Path.GetFileName(filePath) : displayLabel;
-            ProcessStartInfo psi;
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
 
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                // Uses built-in Windows PresentationCore MediaPlayer via PowerShell (supports MP3, WAV, WMA, M4A)
-                var escaped = filePath.Replace("'", "''");
-                var script =
-                    "Add-Type -AssemblyName presentationCore; " +
-                    "$p = New-Object System.Windows.Media.MediaPlayer; " +
-                    $"$p.Open([Uri]::new('{escaped}')); " +
-                    "$p.Play(); Start-Sleep -Milliseconds 600; " +
-                    "while (-not $p.NaturalDuration.HasTimeSpan -and $i -lt 20) { Start-Sleep -Milliseconds 150; $i++ }; " +
-                    "$dur = if ($p.NaturalDuration.HasTimeSpan) { [Math]::Min(600, [Math]::Ceiling($p.NaturalDuration.TimeSpan.TotalSeconds)) } else { 15 }; " +
-                    "Start-Sleep -Seconds $dur; $p.Stop(); $p.Close();";
-                psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -WindowStyle Hidden -Command \"{script}\"")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-            }
-            else
-            {
-                // Linux / Pardus: try ffplay, then paplay, then aplay
-                var player = FindLinuxPlayer();
-                if (player == "ffplay")
-                    psi = new ProcessStartInfo("ffplay", $"-nodisp -autoexit -loglevel quiet \"{filePath}\"");
-                else if (player == "paplay")
-                    psi = new ProcessStartInfo("paplay", $"\"{filePath}\"");
-                else
-                    psi = new ProcessStartInfo("aplay", $"\"{filePath}\"");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-            }
-
-            _activeProcess = Process.Start(psi);
-            StatusChanged?.Invoke($"Çalıyor: {label}", true);
-        }
-        catch (Exception ex)
-        {
-            StatusChanged?.Invoke("Ses çalma hatası: " + ex.Message, false);
-        }
+        time = new TimeSpan(hour, minute, 0);
+        normalized = $"{hour:D2}:{minute:D2}";
+        return true;
     }
 
-    public void StopAll()
+    public static string AddMinutes(string hhmm, int deltaMinutes)
     {
-        if (_activeProcess is not null)
-        {
-            try
-            {
-                if (!_activeProcess.HasExited) _activeProcess.Kill(true);
-            }
-            catch { }
-            _activeProcess.Dispose();
-            _activeProcess = null;
-            StatusChanged?.Invoke("Ses durduruldu.", false);
-        }
-    }
+        if (!TryNormalizeHHmm(hhmm, out _, out var ts))
+            return hhmm ?? "08:30";
 
-    private static string FindLinuxPlayer()
-    {
-        foreach (var cmd in new[] { "ffplay", "paplay", "aplay" })
-        {
-            var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-            foreach (var dir in pathEnv.Split(':'))
-            {
-                if (File.Exists(Path.Combine(dir, cmd))) return cmd;
-            }
-        }
-        return "aplay";
+        int total = ((int)ts.TotalMinutes + deltaMinutes) % 1440;
+        if (total < 0) total += 1440;
+        return $"{total / 60:D2}:{total % 60:D2}";
     }
-
-    public void Dispose() => StopAll();
 }
+
+public enum BellKind
+{
+    StudentEntry = 0,
+    TeacherEntry = 1,
+    Exit = 2,
+    Special = 3
+}
+
+public record BellTriggerEvent(
+    string Title,
+    BellKind Kind,
+    string AudioPath,
+    string ScheduledTime,
+    string ProfileName);
+
+public record NextBellInfo(
+    string Title,
+    BellKind Kind,
+    string KindLabel,
+    DateTime TriggerAt,
+    TimeSpan Remaining,
+    string ProfileName);
 
 public class BellPeriod
 {
     public int Number { get; set; }
     public string Title { get; set; } = "1. Ders";
     public string EntryTime { get; set; } = "08:30";
+    public string TeacherEntryTime { get; set; } = string.Empty;
     public string ExitTime { get; set; } = "09:10";
+    public bool Enabled { get; set; } = true;
+
+    public BellPeriod Clone() => new()
+    {
+        Number = Number,
+        Title = Title,
+        EntryTime = EntryTime,
+        TeacherEntryTime = TeacherEntryTime,
+        ExitTime = ExitTime,
+        Enabled = Enabled
+    };
+}
+
+public class BellProfile
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Name { get; set; } = "Normal Gün";
+    public bool[] ActiveWeekdays { get; set; } = { true, true, true, true, true, false, false };
+    public bool UseTeacherBell { get; set; } = false;
+    public int TeacherBellOffsetMinutes { get; set; } = 2;
+    public string FirstLessonStart { get; set; } = "08:30";
+    public int LessonDurationMinutes { get; set; } = 40;
+    public int BreakDurationMinutes { get; set; } = 10;
+    public int LunchAfterPeriod { get; set; } = 4;
+    public int LunchDurationMinutes { get; set; } = 45;
+    public List<BellPeriod> Periods { get; set; } = new();
+
+    public void GeneratePeriods(int count)
+    {
+        int clamped = Math.Clamp(count, 1, 16);
+        int lessonMin = Math.Clamp(LessonDurationMinutes, 10, 120);
+        int breakMin = Math.Clamp(BreakDurationMinutes, 1, 60);
+        int lunchMin = Math.Clamp(LunchDurationMinutes, 10, 180);
+        int teacherOff = Math.Clamp(TeacherBellOffsetMinutes, 1, 15);
+
+        if (!BellTimeHelper.TryNormalizeHHmm(FirstLessonStart, out var normStart, out var start))
+        {
+            normStart = "08:30";
+            start = new TimeSpan(8, 30, 0);
+        }
+        FirstLessonStart = normStart;
+
+        Periods.Clear();
+        for (int i = 1; i <= clamped; i++)
+        {
+            var entryStr = $"{start.Hours:D2}:{start.Minutes:D2}";
+            var end = start.Add(TimeSpan.FromMinutes(lessonMin));
+            if (end.Days > 0) end = new TimeSpan(end.Hours, end.Minutes, 0);
+            var exitStr = $"{end.Hours:D2}:{end.Minutes:D2}";
+
+            Periods.Add(new BellPeriod
+            {
+                Number = i,
+                Title = $"{i}. Ders",
+                EntryTime = entryStr,
+                TeacherEntryTime = BellTimeHelper.AddMinutes(entryStr, teacherOff),
+                ExitTime = exitStr,
+                Enabled = true
+            });
+
+            int gap = (LunchAfterPeriod > 0 && i == LunchAfterPeriod) ? lunchMin : breakMin;
+            start = end.Add(TimeSpan.FromMinutes(gap));
+            if (start.Days > 0) start = new TimeSpan(start.Hours, start.Minutes, 0);
+        }
+    }
+
+    public static BellProfile CreateNormalDay(int count = 8)
+    {
+        var p = new BellProfile
+        {
+            Id = "normal",
+            Name = "Normal Gün",
+            ActiveWeekdays = new[] { true, true, true, true, true, false, false },
+            FirstLessonStart = "08:30",
+            LessonDurationMinutes = 40,
+            BreakDurationMinutes = 10,
+            LunchAfterPeriod = 4,
+            LunchDurationMinutes = 45
+        };
+        p.GeneratePeriods(count);
+        return p;
+    }
+
+    public static BellProfile CreateFridaySchedule(int count = 8)
+    {
+        var p = new BellProfile
+        {
+            Id = "cuma",
+            Name = "Cuma (Uzun Öğle Arası)",
+            ActiveWeekdays = new[] { false, false, false, false, false, false, false },
+            FirstLessonStart = "08:30",
+            LessonDurationMinutes = 40,
+            BreakDurationMinutes = 10,
+            LunchAfterPeriod = 4,
+            LunchDurationMinutes = 75
+        };
+        p.GeneratePeriods(count);
+        return p;
+    }
+
+    public static BellProfile CreateExamDay(int count = 4)
+    {
+        var p = new BellProfile
+        {
+            Id = "sinav",
+            Name = "Sınav Günü",
+            ActiveWeekdays = new bool[7],
+            FirstLessonStart = "09:00",
+            LessonDurationMinutes = 45,
+            BreakDurationMinutes = 20,
+            LunchAfterPeriod = 2,
+            LunchDurationMinutes = 50
+        };
+        p.GeneratePeriods(count);
+        for (int i = 0; i < p.Periods.Count; i++)
+        {
+            p.Periods[i].Title = $"{i + 1}. Sınav Oturumu";
+        }
+        return p;
+    }
+
+    public static BellProfile CreateDoubleShift()
+    {
+        var p = new BellProfile
+        {
+            Id = "ikili",
+            Name = "İkili Öğretim (Sabah + Öğle)",
+            ActiveWeekdays = new bool[7],
+            FirstLessonStart = "07:30",
+            LessonDurationMinutes = 35,
+            BreakDurationMinutes = 10,
+            LunchAfterPeriod = 0,
+            LunchDurationMinutes = 30
+        };
+        p.GeneratePeriods(6);
+        foreach (var m in p.Periods) m.Title = $"Sabah {m.Number}. Ders";
+
+        var afternoon = new TimeSpan(13, 0, 0);
+        for (int i = 1; i <= 6; i++)
+        {
+            var entry = $"{afternoon.Hours:D2}:{afternoon.Minutes:D2}";
+            var end = afternoon.Add(TimeSpan.FromMinutes(35));
+            p.Periods.Add(new BellPeriod
+            {
+                Number = 6 + i,
+                Title = $"Öğle {i}. Ders",
+                EntryTime = entry,
+                TeacherEntryTime = BellTimeHelper.AddMinutes(entry, p.TeacherBellOffsetMinutes),
+                ExitTime = $"{end.Hours:D2}:{end.Minutes:D2}",
+                Enabled = true
+            });
+            afternoon = end.Add(TimeSpan.FromMinutes(10));
+        }
+        return p;
+    }
+}
+
+public class ScheduledSpecialBell
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Title { get; set; } = "İstiklal Marşı / Tören";
+    public string Time { get; set; } = "08:25";
+    public bool[] ActiveWeekdays { get; set; } = { true, false, false, false, false, false, false };
+    public string AudioPath { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
 }
 
@@ -112,8 +244,15 @@ public class BellPlan
     public int PeriodCount { get; set; } = 8;
     public bool[] ActiveWeekdays { get; set; } = { true, true, true, true, true, false, false }; // Mon..Sun
     public string EntryAudioPath { get; set; } = string.Empty;
+    public string TeacherAudioPath { get; set; } = string.Empty;
     public string ExitAudioPath { get; set; } = string.Empty;
+    public int VolumePercent { get; set; } = 90;
+    public int MaxBellDurationSeconds { get; set; } = 20;
+    public bool AutoSwitchProfileByWeekday { get; set; } = false;
+    public string ActiveProfileId { get; set; } = string.Empty;
     public List<BellPeriod> Periods { get; set; } = new();
+    public List<BellProfile> Profiles { get; set; } = new();
+    public List<ScheduledSpecialBell> SpecialBells { get; set; } = new();
 
     public static BellPlan CreateDefault(int periodCount = 8)
     {
@@ -122,11 +261,13 @@ public class BellPlan
         for (int i = 1; i <= plan.PeriodCount; i++)
         {
             var end = start.Add(TimeSpan.FromMinutes(40));
+            var entryStr = start.ToString(@"hh\:mm");
             plan.Periods.Add(new BellPeriod
             {
                 Number = i,
                 Title = $"{i}. Ders",
-                EntryTime = start.ToString(@"hh\:mm"),
+                EntryTime = entryStr,
+                TeacherEntryTime = BellTimeHelper.AddMinutes(entryStr, 2),
                 ExitTime = end.ToString(@"hh\:mm"),
                 Enabled = true
             });
@@ -134,18 +275,80 @@ public class BellPlan
         }
         return plan;
     }
+
+    public void EnsureInitializedWithDefaults(string? dataDir = null)
+    {
+        var sounds = BellSoundSynthesizer.EnsureBuiltInSounds(dataDir);
+        if (string.IsNullOrWhiteSpace(EntryAudioPath) && sounds.Count > 0)
+            EntryAudioPath = sounds[0].RelativePath;
+        if (string.IsNullOrWhiteSpace(TeacherAudioPath) && sounds.Count > 1)
+            TeacherAudioPath = sounds[1].RelativePath;
+        if (string.IsNullOrWhiteSpace(ExitAudioPath) && sounds.Count > 2)
+            ExitAudioPath = sounds[2].RelativePath;
+
+        if (VolumePercent <= 0) VolumePercent = 90;
+        if (MaxBellDurationSeconds <= 0) MaxBellDurationSeconds = 20;
+
+        if (Profiles.Count == 0)
+        {
+            var basePeriods = Periods.Count > 0
+                ? Periods.Select(p =>
+                {
+                    var copy = p.Clone();
+                    if (string.IsNullOrWhiteSpace(copy.TeacherEntryTime))
+                        copy.TeacherEntryTime = BellTimeHelper.AddMinutes(copy.EntryTime, 2);
+                    return copy;
+                }).ToList()
+                : CreateDefault(Math.Clamp(PeriodCount, 1, 16)).Periods;
+
+            var days = ActiveWeekdays is { Length: 7 }
+                ? (bool[])ActiveWeekdays.Clone()
+                : new[] { true, true, true, true, true, false, false };
+
+            Profiles.Add(new BellProfile
+            {
+                Id = "normal",
+                Name = "Normal Gün",
+                ActiveWeekdays = days,
+                FirstLessonStart = basePeriods.FirstOrDefault()?.EntryTime ?? "08:30",
+                Periods = basePeriods
+            });
+            Profiles.Add(BellProfile.CreateFridaySchedule(Math.Clamp(basePeriods.Count, 1, 16)));
+            Profiles.Add(BellProfile.CreateExamDay(4));
+            Profiles.Add(BellProfile.CreateDoubleShift());
+
+            ActiveProfileId = "normal";
+            AutoSwitchProfileByWeekday = true;
+        }
+
+        if (string.IsNullOrWhiteSpace(ActiveProfileId) || Profiles.All(p => p.Id != ActiveProfileId))
+        {
+            ActiveProfileId = Profiles[0].Id;
+        }
+    }
 }
 
 public class BellScheduleEngine : IDisposable
 {
+    private readonly string _configPath;
     private readonly System.Timers.Timer _timer;
-    private string _lastTriggeredKey = string.Empty;
+    private readonly object _stateLock = new();
+    private readonly HashSet<string> _triggeredKeys = new();
+    private string _triggeredDate = string.Empty;
 
     public BellPlan Plan { get; private set; } = BellPlan.CreateDefault(8);
     public event Action<string, bool, string>? BellTriggered;
+    public event Action<BellTriggerEvent>? BellEventTriggered;
 
-    public BellScheduleEngine()
+    public BellScheduleEngine() : this(null)
     {
+    }
+
+    public BellScheduleEngine(string? configPath)
+    {
+        _configPath = string.IsNullOrWhiteSpace(configPath)
+            ? GetConfigPath()
+            : Path.GetFullPath(configPath);
         LoadFromDisk();
         _timer = new System.Timers.Timer(1000);
         _timer.Elapsed += (_, _) => CheckNow(DateTime.Now);
@@ -156,43 +359,221 @@ public class BellScheduleEngine : IDisposable
 
     public void SetPlan(BellPlan plan, bool persist = true)
     {
-        Plan = plan;
+        lock (_stateLock)
+        {
+            Plan = plan;
+            _triggeredKeys.Clear();
+        }
         if (persist) SaveToDisk();
+    }
+
+    public BellProfile? ResolveProfileForDay(DateTime dt)
+    {
+        if (Plan.Profiles.Count == 0) return null;
+
+        int dayIdx = ((int)dt.DayOfWeek + 6) % 7;
+        bool IsActiveOnDay(BellProfile p) =>
+            dayIdx >= 0 && dayIdx < p.ActiveWeekdays.Length && p.ActiveWeekdays[dayIdx];
+
+        var selected = Plan.Profiles.FirstOrDefault(p => p.Id == Plan.ActiveProfileId) ?? Plan.Profiles[0];
+
+        if (!Plan.AutoSwitchProfileByWeekday)
+        {
+            return IsActiveOnDay(selected) ? selected : null;
+        }
+
+        if (IsActiveOnDay(selected)) return selected;
+        return Plan.Profiles.FirstOrDefault(IsActiveOnDay);
     }
 
     public bool CheckNow(DateTime now)
     {
-        if (!Plan.Active) return false;
-        int dayIdx = ((int)now.DayOfWeek + 6) % 7; // Mon=0 .. Sun=6
-        if (dayIdx < 0 || dayIdx >= Plan.ActiveWeekdays.Length || !Plan.ActiveWeekdays[dayIdx])
-            return false;
+        BellTriggerEvent? toFire = null;
+        bool legacyIsEntry = true;
+        string legacyTitle = string.Empty;
 
-        var hhmm = now.ToString("HH:mm");
-        foreach (var p in Plan.Periods)
+        lock (_stateLock)
         {
-            if (!p.Enabled) continue;
-            if (p.EntryTime == hhmm)
+            if (!Plan.Active) return false;
+
+            var dateStr = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+            if (_triggeredDate != dateStr)
             {
-                var key = $"{now:yyyyMMdd}-{hhmm}-E-{p.Number}";
-                if (key != _lastTriggeredKey)
+                _triggeredDate = dateStr;
+                _triggeredKeys.Clear();
+            }
+
+            int dayIdx = ((int)now.DayOfWeek + 6) % 7; // Mon=0 .. Sun=6
+            var hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
+
+            List<BellPeriod> periods;
+            bool useTeacherBell;
+            string profileName;
+
+            if (Plan.Profiles.Count == 0)
+            {
+                bool dayActive = dayIdx >= 0 && dayIdx < Plan.ActiveWeekdays.Length && Plan.ActiveWeekdays[dayIdx];
+                periods = dayActive ? Plan.Periods : new List<BellPeriod>();
+                useTeacherBell = false;
+                profileName = "Varsayılan";
+            }
+            else
+            {
+                var prof = ResolveProfileForDay(now);
+                periods = prof?.Periods ?? new List<BellPeriod>();
+                useTeacherBell = prof?.UseTeacherBell ?? false;
+                profileName = prof?.Name ?? "Varsayılan";
+            }
+
+            foreach (var p in periods)
+            {
+                if (!p.Enabled) continue;
+
+                if (BellTimeHelper.TryNormalizeHHmm(p.EntryTime, out var normEntry, out _) && normEntry == hhmm)
                 {
-                    _lastTriggeredKey = key;
-                    BellTriggered?.Invoke(p.Title, true, Plan.EntryAudioPath);
-                    return true;
+                    var key = $"{dateStr}-{hhmm}-E-{p.Number}";
+                    if (_triggeredKeys.Add(key))
+                    {
+                        toFire = new BellTriggerEvent(p.Title, BellKind.StudentEntry, Plan.EntryAudioPath, normEntry, profileName);
+                        legacyTitle = p.Title;
+                        legacyIsEntry = true;
+                        break;
+                    }
+                }
+
+                if (useTeacherBell &&
+                    BellTimeHelper.TryNormalizeHHmm(p.TeacherEntryTime, out var normTeacher, out _) &&
+                    normTeacher == hhmm)
+                {
+                    var key = $"{dateStr}-{hhmm}-T-{p.Number}";
+                    if (_triggeredKeys.Add(key))
+                    {
+                        var audio = !string.IsNullOrWhiteSpace(Plan.TeacherAudioPath) ? Plan.TeacherAudioPath : Plan.EntryAudioPath;
+                        toFire = new BellTriggerEvent(p.Title, BellKind.TeacherEntry, audio, normTeacher, profileName);
+                        legacyTitle = $"{p.Title} (Öğretmen)";
+                        legacyIsEntry = true;
+                        break;
+                    }
+                }
+
+                if (BellTimeHelper.TryNormalizeHHmm(p.ExitTime, out var normExit, out _) && normExit == hhmm)
+                {
+                    var key = $"{dateStr}-{hhmm}-X-{p.Number}";
+                    if (_triggeredKeys.Add(key))
+                    {
+                        toFire = new BellTriggerEvent(p.Title, BellKind.Exit, Plan.ExitAudioPath, normExit, profileName);
+                        legacyTitle = p.Title;
+                        legacyIsEntry = false;
+                        break;
+                    }
                 }
             }
-            if (p.ExitTime == hhmm)
+
+            if (toFire is null)
             {
-                var key = $"{now:yyyyMMdd}-{hhmm}-X-{p.Number}";
-                if (key != _lastTriggeredKey)
+                foreach (var sb in Plan.SpecialBells)
                 {
-                    _lastTriggeredKey = key;
-                    BellTriggered?.Invoke(p.Title, false, Plan.ExitAudioPath);
-                    return true;
+                    if (!sb.Enabled) continue;
+                    if (dayIdx < 0 || dayIdx >= sb.ActiveWeekdays.Length || !sb.ActiveWeekdays[dayIdx]) continue;
+                    if (BellTimeHelper.TryNormalizeHHmm(sb.Time, out var normSb, out _) && normSb == hhmm)
+                    {
+                        var key = $"{dateStr}-{hhmm}-S-{sb.Id}";
+                        if (_triggeredKeys.Add(key))
+                        {
+                            toFire = new BellTriggerEvent(sb.Title, BellKind.Special, sb.AudioPath, normSb, "Özel Zil");
+                            legacyTitle = sb.Title;
+                            legacyIsEntry = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
-        return false;
+
+        if (toFire is null) return false;
+
+        BellEventTriggered?.Invoke(toFire);
+        BellTriggered?.Invoke(legacyTitle, legacyIsEntry, toFire.AudioPath);
+        return true;
+    }
+
+    public NextBellInfo? GetNextBell(DateTime now)
+    {
+        lock (_stateLock)
+        {
+            if (!Plan.Active) return null;
+
+            for (int offset = 0; offset <= 7; offset++)
+            {
+                var dayDate = now.Date.AddDays(offset);
+                int dayIdx = ((int)dayDate.DayOfWeek + 6) % 7;
+                var candidates = new List<NextBellInfo>();
+
+                List<BellPeriod> periods;
+                bool useTeacher;
+                string profileName;
+
+                if (Plan.Profiles.Count == 0)
+                {
+                    bool dayActive = dayIdx >= 0 && dayIdx < Plan.ActiveWeekdays.Length && Plan.ActiveWeekdays[dayIdx];
+                    periods = dayActive ? Plan.Periods : new List<BellPeriod>();
+                    useTeacher = false;
+                    profileName = "Varsayılan";
+                }
+                else
+                {
+                    var prof = ResolveProfileForDay(dayDate);
+                    periods = prof?.Periods ?? new List<BellPeriod>();
+                    useTeacher = prof?.UseTeacherBell ?? false;
+                    profileName = prof?.Name ?? "Varsayılan";
+                }
+
+                foreach (var p in periods)
+                {
+                    if (!p.Enabled) continue;
+
+                    if (BellTimeHelper.TryNormalizeHHmm(p.EntryTime, out _, out var tsE))
+                    {
+                        var at = dayDate.Add(tsE);
+                        if (at > now)
+                            candidates.Add(new NextBellInfo(p.Title, BellKind.StudentEntry, "Öğrenci Giriş", at, at - now, profileName));
+                    }
+
+                    if (useTeacher && BellTimeHelper.TryNormalizeHHmm(p.TeacherEntryTime, out _, out var tsT))
+                    {
+                        var at = dayDate.Add(tsT);
+                        if (at > now)
+                            candidates.Add(new NextBellInfo(p.Title, BellKind.TeacherEntry, "Öğretmen Giriş", at, at - now, profileName));
+                    }
+
+                    if (BellTimeHelper.TryNormalizeHHmm(p.ExitTime, out _, out var tsX))
+                    {
+                        var at = dayDate.Add(tsX);
+                        if (at > now)
+                            candidates.Add(new NextBellInfo(p.Title, BellKind.Exit, "Çıkış / Teneffüs", at, at - now, profileName));
+                    }
+                }
+
+                foreach (var sb in Plan.SpecialBells)
+                {
+                    if (!sb.Enabled) continue;
+                    if (dayIdx < 0 || dayIdx >= sb.ActiveWeekdays.Length || !sb.ActiveWeekdays[dayIdx]) continue;
+                    if (BellTimeHelper.TryNormalizeHHmm(sb.Time, out _, out var tsS))
+                    {
+                        var at = dayDate.Add(tsS);
+                        if (at > now)
+                            candidates.Add(new NextBellInfo(sb.Title, BellKind.Special, "Özel Zil / Marş", at, at - now, "Özel Zil"));
+                    }
+                }
+
+                if (candidates.Count > 0)
+                {
+                    return candidates.OrderBy(c => c.TriggerAt).First();
+                }
+            }
+
+            return null;
+        }
     }
 
     public static string GetConfigPath() => Path.Combine(ProjectSerializer.GetAppDataDirectory(), "bell_schedule.json");
@@ -201,8 +582,7 @@ public class BellScheduleEngine : IDisposable
     {
         try
         {
-            var json = JsonSerializer.Serialize(Plan, StudioJsonOptions.Default);
-            File.WriteAllText(GetConfigPath(), json);
+            AppStoragePaths.WriteJsonAtomic(_configPath, Plan);
         }
         catch { }
     }
@@ -211,11 +591,13 @@ public class BellScheduleEngine : IDisposable
     {
         try
         {
-            var path = GetConfigPath();
-            if (File.Exists(path))
+            if (File.Exists(_configPath))
             {
-                var loaded = JsonSerializer.Deserialize<BellPlan>(File.ReadAllText(path), StudioJsonOptions.Default);
-                if (loaded is not null && loaded.Periods.Count > 0) Plan = loaded;
+                var loaded = AppStoragePaths.ReadJsonOrDefault<BellPlan?>(_configPath, () => null);
+                if (loaded is not null && (loaded.Periods.Count > 0 || loaded.Profiles.Count > 0))
+                {
+                    Plan = loaded;
+                }
             }
         }
         catch { }

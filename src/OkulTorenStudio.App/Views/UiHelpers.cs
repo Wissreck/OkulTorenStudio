@@ -12,6 +12,26 @@ public static class UiHelpers
 {
     public static Bitmap ToAvaloniaBitmap(SKBitmap skBitmap)
     {
+        if (skBitmap.Width > 0 && skBitmap.Height > 0)
+        {
+            using var pixmap = skBitmap.PeekPixels();
+            if (pixmap is not null)
+            {
+                var wb = new WriteableBitmap(
+                    new PixelSize(skBitmap.Width, skBitmap.Height),
+                    new Vector(96, 96),
+                    Avalonia.Platform.PixelFormat.Bgra8888,
+                    Avalonia.Platform.AlphaFormat.Premul);
+                using var fb = wb.Lock();
+                var dstInfo = new SKImageInfo(skBitmap.Width, skBitmap.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+                if (pixmap.ReadPixels(dstInfo, fb.Address, fb.RowBytes))
+                {
+                    return wb;
+                }
+                wb.Dispose();
+            }
+        }
+
         using var img = SKImage.FromBitmap(skBitmap);
         using var data = img.Encode(SKEncodedImageFormat.Png, 95);
         using var ms = new MemoryStream(data.ToArray());

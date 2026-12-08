@@ -21,6 +21,8 @@ public class MediaDownloadRequest
     public string OutputDir { get; set; } = string.Empty;
     public MediaDownloadFormat Format { get; set; } = MediaDownloadFormat.Mp4Video;
     public int MaxHeight { get; set; } = 1080;
+    public string ClipStartTime { get; set; } = string.Empty;
+    public string ClipEndTime { get; set; } = string.Empty;
 }
 
 public class MediaDownloadProgress
@@ -104,6 +106,75 @@ public class MediaDownloadEngine : IDisposable
         return string.Empty;
     }
 
+    public static bool TryBuildDownloadSection(string? start, string? end, out string sectionArg, out string error)
+    {
+        sectionArg = string.Empty;
+        error = string.Empty;
+        var sRaw = (start ?? string.Empty).Trim();
+        var eRaw = (end ?? string.Empty).Trim();
+        if (sRaw.Length == 0 && eRaw.Length == 0)
+            return false;
+
+        int sSec = 0;
+        string sNorm = "00:00";
+        if (sRaw.Length > 0 && !TryParseTimestamp(sRaw, out sSec, out sNorm))
+        {
+            error = "Başlangıç zamanı geçersiz. SS, DD:SS veya SS:DD:SN biçiminde yazın (ör. 00:45).";
+            return false;
+        }
+
+        if (eRaw.Length == 0)
+        {
+            sectionArg = $"*{sNorm}-inf";
+            return true;
+        }
+
+        if (!TryParseTimestamp(eRaw, out int eSec, out string eNorm))
+        {
+            error = "Bitiş zamanı geçersiz. SS, DD:SS veya SS:DD:SN biçiminde yazın (ör. 01:30).";
+            return false;
+        }
+
+        if (eSec <= sSec)
+        {
+            error = "Bitiş zamanı başlangıç zamanından büyük olmalıdır.";
+            return false;
+        }
+
+        sectionArg = $"*{sNorm}-{eNorm}";
+        return true;
+    }
+
+    private static bool TryParseTimestamp(string input, out int totalSeconds, out string normalized)
+    {
+        totalSeconds = 0;
+        normalized = string.Empty;
+        var parts = input.Trim().Split(':');
+        if (parts.Length is < 1 or > 3) return false;
+
+        var nums = new int[parts.Length];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) || v < 0)
+                return false;
+            if (i > 0 && v >= 60) return false;
+            nums[i] = v;
+        }
+
+        totalSeconds = parts.Length switch
+        {
+            1 => nums[0],
+            2 => nums[0] * 60 + nums[1],
+            _ => nums[0] * 3600 + nums[1] * 60 + nums[2]
+        };
+
+        int h = totalSeconds / 3600;
+        int m = (totalSeconds % 3600) / 60;
+        int sec = totalSeconds % 60;
+        normalized = h > 0 ? $"{h:D2}:{m:D2}:{sec:D2}" : $"{m:D2}:{sec:D2}";
+        return true;
+    }
+
     public static List<string> BuildYtDlpArguments(MediaDownloadRequest req, string ffmpegPath, string jsRuntimeName = "", string jsRuntimePath = "")
     {
         var args = new List<string>
@@ -156,6 +227,14 @@ public class MediaDownloadEngine : IDisposable
                 args.AddRange(new[] { "-f", $"bestvideo[height<={capped}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={capped}]+bestaudio/best[height<={capped}][ext=mp4]/best[height<={capped}]/bestvideo+bestaudio/best", "--merge-output-format", "mp4" });
             else
                 args.AddRange(new[] { "-f", $"best[height<={capped}][ext=mp4]/best[height<={capped}]/best" });
+        }
+
+        if ((!string.IsNullOrWhiteSpace(req.ClipStartTime) || !string.IsNullOrWhiteSpace(req.ClipEndTime))
+            && TryBuildDownloadSection(req.ClipStartTime, req.ClipEndTime, out var secArg, out _))
+        {
+            args.Add("--download-sections");
+            args.Add(secArg);
+            args.Add("--force-keyframes-at-cuts");
         }
 
         var outDir = string.IsNullOrWhiteSpace(req.OutputDir)
@@ -282,9 +361,17 @@ public class MediaDownloadEngine : IDisposable
             return;
         }
         var ffmpeg = LocateFfmpeg();
-        if (IsAudioOnlyFormat(req.Format) && string.IsNullOrEmpty(ffmpeg))
+        bool hasClip = !string.IsNullOrWhiteSpace(req.ClipStartTime) || !string.IsNullOrWhiteSpace(req.ClipEndTime);
+        if (hasClip && !TryBuildDownloadSection(req.ClipStartTime, req.ClipEndTime, out _, out var clipErr))
         {
-            DownloadFinished?.Invoke(false, "", "MP3 / M4A / WAV dönüşümü için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayın.");
+            DownloadFinished?.Invoke(false, "", clipErr);
+            return;
+        }
+        if ((IsAudioOnlyFormat(req.Format) || hasClip) && string.IsNullOrEmpty(ffmpeg))
+        {
+            DownloadFinished?.Invoke(false, "", hasClip
+                ? "Belirli zaman aralığını keserek indirmek için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayın."
+                : "MP3 / M4A / WAV dönüşümü için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayın.");
             return;
         }
 

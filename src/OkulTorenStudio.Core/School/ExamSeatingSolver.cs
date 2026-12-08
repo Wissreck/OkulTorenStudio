@@ -1,4 +1,7 @@
+using System.Globalization;
 using System.Text;
+using OkulTorenStudio.Core.Config;
+using OkulTorenStudio.Core.IO;
 
 namespace OkulTorenStudio.Core.School;
 
@@ -18,6 +21,69 @@ public class ExamHall
     public int Capacity => Rows * Cols;
 }
 
+public class ExamSeatingDataset
+{
+    public string ExamTitle { get; set; } = "Ortak Sınav Oturma Planı";
+    public string ExamDate { get; set; } = DateTime.Now.ToString("dd.MM.yyyy");
+    public string SessionTime { get; set; } = "10:00";
+    public string SubjectName { get; set; } = string.Empty;
+    public List<ExamHall> Halls { get; set; } = new();
+    public List<ExamStudent> Students { get; set; } = new();
+
+    public static ExamSeatingDataset CreateSample()
+    {
+        var (halls, students) = ExamSeatingSolver.CreateSample();
+        return new ExamSeatingDataset
+        {
+            ExamTitle = "1. Dönem Ortak Sınav Oturma Planı",
+            Halls = halls,
+            Students = students
+        };
+    }
+
+    public static bool SaveToFile(ExamSeatingDataset ds, string filePath, out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        try
+        {
+            AppStoragePaths.WriteJsonAtomic(filePath, ds);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = "Sınav projesi kaydedilemedi: " + ex.Message;
+            return false;
+        }
+    }
+
+    public static bool LoadFromFile(string filePath, out ExamSeatingDataset dataset, out string errorMessage)
+    {
+        dataset = new ExamSeatingDataset();
+        errorMessage = string.Empty;
+        try
+        {
+            if (!File.Exists(filePath))
+            {
+                errorMessage = "Dosya bulunamadı: " + filePath;
+                return false;
+            }
+            var parsed = AppStoragePaths.ReadJsonOrDefault<ExamSeatingDataset?>(filePath, () => null);
+            if (parsed is null)
+            {
+                errorMessage = "Geçersiz sınav projesi dosyası.";
+                return false;
+            }
+            dataset = parsed;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = "Sınav projesi açılamadı: " + ex.Message;
+            return false;
+        }
+    }
+}
+
 public record ExamSeatAssignment(string HallName, int Row, int Col, ExamStudent Student);
 
 public class ExamSeatingResult
@@ -26,6 +92,21 @@ public class ExamSeatingResult
     public int AdjacentConflicts { get; set; }
     public string Message { get; set; } = string.Empty;
     public List<ExamSeatAssignment> Assignments { get; set; } = new();
+
+    public List<(int SeatOrder, string SeatLabel, ExamStudent Student)> GetDoorList(ExamHall hall)
+    {
+        return Assignments
+            .Where(a => a.HallName == hall.Name)
+            .OrderBy(a => a.Row)
+            .ThenBy(a => a.Col)
+            .Select(a =>
+            {
+                int order = a.Row * hall.Cols + a.Col + 1;
+                string label = $"Sıra {a.Row + 1} - Koltuk {a.Col + 1}";
+                return (order, label, a.Student);
+            })
+            .ToList();
+    }
 
     public string FormatReport(IReadOnlyList<ExamHall> halls)
     {
@@ -96,7 +177,6 @@ public static class ExamSeatingSolver
         }
 
         var rng = new Random(seed);
-        // Group students by class and shuffle each group
         var pools = students
             .GroupBy(s => s.ClassName)
             .ToDictionary(g => g.Key, g => new Queue<ExamStudent>(g.OrderBy(_ => rng.Next())));
@@ -113,7 +193,6 @@ public static class ExamSeatingSolver
                 {
                     if (pools.Values.All(q => q.Count == 0)) break;
 
-                    // Pick from largest pool that does not conflict with left/top neighbors (same class or grade)
                     var nonEmpty = pools.Where(kv => kv.Value.Count > 0)
                         .OrderByDescending(kv => kv.Value.Count)
                         .ToList();
@@ -162,5 +241,221 @@ public static class ExamSeatingSolver
                 ? $"Kelebek dağıtımı sıfır yan-yana çakışma ile tamamlandı ({assignments.Count} öğrenci)."
                 : $"Dağıtım tamamlandı ({assignments.Count} öğrenci, {conflicts} yakın sınıf uyarısı)."
         };
+    }
+
+    public static bool TrySwapSeats(
+        ExamSeatingResult result,
+        string hallName,
+        int r1,
+        int c1,
+        int r2,
+        int c2,
+        out string message)
+    {
+        if (r1 == r2 && c1 == c2)
+        {
+            message = "Aynı koltuk seçildi.";
+            return false;
+        }
+
+        var a1 = result.Assignments.FirstOrDefault(a => a.HallName == hallName && a.Row == r1 && a.Col == c1);
+        var a2 = result.Assignments.FirstOrDefault(a => a.HallName == hallName && a.Row == r2 && a.Col == c2);
+
+        if (a1 is null && a2 is null)
+        {
+            message = "Her iki koltuk da boş.";
+            return false;
+        }
+
+        if (a1 is not null)
+        {
+            result.Assignments.Remove(a1);
+            result.Assignments.Add(a1 with { Row = r2, Col = c2 });
+        }
+        if (a2 is not null)
+        {
+            result.Assignments.Remove(a2);
+            result.Assignments.Add(a2 with { Row = r1, Col = c1 });
+        }
+
+        result.AdjacentConflicts = CountAdjacentConflicts(result.Assignments);
+        result.Message = result.AdjacentConflicts == 0
+            ? $"Koltuk güncellendi • Sıfır yan-yana çakışma ({result.Assignments.Count} öğrenci)."
+            : $"Koltuk güncellendi • {result.AdjacentConflicts} yakın sınıf uyarısı ({result.Assignments.Count} öğrenci).";
+        message = result.Message;
+        return true;
+    }
+
+    private static int CountAdjacentConflicts(IReadOnlyList<ExamSeatAssignment> assignments)
+    {
+        int conflicts = 0;
+        foreach (var grp in assignments.GroupBy(a => a.HallName))
+        {
+            var map = grp.ToDictionary(a => (a.Row, a.Col), a => a.Student);
+            foreach (var a in grp)
+            {
+                bool clash = false;
+                if (map.TryGetValue((a.Row, a.Col - 1), out var left) && left.ClassName == a.Student.ClassName)
+                    clash = true;
+                if (map.TryGetValue((a.Row - 1, a.Col), out var top) && top.ClassName == a.Student.ClassName)
+                    clash = true;
+                if (clash) conflicts++;
+            }
+        }
+        return conflicts;
+    }
+
+    public static List<ExamStudent> ParseStudentsFromBulkText(string rawText)
+    {
+        var rows = TabularImportHelper.ParseDelimitedText(rawText);
+        return ParseStudentsFromRows(rows);
+    }
+
+    public static bool ImportStudentsFromFile(string filePath, out List<ExamStudent> students, out string errorMessage)
+    {
+        students = new List<ExamStudent>();
+        errorMessage = string.Empty;
+        try
+        {
+            if (!File.Exists(filePath))
+            {
+                errorMessage = "Dosya bulunamadı: " + filePath;
+                return false;
+            }
+            var rows = TabularImportHelper.ReadRowsFromFile(filePath);
+            students = ParseStudentsFromRows(rows);
+            if (students.Count == 0)
+            {
+                errorMessage = "Dosyada geçerli öğrenci satırı bulunamadı.";
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = "Öğrenci listesi okunamadı: " + ex.Message;
+            return false;
+        }
+    }
+
+    public static List<ExamStudent> ParseStudentsFromRows(IReadOnlyList<string[]> rows)
+    {
+        var list = new List<ExamStudent>();
+        if (rows.Count == 0) return list;
+
+        int start = TabularImportHelper.LooksLikeHeaderRow(rows[0]) ? 1 : 0;
+        int autoNo = 100;
+
+        for (int i = start; i < rows.Count; i++)
+        {
+            var cells = rows[i].Select(c => (c ?? string.Empty).Trim()).Where(c => c.Length > 0).ToArray();
+            if (cells.Length == 0) continue;
+
+            string cls = "Genel";
+            string num = (++autoNo).ToString(CultureInfo.InvariantCulture);
+            string name = string.Empty;
+
+            if (cells.Length >= 4)
+            {
+                if (LooksLikeClassName(cells[0]))
+                {
+                    cls = cells[0];
+                    num = cells[1];
+                    name = string.Join(" ", cells.Skip(2));
+                }
+                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[^1]))
+                {
+                    num = cells[0];
+                    cls = cells[^1];
+                    name = string.Join(" ", cells[1..^1]);
+                }
+                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[1]))
+                {
+                    num = cells[0];
+                    cls = cells[1];
+                    name = string.Join(" ", cells.Skip(2));
+                }
+                else
+                {
+                    cls = cells[0];
+                    num = cells[1];
+                    name = string.Join(" ", cells.Skip(2));
+                }
+            }
+            else if (cells.Length == 3)
+            {
+                if (LooksLikeClassName(cells[0]) && IsAllDigits(cells[1]))
+                {
+                    cls = cells[0]; num = cells[1]; name = cells[2];
+                }
+                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[2]))
+                {
+                    num = cells[0]; name = cells[1]; cls = cells[2];
+                }
+                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[1]))
+                {
+                    num = cells[0]; cls = cells[1]; name = cells[2];
+                }
+                else
+                {
+                    cls = cells[0]; num = cells[1]; name = cells[2];
+                }
+            }
+            else if (cells.Length == 2)
+            {
+                if (LooksLikeClassName(cells[0]))
+                {
+                    cls = cells[0]; name = cells[1];
+                }
+                else if (IsAllDigits(cells[0]))
+                {
+                    num = cells[0]; name = cells[1];
+                }
+                else if (LooksLikeClassName(cells[1]))
+                {
+                    name = cells[0]; cls = cells[1];
+                }
+                else
+                {
+                    cls = cells[0]; name = cells[1];
+                }
+            }
+            else
+            {
+                name = cells[0];
+            }
+
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            list.Add(new ExamStudent
+            {
+                Number = num,
+                Name = name.Trim(),
+                ClassName = string.IsNullOrWhiteSpace(cls) ? "Genel" : cls.Trim().ToUpperInvariant(),
+                GradeLevel = ExtractGradeLevel(cls)
+            });
+        }
+
+        return list;
+    }
+
+    public static int ExtractGradeLevel(string? className)
+    {
+        if (string.IsNullOrWhiteSpace(className)) return 9;
+        var digits = new string(className.Trim().TakeWhile(char.IsDigit).ToArray());
+        if (int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out int g) && g is >= 1 and <= 12)
+            return g;
+        return 9;
+    }
+
+    private static bool IsAllDigits(string s) => s.Length > 0 && s.All(char.IsDigit);
+
+    private static bool LooksLikeClassName(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s) || s.Length > 14) return false;
+        bool startsWithDigit = char.IsDigit(s[0]);
+        bool hasLetter = s.Any(char.IsLetter);
+        bool hasSep = s.Contains('-') || s.Contains('/');
+        return startsWithDigit && (hasLetter || hasSep);
     }
 }

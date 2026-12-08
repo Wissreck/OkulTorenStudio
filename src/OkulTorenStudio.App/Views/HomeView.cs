@@ -4,6 +4,8 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using OkulTorenStudio.Core.Audio;
+using OkulTorenStudio.Core.Config;
 
 namespace OkulTorenStudio.App.Views;
 
@@ -13,7 +15,10 @@ public class HomeView : UserControl
     public event Action? OpenProjectRequested;
     public event Action<string>? OpenRecentFileRequested;
     public event Action? ClearRecentFilesRequested;
+    public event Action? OpenSchoolProfileRequested;
+    public event Action<string>? RoleFilterChanged;
 
+    public event Action? NewCeremonyConsoleRequested;
     public event Action? NewPresentationRequested;
     public event Action? NewPosterA4Requested;
     public event Action? NewPhotoEditorRequested;
@@ -28,6 +33,19 @@ public class HomeView : UserControl
     private readonly ListBox _recentList;
     private readonly TextBlock _recentEmpty;
 
+    private readonly TextBlock _schoolTitleLbl = new() { FontWeight = FontWeight.Bold, FontSize = 13 };
+    private readonly TextBlock _bellStatusLbl = new() { Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    private readonly Border _modePill;
+    private readonly TextBlock _modePillText = new() { Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11 };
+
+    private readonly Button _btnRoleAll;
+    private readonly Button _btnRoleAuditorium;
+    private readonly Button _btnRoleAdmin;
+
+    private readonly StackPanel _designSection;
+    private readonly StackPanel _schoolSection;
+    private string _roleFilter = "All";
+
     public HomeView()
     {
         var scroll = new ScrollViewer
@@ -37,10 +55,10 @@ public class HomeView : UserControl
 
         var rootCol = new StackPanel
         {
-            MaxWidth = 1120,
-            MinWidth = 860,
-            Margin = new Thickness(28, 20, 28, 28),
-            Spacing = 16,
+            MaxWidth = 1140,
+            MinWidth = 820,
+            Margin = new Thickness(28, 18, 28, 28),
+            Spacing = 14,
             HorizontalAlignment = HorizontalAlignment.Center
         };
 
@@ -50,7 +68,7 @@ public class HomeView : UserControl
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto")
         };
 
-        var logo = new Image { Width = 60, Height = 60 };
+        var logo = new Image { Width = 58, Height = 58, Margin = new Thickness(0, 0, 14, 0) };
         try
         {
             using var s = AssetLoader.Open(new Uri("avares://OkulTorenStudio/Assets/app_icon.png"));
@@ -67,7 +85,7 @@ public class HomeView : UserControl
                 new TextBlock { Text = "OkulTorenStudio", FontSize = 22, FontWeight = FontWeight.ExtraBold },
                 new TextBlock
                 {
-                    Text = "Sunum, afiş, fotoğraf editörü, video indirici, zil planı, sınıf programı, kelebek sınav ve nöbet stüdyosu (.NET 8)",
+                    Text = "Konferans salonu sunum/medya masası ve okul idaresi zil, program, kelebek sınav, nöbet ve dilekçe stüdyosu",
                     Classes = { "muted" },
                     TextWrapping = TextWrapping.Wrap
                 }
@@ -75,10 +93,12 @@ public class HomeView : UserControl
         };
 
         var btnOpen = UiHelpers.MakeButton("Dosya Aç...", "primary", () => OpenExternalFileRequested?.Invoke());
-        btnOpen.MinWidth = 130;
+        btnOpen.MinWidth = 128;
         btnOpen.Height = 38;
+        btnOpen.Margin = new Thickness(8, 0, 6, 0);
+
         var btnProj = UiHelpers.MakeButton("Proje Aç (.toren)", null, () => OpenProjectRequested?.Invoke());
-        btnProj.MinWidth = 142;
+        btnProj.MinWidth = 140;
         btnProj.Height = 38;
 
         Grid.SetColumn(logo, 0);
@@ -86,10 +106,59 @@ public class HomeView : UserControl
         Grid.SetColumn(btnOpen, 2);
         Grid.SetColumn(btnProj, 3);
         heroGrid.Children.AddRange(new Control[] { logo, heroText, btnOpen, btnProj });
-        rootCol.Children.Add(UiHelpers.CreateCard(heroGrid, 20));
+        rootCol.Children.Add(UiHelpers.CreateCard(heroGrid, 18));
 
-        // 2. TASARIM VE MEDYA (2x2 Grid)
-        rootCol.Children.Add(UiHelpers.SectionTitle("TASARIM VE MEDYA"));
+        // 2. Live Status Strip (School Profile + Bell Countdown + Portable Mode + Role Filter)
+        _modePillText.Text = "Standart Mod";
+        _modePill = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#2563EB")),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(8, 3),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _modePillText
+        };
+
+        var statusLeft = new StackPanel
+        {
+            Spacing = 3,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    Children = { _schoolTitleLbl, _modePill }
+                },
+                _bellStatusLbl
+            }
+        };
+
+        _btnRoleAll = UiHelpers.MakeButton("Tümü", "primary", () => SetRoleFilter("All", raiseEvent: true));
+        _btnRoleAuditorium = UiHelpers.MakeButton("Konferans Salonu", null, () => SetRoleFilter("Auditorium", raiseEvent: true));
+        _btnRoleAdmin = UiHelpers.MakeButton("Okul İdaresi", null, () => SetRoleFilter("Admin", raiseEvent: true));
+        var btnProfileShortcut = UiHelpers.MakeButton("Okul Profili & Yedek", null, () => OpenSchoolProfileRequested?.Invoke());
+
+        var statusRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin, btnProfileShortcut }
+        };
+
+        var statusDock = new DockPanel();
+        DockPanel.SetDock(statusRight, Dock.Right);
+        statusDock.Children.Add(statusRight);
+        statusDock.Children.Add(statusLeft);
+        rootCol.Children.Add(UiHelpers.CreateCard(statusDock, 14));
+
+        // 3. TASARIM VE MEDYA (KONFERANS SALONU)
+        var ceremonyHeroCard = MakeActionCard("SAHNE", "#0F766E", "Tören ve Sahne Masası (Çift Ekran Operatör Konsolu)",
+            "Projeksiyon + operatör ekranı, sıralı tören akışı (slayt, gömülü video, Saygı Duruşu & İstiklal Marşı), alt yazı (KJ), prompter ve çift kanallı ses mikseri.",
+            "Masayı Aç", () => NewCeremonyConsoleRequested?.Invoke());
+
         var designGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*"),
@@ -107,23 +176,28 @@ public class HomeView : UserControl
         AddCard(designGrid, 1, 1, MakeActionCard("MP4", "#E11D48", "Video / Ses İndirici",
             "Video bağlantısını yapıştırın; 1080p'ye kadar MP4 veya MP3/M4A/WAV indirin.",
             "İndir", () => NewMediaDownloaderRequested?.Invoke()));
-        rootCol.Children.Add(designGrid);
 
-        // 3. OKUL YÖNETİMİ VE PLANLAMA (2x3 Grid)
-        rootCol.Children.Add(UiHelpers.SectionTitle("OKUL YÖNETİMİ VE PLANLAMA"));
+        _designSection = new StackPanel
+        {
+            Spacing = 6,
+            Children = { UiHelpers.SectionTitle("TASARIM VE MEDYA (KONFERANS SALONU)"), ceremonyHeroCard, designGrid }
+        };
+        rootCol.Children.Add(_designSection);
+
+        // 4. OKUL YÖNETİMİ VE PLANLAMA (OKUL İDARESİ)
         var schoolGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto")
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto")
         };
         AddCard(schoolGrid, 0, 0, MakeActionCard("ZİL", "#D97706", "Ders ve Zil Planı",
-            "7, 8, 10+ derslik zil saatleri, arka planda sistem tepsisi desteği ve ses oynatıcı.",
+            "Çoklu profil, öğretmen zili, özel marş saatleri ve sistem tepsisi desteği.",
             "Planla", () => NewBellScheduleRequested?.Invoke()));
         AddCard(schoolGrid, 0, 1, MakeActionCard("PROG", "#059669", "Sınıf Ders Programı",
             "Öğretmen kısıtları ve blok derslerle çakışmasız otomatik ders dağıtım algoritması.",
             "Hazırla", () => NewTimetableRequested?.Invoke()));
         AddCard(schoolGrid, 0, 2, MakeActionCard("DİL", "#DC2626", "Dilekçe Taslağı",
-            "İsimli dilekçe taslakları kaydedin, alanları doldurup resmi A4 PDF alın.",
+            "Kurum bilgileriyle otomatik dolan dilekçe taslakları ve resmi A4 PDF.",
             "Hazırla", () => NewPetitionRequested?.Invoke()));
         AddCard(schoolGrid, 1, 0, MakeActionCard("SNV", "#0284C7", "Kelebek Sınav Planı",
             "Ortak sınavlarda aynı sınıfları yan yana getirmeden salon oturma planı ve PDF.",
@@ -134,9 +208,18 @@ public class HomeView : UserControl
         AddCard(schoolGrid, 1, 2, MakeActionCard("QR", "#0D9488", "QR Kod Oluşturucu",
             "Web bağlantısı, okul Wi-Fi veya duyurular için çevrimdışı PNG/SVG QR kod üretin.",
             "Oluştur", () => NewQrCodeRequested?.Invoke()));
-        rootCol.Children.Add(schoolGrid);
+        AddCard(schoolGrid, 2, 0, MakeActionCard("OKL", "#334155", "Okul Profili & USB Yedek",
+            "Okul adı, logo, müdür bilgileri, taşınabilir USB modu, ZIP yedek ve otomatik başlatma.",
+            "Ayarla", () => OpenSchoolProfileRequested?.Invoke()));
 
-        // 4. SON AÇILAN DOSYALAR
+        _schoolSection = new StackPanel
+        {
+            Spacing = 6,
+            Children = { UiHelpers.SectionTitle("OKUL YÖNETİMİ VE PLANLAMA (OKUL İDARESİ)"), schoolGrid }
+        };
+        rootCol.Children.Add(_schoolSection);
+
+        // 5. SON AÇILAN DOSYALAR
         var recentHeader = new DockPanel();
         var btnClear = UiHelpers.MakeButton("Listeyi Temizle", null, () => ClearRecentFilesRequested?.Invoke());
         DockPanel.SetDock(btnClear, Dock.Right);
@@ -163,6 +246,66 @@ public class HomeView : UserControl
 
         scroll.Content = rootCol;
         Content = scroll;
+
+        _schoolTitleLbl.Text = "Okul Profili Ayarlanmadı";
+        _bellStatusLbl.Text = "Zil Takibi: Hazırlanıyor...";
+    }
+
+    public void SetRoleFilter(string roleFilter, bool raiseEvent = false)
+    {
+        _roleFilter = roleFilter switch
+        {
+            "Auditorium" => "Auditorium",
+            "Admin" => "Admin",
+            _ => "All"
+        };
+
+        _designSection.IsVisible = _roleFilter is "All" or "Auditorium";
+        _schoolSection.IsVisible = _roleFilter is "All" or "Admin";
+
+        void Mark(Button btn, bool active)
+        {
+            btn.Classes.Clear();
+            if (active) btn.Classes.Add("primary");
+        }
+        Mark(_btnRoleAll, _roleFilter == "All");
+        Mark(_btnRoleAuditorium, _roleFilter == "Auditorium");
+        Mark(_btnRoleAdmin, _roleFilter == "Admin");
+
+        if (raiseEvent) RoleFilterChanged?.Invoke(_roleFilter);
+    }
+
+    public void UpdateStatusStrip(SchoolProfile profile, bool isPortable, bool bellActive, NextBellInfo? nextBell)
+    {
+        if (profile.IsConfigured)
+        {
+            var meta = string.IsNullOrWhiteSpace(profile.District) && string.IsNullOrWhiteSpace(profile.Province)
+                ? string.Empty
+                : $" — {profile.District}/{profile.Province}".Trim('/');
+            _schoolTitleLbl.Text = $"{profile.SchoolName}{meta}";
+        }
+        else
+        {
+            _schoolTitleLbl.Text = "Okul Profili Henüz Ayarlanmadı";
+        }
+
+        _modePillText.Text = isPortable ? "USB Taşınabilir Mod" : "Standart Mod";
+        _modePill.Background = new SolidColorBrush(Color.Parse(isPortable ? "#059669" : "#2563EB"));
+
+        if (!bellActive)
+        {
+            _bellStatusLbl.Text = "Zil Sistemi: Devre Dışı  •  Otomatik zil çalması için 'Ders ve Zil Planı'ndan etkinleştirin.";
+        }
+        else if (nextBell is null)
+        {
+            _bellStatusLbl.Text = "Zil Sistemi: Etkin  •  Önümüzdeki 7 gün için planlı zil bulunamadı.";
+        }
+        else
+        {
+            int hours = (int)Math.Floor(nextBell.Remaining.TotalHours);
+            _bellStatusLbl.Text =
+                $"Zil Sistemi: Etkin  •  Sıradaki: {nextBell.Title} ({nextBell.KindLabel}, {nextBell.TriggerAt:HH:mm}) — Kalan: {hours:D2}:{nextBell.Remaining.Minutes:D2}:{nextBell.Remaining.Seconds:D2}";
+        }
     }
 
     public void SetRecentFiles(IReadOnlyList<string> paths)
@@ -221,6 +364,14 @@ public class HomeView : UserControl
             Children = { header, descTxt, btn }
         }, 14);
         card.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
+        card.PointerPressed += (_, e) =>
+        {
+            if (!e.Handled && e.GetCurrentPoint(card).Properties.IsLeftButtonPressed)
+            {
+                e.Handled = true;
+                onClick();
+            }
+        };
         return card;
     }
 }

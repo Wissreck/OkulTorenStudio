@@ -323,18 +323,6 @@ public static class QrCodeEncoder
 
     private static byte[] ComputeReedSolomon(byte[] data, int ecCount)
     {
-        var gen = new byte[ecCount + 1];
-        gen[0] = 1;
-        byte root = 1;
-        for (int i = 0; i < ecCount; i++)
-        {
-            for (int j = i + 1; j >= 1; j--)
-                gen[j] = (byte)(GfMul(gen[j], 1) ^ GfMul(gen[j - 1], root));
-            // wait: polynomial multiply by (x - root): new[j] = old[j]*root ^ old[j-1]
-            // Let's compute directly cleanly below!
-            root = GfMul(root, 2);
-        }
-
         // Clean polynomial multiplication: gen = prod_{i=0..ecCount-1} (x - 2^i)
         var g = new List<byte> { 1 };
         byte r = 1;
@@ -377,23 +365,80 @@ public static class QrCodeEncoder
         return (byte)res;
     }
 
-    public static string RenderToSvg(QrMatrix qr, string fgHex = "#0F172A", string bgHex = "#FFFFFF", int quietZone = 4)
+    public static string BuildWifiPayload(string ssid, string password, string authType, bool hidden = false)
+    {
+        static string EscapeWifi(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            var sb = new StringBuilder(value.Length);
+            foreach (var ch in value)
+            {
+                if (ch is '\\' or ';' or ',' or ':' or '"') sb.Append('\\');
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        var auth = string.IsNullOrWhiteSpace(authType) ? "WPA" : authType.Trim();
+        var hiddenPart = hidden ? "H:true;" : string.Empty;
+        if (string.Equals(auth, "nopass", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"WIFI:T:nopass;S:{EscapeWifi(ssid)};{hiddenPart};";
+        }
+        return $"WIFI:T:{auth};S:{EscapeWifi(ssid)};P:{EscapeWifi(password)};{hiddenPart};";
+    }
+
+    public static string RenderToSvg(
+        QrMatrix qr,
+        string fgHex = "#0F172A",
+        string bgHex = "#FFFFFF",
+        int quietZone = 4,
+        string? centerLogoBase64 = null,
+        double logoScaleRatio = 0.20)
     {
         if (!qr.IsValid) return string.Empty;
         int total = qr.Size + quietZone * 2;
+        var safeFg = string.IsNullOrWhiteSpace(fgHex) ? "#0F172A" : fgHex.Trim().Replace("\"", "");
+        var safeBg = string.IsNullOrWhiteSpace(bgHex) ? "#FFFFFF" : bgHex.Trim().Replace("\"", "");
+
         var sb = new StringBuilder();
-        sb.Append($"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" shape-rendering="crispEdges">""");
-        sb.Append($"""<rect width="{total}" height="{total}" fill="{bgHex}"/>""");
-        sb.Append($"""<path fill="{fgHex}" d=""");
+        sb.Append($"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total} {total}\" shape-rendering=\"crispEdges\">");
+        sb.Append($"<rect width=\"{total}\" height=\"{total}\" fill=\"{safeBg}\"/>");
+        sb.Append($"<path fill=\"{safeFg}\" d=\"");
         for (int r = 0; r < qr.Size; r++)
             for (int c = 0; c < qr.Size; c++)
                 if (qr.At(r, c))
                     sb.Append($"M{c + quietZone},{r + quietZone}h1v1h-1z");
-        sb.Append("\"/></svg>");
+        sb.Append("\"/>");
+
+        if (!string.IsNullOrWhiteSpace(centerLogoBase64))
+        {
+            double ratio = Math.Clamp(logoScaleRatio, 0.12, 0.24);
+            double box = qr.Size * ratio;
+            double boxXY = quietZone + (qr.Size - box) / 2.0;
+            double pad = Math.Max(0.45, box * 0.14);
+            double imgSize = Math.Max(1.0, box - pad * 2);
+            double imgXY = boxXY + pad;
+            var safeB64 = centerLogoBase64.Trim().Replace("\"", "").Replace("<", "").Replace(">", "");
+            sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"<rect x=\"{boxXY:F2}\" y=\"{boxXY:F2}\" width=\"{box:F2}\" height=\"{box:F2}\" rx=\"0.8\" fill=\"{safeBg}\"/>"));
+            sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"<image href=\"data:image/png;base64,{safeB64}\" x=\"{imgXY:F2}\" y=\"{imgXY:F2}\" width=\"{imgSize:F2}\" height=\"{imgSize:F2}\" preserveAspectRatio=\"xMidYMid meet\"/>"));
+        }
+
+        sb.Append("</svg>");
         return sb.ToString();
     }
 
-    public static SKBitmap RenderToBitmap(QrMatrix qr, int sizePx = 512, int quietZone = 4, string fgHex = "#0F172A", string bgHex = "#FFFFFF", string? caption = null)
+    public static SKBitmap RenderToBitmap(
+        QrMatrix qr,
+        int sizePx = 512,
+        int quietZone = 4,
+        string fgHex = "#0F172A",
+        string bgHex = "#FFFFFF",
+        string? caption = null,
+        byte[]? centerLogoBytes = null,
+        double logoScaleRatio = 0.20)
     {
         int captionH = string.IsNullOrWhiteSpace(caption) ? 0 : Math.Max(42, sizePx / 9);
         var bmp = new SKBitmap(sizePx, sizePx + captionH, SKColorType.Bgra8888, SKAlphaType.Premul);
@@ -411,6 +456,40 @@ public static class QrCodeEncoder
                 for (int c = 0; c < qr.Size; c++)
                     if (qr.At(r, c))
                         canvas.DrawRect((c + quietZone) * cell, (r + quietZone) * cell, cell + 0.25f, cell + 0.25f, paint);
+
+            if (centerLogoBytes is { Length: > 0 })
+            {
+                try
+                {
+                    using var logo = SKBitmap.Decode(centerLogoBytes);
+                    if (logo is not null && logo.Width > 0 && logo.Height > 0)
+                    {
+                        double ratio = Math.Clamp(logoScaleRatio, 0.12, 0.24);
+                        float codeSize = sizePx * ((float)qr.Size / total);
+                        float badgeSize = codeSize * (float)ratio;
+                        float bx = (sizePx - badgeSize) / 2f;
+                        float by = (sizePx - badgeSize) / 2f;
+                        var badgeRect = new SKRect(bx, by, bx + badgeSize, by + badgeSize);
+                        float corner = Math.Max(6f, badgeSize * 0.14f);
+
+                        using var badgeFill = new SKPaint { Color = bg, IsAntialias = true, Style = SKPaintStyle.Fill };
+                        using var badgeBorder = new SKPaint { Color = fg.WithAlpha(60), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = Math.Max(1.5f, sizePx * 0.004f) };
+                        canvas.DrawRoundRect(badgeRect, corner, corner, badgeFill);
+                        canvas.DrawRoundRect(badgeRect, corner, corner, badgeBorder);
+
+                        float pad = Math.Max(4f, badgeSize * 0.12f);
+                        float avail = Math.Max(4f, badgeSize - pad * 2f);
+                        float scale = Math.Min(avail / logo.Width, avail / logo.Height);
+                        float dw = logo.Width * scale;
+                        float dh = logo.Height * scale;
+                        float lx = (sizePx - dw) / 2f;
+                        float ly = (sizePx - dh) / 2f;
+                        using var lp = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+                        canvas.DrawBitmap(logo, new SKRect(lx, ly, lx + dw, ly + dh), lp);
+                    }
+                }
+                catch { }
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(caption))

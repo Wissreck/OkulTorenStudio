@@ -29,19 +29,117 @@ jobs:
           dotnet restore OkulTorenStudio.sln
           dotnet test OkulTorenStudio.sln -c Release --verbosity normal
 
-      - name: Publish Self-Contained Linux x64 Binary
+      - name: Publish Self-Contained Linux x64 Portable + Media Tools
         run: |
           dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj \
             -c Release -r linux-x64 --self-contained true \
             -o dist/OkulTorenStudio-Linux-x64
           cp README.md dist/OkulTorenStudio-Linux-x64/
+          touch dist/OkulTorenStudio-Linux-x64/.portable
+          mkdir -p dist/OkulTorenStudio-Linux-x64/tools
+
+          curl -fSL -o dist/OkulTorenStudio-Linux-x64/tools/yt-dlp \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" \
+            && chmod +x dist/OkulTorenStudio-Linux-x64/tools/yt-dlp \
+            || echo "::warning::yt-dlp Linux bundle skipped"
+
+          if curl -fSL -o /tmp/deno-linux.zip "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"; then
+            unzip -o /tmp/deno-linux.zip deno -d dist/OkulTorenStudio-Linux-x64/tools/ || true
+            chmod +x dist/OkulTorenStudio-Linux-x64/tools/deno 2>/dev/null || true
+          fi
+
+          test -x dist/OkulTorenStudio-Linux-x64/OkulTorenStudio
           tar -czvf OkulTorenStudio-Linux-Pardus-x64.tar.gz -C dist OkulTorenStudio-Linux-x64
 
-      - name: Upload Linux Artifact
+      - name: Build Pardus / Debian (.deb) Package
+        run: |
+          mkdir -p deb_pkg/DEBIAN \
+                   deb_pkg/opt/okultorenstudio \
+                   deb_pkg/usr/bin \
+                   deb_pkg/usr/share/applications \
+                   deb_pkg/usr/share/icons/hicolor/256x256/apps
+
+          cp -r dist/OkulTorenStudio-Linux-x64/* deb_pkg/opt/okultorenstudio/
+          rm -f deb_pkg/opt/okultorenstudio/.portable
+          cp assets/app_icon.png deb_pkg/usr/share/icons/hicolor/256x256/apps/okultorenstudio.png
+
+          cat > deb_pkg/usr/bin/okultorenstudio << 'EOF'
+          #!/bin/sh
+          exec /opt/okultorenstudio/OkulTorenStudio "$@"
+          EOF
+          chmod 755 deb_pkg/usr/bin/okultorenstudio
+
+          cat > deb_pkg/usr/share/applications/okultorenstudio.desktop << 'EOF'
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=OkulTorenStudio
+          Comment=Okul Tören, Zil, Sunum ve İdare Stüdyosu
+          Exec=/usr/bin/okultorenstudio %f
+          Icon=okultorenstudio
+          Terminal=false
+          Categories=Education;Office;AudioVideo;
+          MimeType=application/x-okultoren;
+          EOF
+
+          cat > deb_pkg/DEBIAN/control << 'EOF'
+          Package: okultorenstudio
+          Version: 2.6.0
+          Section: education
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Wissreck <noreply@github.com>
+          Depends: libc6, libx11-6, libfontconfig1
+          Recommends: vlc, libvlc5, ffmpeg
+          Description: Okul Toren, Zil Planlama, Sunum ve Idare Studyosu (.NET 8)
+           Okul idaresi ve konferans salonu gorevlileri icin capraz platform
+           okul zil sistemi, cift ekranli toren konsolu ve belge uretim araci.
+          EOF
+
+          dpkg-deb --build deb_pkg OkulTorenStudio-Linux-Pardus-x64.deb
+
+      - name: Build Linux AppImage (Best-Effort)
+        run: |
+          set +e
+          mkdir -p AppDir/usr/bin
+          cp -r dist/OkulTorenStudio-Linux-x64/* AppDir/usr/bin/
+          rm -f AppDir/usr/bin/.portable
+          cp assets/app_icon.png AppDir/okultorenstudio.png
+
+          cat > AppDir/AppRun << 'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/OkulTorenStudio" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          cat > AppDir/okultorenstudio.desktop << 'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=OkulTorenStudio
+          Comment=Okul Tören, Zil ve İdare Stüdyosu
+          Exec=OkulTorenStudio %f
+          Icon=okultorenstudio
+          Categories=Education;Office;AudioVideo;
+          EOF
+
+          if curl -fSL -o /tmp/appimagetool.AppImage "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"; then
+            chmod +x /tmp/appimagetool.AppImage
+            ARCH=x86_64 /tmp/appimagetool.AppImage --appimage-extract-and-run AppDir OkulTorenStudio-Linux-x64.AppImage \
+              || echo "::warning::AppImage generation failed cleanly; continuing with tar.gz and deb"
+          else
+            echo "::warning::Could not download appimagetool; continuing with tar.gz and deb"
+          fi
+
+      - name: Upload Linux / Pardus Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: OkulTorenStudio-Linux-Pardus-x64
-          path: OkulTorenStudio-Linux-Pardus-x64.tar.gz
+          path: |
+            OkulTorenStudio-Linux-Pardus-x64.tar.gz
+            OkulTorenStudio-Linux-Pardus-x64.deb
+            OkulTorenStudio-Linux-x64.AppImage
+          if-no-files-found: warn
 
   build-windows:
     name: Windows x64 Portable (.NET 8 .exe)
@@ -68,8 +166,9 @@ jobs:
             -c Release -r win-x64 --self-contained true `
             -o dist\OkulTorenStudio-Windows-x64
           Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
+          New-Item -ItemType File -Force -Path dist\OkulTorenStudio-Windows-x64\.portable | Out-Null
 
-          # Bundle yt-dlp.exe, deno.exe (YouTube EJS runtime), and ffmpeg.exe (1080p merge + MP3/WAV)
+          # Bundle yt-dlp.exe, deno.exe (YouTube EJS runtime), and ffmpeg.exe (1080p merge + MP3/WAV/trim)
           New-Item -ItemType Directory -Force -Path dist\OkulTorenStudio-Windows-x64\tools | Out-Null
           try {
             Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
@@ -101,6 +200,14 @@ jobs:
             Write-Warning "ffmpeg.exe bundle skipped: $_"
           }
 
+          if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe")) {
+            throw "OkulTorenStudio.exe missing from publish output!"
+          }
+          if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\libvlc\win-x64\libvlc.dll")) {
+            Write-Warning "libvlc.dll not found under dist\OkulTorenStudio-Windows-x64\libvlc\win-x64"
+          }
+          Get-ChildItem "dist\OkulTorenStudio-Windows-x64\tools" | Format-Table Name, Length
+
           Compress-Archive -Path dist\OkulTorenStudio-Windows-x64\* -DestinationPath OkulTorenStudio-Windows-x64-Portable.zip -Force
 
       - name: Upload Windows Portable ZIP Artifact
@@ -126,5 +233,4 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release_assets/OkulTorenStudio-Windows-x64-Portable.zip
-            release_assets/OkulTorenStudio-Linux-Pardus-x64.tar.gz
+            release_assets/*

@@ -2,22 +2,35 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.Photo;
 using OkulTorenStudio.Core.Tools;
 
 namespace OkulTorenStudio.App.Views;
 
-public class QrCodeView : UserControl
+public class QrCodeView : UserControl, IDisposable
 {
     public event Action<byte[], string>? SendQrToActiveDesign;
 
     private readonly ComboBox _modeCombo;
-    private readonly TextBox _urlBox, _wifiSsid, _wifiPass, _plainBox, _captionBox, _fgBox, _bgBox;
+    private readonly TextBox _urlBox, _wifiSsid, _wifiPass, _plainBox;
+    private readonly TextBox _captionBox = new() { Text = "Okul Web Sitesi", Watermark = "İsteğe bağlı alt başlık" };
+    private readonly TextBox _fgBox = new() { Text = "#0F172A", Watermark = "Kod Rengi (#HEX)" };
+    private readonly TextBox _bgBox = new() { Text = "#FFFFFF", Watermark = "Arka Plan (#HEX)" };
     private readonly ComboBox _wifiAuth;
     private readonly StackPanel _wifiPanel;
     private readonly Image _preview = new() { MaxWidth = 340, MaxHeight = 380, Stretch = Stretch.Uniform };
     private readonly TextBlock _metaLabel = new() { Classes = { "muted" }, HorizontalAlignment = HorizontalAlignment.Center, FontSize = 12 };
 
+    // Center logo controls
+    private readonly CheckBox _chkUseLogo = new() { Content = "QR kod ortasına logo yerleştir" };
+    private readonly Slider _logoScaleSlider = new() { Minimum = 14, Maximum = 22, Value = 20 };
+    private readonly TextBlock _logoStatusLabel = new() { Text = "Logo seçilmedi", Classes = { "muted" }, FontSize = 11.5 };
+
+    private byte[]? _logoBytes;
+    private string? _logoBase64;
+    private Bitmap? _previewBitmap;
     private QrMatrix _currentQr = new();
 
     public QrCodeView()
@@ -29,7 +42,8 @@ public class QrCodeView : UserControl
         btns.Children.Add(UiHelpers.MakeButton("Aktif Tasarıma Ekle", "success", () =>
         {
             if (!_currentQr.IsValid) return;
-            using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 640, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text);
+            var (bytes, ratio) = GetActiveLogo();
+            using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 640, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text, bytes, ratio);
             SendQrToActiveDesign?.Invoke(ImageProcessor.EncodePng(bmp), string.IsNullOrWhiteSpace(_captionBox.Text) ? "QR Kod" : _captionBox.Text);
         }));
         btns.Children.Add(UiHelpers.MakeButton("PNG İndir", "primary", () => _ = SavePngAsync()));
@@ -43,7 +57,7 @@ public class QrCodeView : UserControl
         DockPanel.SetDock(topBar, Dock.Top);
         root.Children.Add(topBar);
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("380,*") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("390,*") };
 
         var left = new StackPanel { Spacing = 10 };
         left.Children.Add(UiHelpers.SectionTitle("QR KOD TÜRÜ VE İÇERİĞİ"));
@@ -65,19 +79,54 @@ public class QrCodeView : UserControl
         left.Children.Add(_plainBox);
 
         left.Children.Add(UiHelpers.SectionTitle("GÖRÜNÜM VE ALT BAŞLIK"));
-        _captionBox = new TextBox { Text = "Okul Web Sitesi", Watermark = "İsteğe bağlı alt başlık" };
         left.Children.Add(_captionBox);
 
         var colGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        _fgBox = new TextBox { Text = "#0F172A", Watermark = "Kod Rengi (#HEX)" };
-        _bgBox = new TextBox { Text = "#FFFFFF", Watermark = "Arka Plan (#HEX)" };
+        _fgBox.Margin = new Thickness(0, 0, 4, 0);
+        _bgBox.Margin = new Thickness(4, 0, 0, 0);
         Grid.SetColumn(_fgBox, 0);
         Grid.SetColumn(_bgBox, 1);
         colGrid.Children.Add(_fgBox);
         colGrid.Children.Add(_bgBox);
         left.Children.Add(colGrid);
 
-        var leftCard = UiHelpers.CreateCard(left, 16);
+        left.Children.Add(new Separator { Margin = new Thickness(0, 2) });
+        left.Children.Add(UiHelpers.SectionTitle("ORTA LOGO (OKUL LOGOSU / ÖZEL)"));
+        _chkUseLogo.IsCheckedChanged += (_, _) => Regenerate();
+        left.Children.Add(_chkUseLogo);
+
+        var logoBtns = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children =
+            {
+                UiHelpers.MakeButton("Okul Profilinden Al", "primary", () => _ = LoadSchoolLogoAsync()),
+                UiHelpers.MakeButton("Dosyadan Seç...", null, () => _ = PickCustomLogoAsync()),
+                UiHelpers.MakeButton("Temizle", "danger", ClearLogo)
+            }
+        };
+        left.Children.Add(logoBtns);
+
+        var scaleRow = new DockPanel();
+        var scaleValLbl = new TextBlock { Text = "%20", FontSize = 11.5, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(scaleValLbl, Dock.Right);
+        scaleRow.Children.Add(scaleValLbl);
+        scaleRow.Children.Add(new TextBlock { Text = "Logo Boyutu:", FontSize = 11.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center });
+        left.Children.Add(scaleRow);
+
+        _logoScaleSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Slider.ValueProperty)
+            {
+                scaleValLbl.Text = $"%{Math.Round(_logoScaleSlider.Value)}";
+                Regenerate();
+            }
+        };
+        left.Children.Add(_logoScaleSlider);
+        left.Children.Add(_logoStatusLabel);
+
+        var leftCard = UiHelpers.CreateCard(new ScrollViewer { Content = left }, 16);
         Grid.SetColumn(leftCard, 0);
         grid.Children.Add(leftCard);
 
@@ -111,9 +160,59 @@ public class QrCodeView : UserControl
         Regenerate();
     }
 
+    private (byte[]? Bytes, double Ratio) GetActiveLogo()
+    {
+        if (_chkUseLogo.IsChecked != true || _logoBytes is null || _logoBytes.Length == 0)
+            return (null, 0.20);
+        return (_logoBytes, Math.Clamp(_logoScaleSlider.Value / 100.0, 0.14, 0.22));
+    }
+
+    private async Task LoadSchoolLogoAsync()
+    {
+        var profile = SchoolProfileStore.Load();
+        if (string.IsNullOrWhiteSpace(profile.LogoBase64))
+        {
+            if (TopLevel.GetTopLevel(this) is Window w)
+                await UiHelpers.ShowInfoAsync(w, "Okul Logosu Yok", "Henüz Okul Profili bölümünden logo yüklenmemiş.");
+            return;
+        }
+        try
+        {
+            _logoBytes = Convert.FromBase64String(profile.LogoBase64);
+            _logoBase64 = profile.LogoBase64;
+            _logoStatusLabel.Text = "Okul logosu yüklendi.";
+            _chkUseLogo.IsChecked = true;
+            Regenerate();
+        }
+        catch { }
+    }
+
+    private async Task PickCustomLogoAsync()
+    {
+        var path = await UiHelpers.PickOpenFileAsync(this, "QR Orta Logo Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp" }));
+        if (string.IsNullOrEmpty(path)) return;
+        _logoBytes = await File.ReadAllBytesAsync(path);
+        _logoBase64 = Convert.ToBase64String(_logoBytes);
+        _logoStatusLabel.Text = "Logo: " + Path.GetFileName(path);
+        _chkUseLogo.IsChecked = true;
+        Regenerate();
+    }
+
+    private void ClearLogo()
+    {
+        _logoBytes = null;
+        _logoBase64 = null;
+        _chkUseLogo.IsChecked = false;
+        _logoStatusLabel.Text = "Logo seçilmedi";
+        Regenerate();
+    }
+
     private string BuildPayload() => _modeCombo.SelectedIndex switch
     {
-        1 => $"WIFI:T:{_wifiAuth.SelectedItem ?? "WPA"};S:{_wifiSsid.Text};P:{_wifiPass.Text};;",
+        1 => QrCodeEncoder.BuildWifiPayload(
+            _wifiSsid.Text ?? string.Empty,
+            _wifiPass.Text ?? string.Empty,
+            _wifiAuth.SelectedItem as string ?? "WPA"),
         2 => _plainBox.Text ?? string.Empty,
         _ => _urlBox.Text ?? string.Empty
     };
@@ -124,8 +223,13 @@ public class QrCodeView : UserControl
         _currentQr = QrCodeEncoder.EncodeText(string.IsNullOrEmpty(payload) ? " " : payload);
         if (_currentQr.IsValid)
         {
-            using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 480, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text);
-            _preview.Source = UiHelpers.ToAvaloniaBitmap(bmp);
+            var (logoBytes, ratio) = GetActiveLogo();
+            using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 480, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text, logoBytes, ratio);
+            var nextBmp = UiHelpers.ToAvaloniaBitmap(bmp);
+            var prev = _previewBitmap;
+            _previewBitmap = nextBmp;
+            _preview.Source = nextBmp;
+            prev?.Dispose();
             _metaLabel.Text = $"ISO/IEC 18004 • Sürüm {_currentQr.Version} ({_currentQr.Size}×{_currentQr.Size} modül) • Hata Düzeltme: M";
         }
         else
@@ -139,7 +243,8 @@ public class QrCodeView : UserControl
         if (!_currentQr.IsValid) return;
         var path = await UiHelpers.PickSaveFileAsync(this, "QR Kodu PNG Kaydet", "qr_kod.png", "png", "PNG Görsel", "*.png");
         if (string.IsNullOrEmpty(path)) return;
-        using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 1024, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text);
+        var (logoBytes, ratio) = GetActiveLogo();
+        using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 1024, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text, logoBytes, ratio);
         await File.WriteAllBytesAsync(path, ImageProcessor.EncodePng(bmp));
     }
 
@@ -148,6 +253,14 @@ public class QrCodeView : UserControl
         if (!_currentQr.IsValid) return;
         var path = await UiHelpers.PickSaveFileAsync(this, "QR Kodu SVG Kaydet", "qr_kod.svg", "svg", "SVG Vektör", "*.svg");
         if (string.IsNullOrEmpty(path)) return;
-        await File.WriteAllTextAsync(path, QrCodeEncoder.RenderToSvg(_currentQr, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF"));
+        string? b64 = _chkUseLogo.IsChecked == true ? _logoBase64 : null;
+        double ratio = Math.Clamp(_logoScaleSlider.Value / 100.0, 0.14, 0.22);
+        await File.WriteAllTextAsync(path, QrCodeEncoder.RenderToSvg(_currentQr, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", 4, b64, ratio));
+    }
+
+    public void Dispose()
+    {
+        _previewBitmap?.Dispose();
+        _previewBitmap = null;
     }
 }

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Petition;
 
@@ -32,10 +33,13 @@ public class PetitionView : UserControl
             Spacing = 6,
             Children =
             {
+                UiHelpers.MakeButton("Hazır Şablonları Ekle", null, () => _ = MergeBuiltInTemplatesAsync()),
+                UiHelpers.MakeButton("Profilden Doldur", null, FillFromSchoolProfile),
                 UiHelpers.MakeButton("+ Yeni Taslak", null, AddNewTemplate),
                 UiHelpers.MakeButton("Taslağı Kaydet", "primary", SaveActiveTemplate),
                 UiHelpers.MakeButton("Sil", "danger", DeleteActiveTemplate),
-                UiHelpers.MakeButton("A4 PDF İndir", "success", () => _ = ExportPdfAsync())
+                UiHelpers.MakeButton("Resmî A4 PDF İndir", "success", () => _ = ExportPdfAsync()),
+                UiHelpers.MakeButton("Word (.docx) İndir", null, () => _ = ExportDocxAsync())
             }
         };
         DockPanel.SetDock(btns, Dock.Right);
@@ -128,14 +132,23 @@ public class PetitionView : UserControl
     private void RebuildFieldInputs()
     {
         var existing = _fieldBoxes.ToDictionary(kv => kv.Key, kv => kv.Value.Text ?? string.Empty);
+        var profileDefaults = SchoolProfileStore.Load().BuildDefaultPetitionValues();
         _fieldsPanel.Children.Clear();
         _fieldBoxes.Clear();
         foreach (var key in _active.ExtractPlaceholders())
         {
+            string initial = string.Empty;
+            if (existing.TryGetValue(key, out var prev) && !string.IsNullOrWhiteSpace(prev))
+                initial = prev;
+            else if (profileDefaults.TryGetValue(key, out var profVal) && !string.IsNullOrWhiteSpace(profVal))
+                initial = profVal;
+            else if (key == "TARIH")
+                initial = DateTime.Now.ToString("dd.MM.yyyy");
+
             var tb = new TextBox
             {
                 Watermark = key,
-                Text = existing.TryGetValue(key, out var v) ? v : (key == "TARIH" ? DateTime.Now.ToString("dd.MM.yyyy") : string.Empty)
+                Text = initial
             };
             tb.TextChanged += (_, _) => UpdatePreview();
             _fieldBoxes[key] = tb;
@@ -178,12 +191,71 @@ public class PetitionView : UserControl
         LoadTemplate(_active);
     }
 
+    private (string Header, string Body) BuildRenderedParts()
+    {
+        var values = _fieldBoxes.ToDictionary(kv => kv.Key, kv => kv.Value.Text ?? string.Empty);
+        var temp = new PetitionTemplate
+        {
+            Name = _nameBox.Text ?? _active.Name,
+            InstitutionHeader = _headerBox.Text ?? _active.InstitutionHeader,
+            BodyTemplate = _bodyBox.Text ?? _active.BodyTemplate
+        };
+        return temp.RenderParts(values);
+    }
+
+    private async Task MergeBuiltInTemplatesAsync()
+    {
+        int added = PetitionStore.MergeBuiltInTemplates(_templates);
+        if (added > 0)
+        {
+            PetitionStore.SaveAll(_templates);
+            RefreshList();
+        }
+        if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            await UiHelpers.ShowInfoAsync(w, "Hazır Şablonlar",
+                added > 0 ? $"{added} adet yeni resmî MEB şablonu eklendi." : "Tüm hazır şablonlar zaten listenizde mevcut.");
+        }
+    }
+
+    private void FillFromSchoolProfile()
+    {
+        var defaults = SchoolProfileStore.Load().BuildDefaultPetitionValues();
+        foreach (var (key, box) in _fieldBoxes)
+        {
+            if (string.IsNullOrWhiteSpace(box.Text) && defaults.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val))
+                box.Text = val;
+        }
+        UpdatePreview();
+    }
+
     private async Task ExportPdfAsync()
     {
-        var path = await UiHelpers.PickSaveFileAsync(this, "Dilekçeyi A4 PDF Kaydet", _active.Name + ".pdf", "pdf", "PDF Belgesi", "*.pdf");
+        var path = await UiHelpers.PickSaveFileAsync(this, "Resmî Dilekçeyi A4 PDF Kaydet", _active.Name + ".pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-        SlideRenderer.ExportA4TextDocumentToPdf(_active.Name, DateTime.Now.ToString("dd.MM.yyyy"), _previewBox.Text ?? string.Empty, path);
+
+        var profile = SchoolProfileStore.Load();
+        var (hdr, body) = BuildRenderedParts();
+        OkulTorenStudio.Core.IO.OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, _active.Name, hdr, body, path);
         if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, "PDF Hazır", "Resmi A4 dilekçe PDF olarak kaydedildi.");
+            await UiHelpers.ShowInfoAsync(w, "PDF Hazır", "Okul logolu ve resmî başlıklı A4 dilekçe PDF olarak kaydedildi.");
+    }
+
+    private async Task ExportDocxAsync()
+    {
+        var path = await UiHelpers.PickSaveFileAsync(this, "Dilekçeyi Word (.docx) Kaydet", _active.Name + ".docx", "docx", "Word Belgesi", "*.docx");
+        if (string.IsNullOrEmpty(path)) return;
+
+        var profile = SchoolProfileStore.Load();
+        var (hdr, body) = BuildRenderedParts();
+        if (OkulTorenStudio.Core.IO.DocxExporter.ExportPetitionDocx(profile, _active.Name, hdr, body, path, out var err))
+        {
+            if (TopLevel.GetTopLevel(this) is Window w)
+                await UiHelpers.ShowInfoAsync(w, "Word (.docx) Hazır", "Düzenlenebilir Word belgesi kaydedildi.");
+        }
+        else if (TopLevel.GetTopLevel(this) is Window w)
+        {
+            await UiHelpers.ShowInfoAsync(w, "Dışa Aktarma Hatası", err);
+        }
     }
 }
