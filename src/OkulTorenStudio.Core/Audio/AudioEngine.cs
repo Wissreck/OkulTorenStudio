@@ -81,7 +81,9 @@ public class AudioEngine : IDisposable
                 _mainPlayer = new MediaPlayer(LibVlcHost.Instance);
                 _mainPlayer.TimeChanged += (_, e) =>
                 {
-                    long len = _mainPlayer.Length;
+                    if (_disposed) return;
+                    long len = 0;
+                    try { len = _mainPlayer?.Length ?? 0; } catch { return; }
                     MainPositionMs = e.Time;
                     MainDurationMs = len;
                     MainPositionChanged?.Invoke(e.Time, len);
@@ -308,15 +310,17 @@ public class AudioEngine : IDisposable
 
     public async Task FadeOutMainAsync(int durationMs = 1500)
     {
-        CancellationTokenSource fadeCts;
+        CancellationToken token;
         int startVol;
         lock (_sync)
         {
             if (!IsPlaying) return;
             CancelTokenLocked(ref _mainFadeCts);
-            fadeCts = new CancellationTokenSource();
+            var fadeCts = new CancellationTokenSource();
             _mainFadeCts = fadeCts;
-            startVol = _mainPlayer?.Volume ?? _mainVolumePercent;
+            token = fadeCts.Token;
+            int rawVol = _mainPlayer?.Volume ?? _mainVolumePercent;
+            startVol = rawVol >= 0 ? rawVol : _mainVolumePercent;
         }
 
         if (_mainPlayer is not null && IsNativeMixerAvailable)
@@ -325,18 +329,18 @@ public class AudioEngine : IDisposable
             int stepDelay = Math.Max(20, durationMs / steps);
             for (int i = 1; i <= steps; i++)
             {
-                if (fadeCts.IsCancellationRequested || _disposed) return;
+                if (token.IsCancellationRequested || _disposed) return;
                 int v = (int)Math.Round(startVol * (1.0 - (double)i / steps));
                 lock (_sync)
                 {
                     if (_mainPlayer is not null && IsPlaying) _mainPlayer.Volume = Math.Clamp(v, 0, 100);
                 }
-                try { await Task.Delay(stepDelay, fadeCts.Token); }
+                try { await Task.Delay(stepDelay, token); }
                 catch (OperationCanceledException) { return; }
             }
         }
 
-        if (!fadeCts.IsCancellationRequested)
+        if (!token.IsCancellationRequested)
         {
             StopMainCore(emitStoppedStatus: true);
             lock (_sync)
@@ -482,32 +486,34 @@ public class AudioEngine : IDisposable
 
     public async Task FadeOutBackgroundAsync(int durationMs = 1800)
     {
-        CancellationTokenSource fadeCts;
+        CancellationToken token;
         int startVol;
         lock (_sync)
         {
             if (!IsBackgroundPlaying || _bgPlayer is null) return;
             CancelTokenLocked(ref _bgFadeCts);
-            fadeCts = new CancellationTokenSource();
+            var fadeCts = new CancellationTokenSource();
             _bgFadeCts = fadeCts;
-            startVol = _bgPlayer.Volume;
+            token = fadeCts.Token;
+            int rawVol = _bgPlayer.Volume;
+            startVol = rawVol >= 0 ? rawVol : _bgVolumePercent;
         }
 
         const int steps = 12;
         int stepDelay = Math.Max(20, durationMs / steps);
         for (int i = 1; i <= steps; i++)
         {
-            if (fadeCts.IsCancellationRequested || _disposed) return;
+            if (token.IsCancellationRequested || _disposed) return;
             int v = (int)Math.Round(startVol * (1.0 - (double)i / steps));
             lock (_sync)
             {
                 if (_bgPlayer is not null && IsBackgroundPlaying) _bgPlayer.Volume = Math.Clamp(v, 0, 100);
             }
-            try { await Task.Delay(stepDelay, fadeCts.Token); }
+            try { await Task.Delay(stepDelay, token); }
             catch (OperationCanceledException) { return; }
         }
 
-        if (!fadeCts.IsCancellationRequested)
+        if (!token.IsCancellationRequested)
         {
             StopBackgroundMusic();
         }
@@ -745,6 +751,7 @@ public class AudioEngine : IDisposable
                         psi.ArgumentList.Add("-t");
                         psi.ArgumentList.Add(maxSec.ToString(CultureInfo.InvariantCulture));
                     }
+                    psi.ArgumentList.Add("-i");
                     psi.ArgumentList.Add(resolvedPath);
                 }
                 else if (playerName == "mpv")
@@ -753,17 +760,20 @@ public class AudioEngine : IDisposable
                     psi.ArgumentList.Add("--really-quiet");
                     psi.ArgumentList.Add($"--volume={vol}");
                     if (maxSec > 0) psi.ArgumentList.Add($"--length={maxSec}");
+                    psi.ArgumentList.Add("--");
                     psi.ArgumentList.Add(resolvedPath);
                 }
                 else if (playerName == "paplay")
                 {
                     int paVol = Math.Clamp((int)Math.Round(vol / 100.0 * 65536), 0, 65536);
                     psi.ArgumentList.Add($"--volume={paVol}");
+                    psi.ArgumentList.Add("--");
                     psi.ArgumentList.Add(resolvedPath);
                 }
                 else
                 {
                     psi.ArgumentList.Add("-q");
+                    psi.ArgumentList.Add("--");
                     psi.ArgumentList.Add(resolvedPath);
                 }
             }
@@ -892,11 +902,16 @@ public class AudioEngine : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        MediaPlayer? mainPlayer;
+        Media? mainMedia;
+        MediaPlayer? bgPlayer;
+        Media? bgMedia;
 
         lock (_sync)
         {
+            if (_disposed) return;
+            _disposed = true;
+
             _silenceTimer?.Stop();
             _silenceTimer?.Dispose();
             _silenceTimer = null;
@@ -907,17 +922,21 @@ public class AudioEngine : IDisposable
             StopFallbackProcessLocked();
 
             _bgShouldRun = false;
-            try { _mainPlayer?.Stop(); } catch { }
-            try { _mainMedia?.Dispose(); } catch { }
-            try { _mainPlayer?.Dispose(); } catch { }
-            try { _bgPlayer?.Stop(); } catch { }
-            try { _bgMedia?.Dispose(); } catch { }
-            try { _bgPlayer?.Dispose(); } catch { }
-
+            mainPlayer = _mainPlayer;
+            mainMedia = _mainMedia;
+            bgPlayer = _bgPlayer;
+            bgMedia = _bgMedia;
             _mainPlayer = null;
             _mainMedia = null;
             _bgPlayer = null;
             _bgMedia = null;
         }
+
+        try { mainPlayer?.Stop(); } catch { }
+        try { mainMedia?.Dispose(); } catch { }
+        try { mainPlayer?.Dispose(); } catch { }
+        try { bgPlayer?.Stop(); } catch { }
+        try { bgMedia?.Dispose(); } catch { }
+        try { bgPlayer?.Dispose(); } catch { }
     }
 }

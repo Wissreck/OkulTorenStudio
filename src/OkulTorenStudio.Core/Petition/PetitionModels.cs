@@ -46,7 +46,7 @@ public class PetitionTemplate
         foreach (var src in sources)
         {
             if (string.IsNullOrEmpty(src)) continue;
-            foreach (Match m in Regex.Matches(src, @"\{\{([A-Z0-9_]+)\}\}"))
+            foreach (Match m in Regex.Matches(src, @"\{\{([A-Z0-9_ÇĞİÖŞÜ]+)\}\}"))
             {
                 var key = m.Groups[1].Value;
                 if (seen.Add(key)) list.Add(key);
@@ -57,19 +57,26 @@ public class PetitionTemplate
 
     public RenderedPetitionDocument RenderStructured(Dictionary<string, string> values)
     {
+        var lookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in values)
+            lookup[kv.Key] = kv.Value ?? string.Empty;
+
         string ReplaceKeys(string input)
         {
             if (string.IsNullOrEmpty(input)) return string.Empty;
-            string s = input;
-            foreach (var kv in values)
+            return Regex.Replace(input, @"\{\{([A-Z0-9_ÇĞİÖŞÜ]+)\}\}", m =>
             {
-                s = s.Replace("{{" + kv.Key + "}}", kv.Value ?? string.Empty, StringComparison.Ordinal);
-            }
-            if (!values.ContainsKey("TARIH") || string.IsNullOrWhiteSpace(values["TARIH"]))
-            {
-                s = s.Replace("{{TARIH}}", DateTime.Now.ToString("dd.MM.yyyy"), StringComparison.Ordinal);
-            }
-            return s;
+                var key = m.Groups[1].Value;
+                if (lookup.TryGetValue(key, out var val))
+                {
+                    if (string.Equals(key, "TARIH", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(val))
+                        return DateTime.Now.ToString("dd.MM.yyyy");
+                    return val;
+                }
+                if (string.Equals(key, "TARIH", StringComparison.OrdinalIgnoreCase))
+                    return DateTime.Now.ToString("dd.MM.yyyy");
+                return m.Value;
+            });
         }
 
         return new RenderedPetitionDocument(
@@ -312,7 +319,12 @@ public static class PetitionStore
         var loaded = AppStoragePaths.ReadJsonOrDefault<List<PetitionTemplate>>(path, () => new List<PetitionTemplate>());
         if (loaded.Count == 0)
         {
-            SaveAll(builtIns, dataDir);
+            long existingLen = 0;
+            try { existingLen = new FileInfo(path).Length; } catch { }
+            if (existingLen == 0)
+            {
+                SaveAll(builtIns, dataDir);
+            }
             return builtIns;
         }
 

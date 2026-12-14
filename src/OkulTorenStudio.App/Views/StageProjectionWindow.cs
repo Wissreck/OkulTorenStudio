@@ -31,6 +31,7 @@ public enum StageVisualMode
 public class StageProjectionWindow : Window
 {
     private readonly Image _stageImage = new() { Stretch = Stretch.Uniform };
+    private Avalonia.Media.Imaging.Bitmap? _stageBitmap;
     private readonly TranslateTransform _slideTranslate = new();
     private readonly Border _blackoutOverlay = new() { IsVisible = false };
     private readonly Border _rasterKjOverlay;
@@ -100,8 +101,10 @@ public class StageProjectionWindow : Window
             _videoPlayer = new MediaPlayer(LibVlcHost.Instance);
             _videoPlayer.TimeChanged += (_, e) =>
             {
-                long len = _videoPlayer?.Length ?? 0;
-                Dispatcher.UIThread.Post(() => VideoPositionChanged?.Invoke(e.Time, len));
+                if (_closed) return;
+                long len = 0;
+                try { len = _videoPlayer?.Length ?? 0; } catch { return; }
+                Dispatcher.UIThread.Post(() => { if (!_closed) VideoPositionChanged?.Invoke(e.Time, len); });
             };
             _videoPlayer.EndReached += (_, _) => _ = Task.Run(() =>
             {
@@ -237,6 +240,15 @@ public class StageProjectionWindow : Window
         }
     }
 
+    private void SetStageBitmap(SKBitmap bmp)
+    {
+        var next = UiHelpers.ToAvaloniaBitmap(bmp);
+        var prev = _stageBitmap;
+        _stageBitmap = next;
+        _stageImage.Source = next;
+        prev?.Dispose();
+    }
+
     public void ShowLogoHold(SchoolProfile profile, string heading, string subheading)
     {
         StopVideoInternal();
@@ -246,7 +258,7 @@ public class StageProjectionWindow : Window
         _holdSubheading = subheading;
 
         using var bmp = StageRenderer.RenderLogoHoldBitmap(profile, heading, subheading, 1920, 1080);
-        _stageImage.Source = UiHelpers.ToAvaloniaBitmap(bmp);
+        SetStageBitmap(bmp);
         ResetTransition();
         SyncLayerVisibility();
         StageStateChanged?.Invoke();
@@ -262,7 +274,7 @@ public class StageProjectionWindow : Window
         _silenceTotalSec = Math.Max(1, totalSec);
 
         using var bmp = StageRenderer.RenderSilenceOrAnthemBitmap(profile, isAnthemPhase, remainingSec, _silenceTotalSec, 1920, 1080);
-        _stageImage.Source = UiHelpers.ToAvaloniaBitmap(bmp);
+        SetStageBitmap(bmp);
         ResetTransition();
         SyncLayerVisibility();
         StageStateChanged?.Invoke();
@@ -281,7 +293,7 @@ public class StageProjectionWindow : Window
         int targetH = Math.Max(1, (int)Math.Round(sh * scale));
 
         using var bmp = SlideRenderer.RenderSlideToBitmap(slide, targetW, targetH);
-        _stageImage.Source = UiHelpers.ToAvaloniaBitmap(bmp);
+        SetStageBitmap(bmp);
 
         if (animate && slide.Transition != SlideTransitionType.None)
         {
@@ -308,7 +320,7 @@ public class StageProjectionWindow : Window
         if (string.IsNullOrWhiteSpace(_videoPath) || !File.Exists(_videoPath))
         {
             using var errBmp = StageRenderer.RenderVideoPlaceholderBitmap(CurrentVideoTitle, "Video dosyası bulunamadı.", 1920, 1080);
-            _stageImage.Source = UiHelpers.ToAvaloniaBitmap(errBmp);
+            SetStageBitmap(errBmp);
             IsVideoPlaying = false;
             IsVideoPaused = false;
             SyncLayerVisibility();
@@ -339,7 +351,7 @@ public class StageProjectionWindow : Window
         else
         {
             using var phBmp = StageRenderer.RenderVideoPlaceholderBitmap(CurrentVideoTitle, "Harici video oynatıcı başlatılıyor...", 1920, 1080);
-            _stageImage.Source = UiHelpers.ToAvaloniaBitmap(phBmp);
+            SetStageBitmap(phBmp);
             LaunchFallbackVideoProcess(_videoPath, _videoLoop, _videoVolume);
             SyncLayerVisibility();
         }
@@ -408,7 +420,7 @@ public class StageProjectionWindow : Window
         if (_logicalMode == StageVisualMode.Video)
         {
             using var phBmp = StageRenderer.RenderVideoPlaceholderBitmap(CurrentVideoTitle, "Video durduruldu", 1920, 1080);
-            _stageImage.Source = UiHelpers.ToAvaloniaBitmap(phBmp);
+            SetStageBitmap(phBmp);
         }
         SyncLayerVisibility();
         StageStateChanged?.Invoke();
@@ -640,6 +652,7 @@ public class StageProjectionWindow : Window
             psi.ArgumentList.Add("-volume");
             psi.ArgumentList.Add(volume.ToString());
             if (loop) { psi.ArgumentList.Add("-loop"); psi.ArgumentList.Add("0"); }
+            psi.ArgumentList.Add("-i");
             psi.ArgumentList.Add(path);
             return psi;
         }
@@ -651,6 +664,7 @@ public class StageProjectionWindow : Window
             psi.ArgumentList.Add("--fs");
             psi.ArgumentList.Add($"--volume={volume}");
             if (loop) psi.ArgumentList.Add("--loop=inf");
+            psi.ArgumentList.Add("--");
             psi.ArgumentList.Add(path);
             return psi;
         }
@@ -664,6 +678,9 @@ public class StageProjectionWindow : Window
         _closed = true;
         _animTimer.Stop();
         StopVideoInternal();
+        _stageImage.Source = null;
+        try { _stageBitmap?.Dispose(); } catch { }
+        _stageBitmap = null;
         try { _videoPlayer?.Dispose(); } catch { }
         _videoPlayer = null;
         _videoView = null;

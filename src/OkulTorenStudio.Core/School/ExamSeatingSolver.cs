@@ -164,9 +164,13 @@ public static class ExamSeatingSolver
         return (halls, students);
     }
 
+    private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
+    private static readonly StringComparer TrIgnoreCase = StringComparer.Create(TrCulture, ignoreCase: true);
+
     public static ExamSeatingResult Solve(IReadOnlyList<ExamHall> halls, IReadOnlyList<ExamStudent> students, int seed = 42)
     {
-        int totalCap = halls.Sum(h => h.Capacity);
+        var validHalls = halls.Where(h => h.Rows > 0 && h.Cols > 0).ToList();
+        int totalCap = validHalls.Sum(h => h.Rows * h.Cols);
         if (students.Count > totalCap)
         {
             return new ExamSeatingResult
@@ -178,13 +182,13 @@ public static class ExamSeatingSolver
 
         var rng = new Random(seed);
         var pools = students
-            .GroupBy(s => s.ClassName)
-            .ToDictionary(g => g.Key, g => new Queue<ExamStudent>(g.OrderBy(_ => rng.Next())));
+            .GroupBy(s => (s.ClassName ?? string.Empty).Trim(), TrIgnoreCase)
+            .ToDictionary(g => g.Key, g => new Queue<ExamStudent>(g.OrderBy(_ => rng.Next())), TrIgnoreCase);
 
         var assignments = new List<ExamSeatAssignment>();
         int conflicts = 0;
 
-        foreach (var hall in halls)
+        foreach (var hall in validHalls)
         {
             var grid = new ExamStudent?[hall.Rows, hall.Cols];
             for (int r = 0; r < hall.Rows; r++)
@@ -205,12 +209,12 @@ public static class ExamSeatingSolver
                         int pen = 0;
                         if (c > 0 && grid[r, c - 1] is { } left)
                         {
-                            if (left.ClassName == candidate.ClassName) pen += 100;
+                            if (TrIgnoreCase.Equals(left.ClassName?.Trim(), candidate.ClassName?.Trim())) pen += 100;
                             else if (left.GradeLevel == candidate.GradeLevel) pen += 20;
                         }
                         if (r > 0 && grid[r - 1, c] is { } top)
                         {
-                            if (top.ClassName == candidate.ClassName) pen += 100;
+                            if (TrIgnoreCase.Equals(top.ClassName?.Trim(), candidate.ClassName?.Trim())) pen += 100;
                             else if (top.GradeLevel == candidate.GradeLevel) pen += 20;
                         }
                         if (pen < bestPenalty)
@@ -252,6 +256,11 @@ public static class ExamSeatingSolver
         int c2,
         out string message)
     {
+        if (r1 < 0 || c1 < 0 || r2 < 0 || c2 < 0)
+        {
+            message = "Geçersiz koltuk konumu.";
+            return false;
+        }
         if (r1 == r2 && c1 == c2)
         {
             message = "Aynı koltuk seçildi.";
@@ -291,13 +300,15 @@ public static class ExamSeatingSolver
         int conflicts = 0;
         foreach (var grp in assignments.GroupBy(a => a.HallName))
         {
-            var map = grp.ToDictionary(a => (a.Row, a.Col), a => a.Student);
+            var map = new Dictionary<(int Row, int Col), ExamStudent>();
+            foreach (var a in grp)
+                map.TryAdd((a.Row, a.Col), a.Student);
             foreach (var a in grp)
             {
                 bool clash = false;
-                if (map.TryGetValue((a.Row, a.Col - 1), out var left) && left.ClassName == a.Student.ClassName)
+                if (map.TryGetValue((a.Row, a.Col - 1), out var left) && TrIgnoreCase.Equals(left.ClassName?.Trim(), a.Student.ClassName?.Trim()))
                     clash = true;
-                if (map.TryGetValue((a.Row - 1, a.Col), out var top) && top.ClassName == a.Student.ClassName)
+                if (map.TryGetValue((a.Row - 1, a.Col), out var top) && TrIgnoreCase.Equals(top.ClassName?.Trim(), a.Student.ClassName?.Trim()))
                     clash = true;
                 if (clash) conflicts++;
             }
@@ -431,7 +442,7 @@ public static class ExamSeatingSolver
             {
                 Number = num,
                 Name = name.Trim(),
-                ClassName = string.IsNullOrWhiteSpace(cls) ? "Genel" : cls.Trim().ToUpperInvariant(),
+                ClassName = string.IsNullOrWhiteSpace(cls) ? "Genel" : cls.Trim().ToUpper(TrCulture),
                 GradeLevel = ExtractGradeLevel(cls)
             });
         }

@@ -666,11 +666,15 @@ public static class TimetableSolver
                         && teacherIdxMap.ContainsKey(p.TeacherId))
             .ToList();
 
-        // Count locked hours per (Class, Subject, Teacher)
-        var lockedHourCounts = new Dictionary<(string Cls, string Subj, string Tid), int>();
+        // Count locked hours per (Class, Subject, Teacher) case-insensitively (tr-TR)
+        var trCulture = CultureInfo.GetCultureInfo("tr-TR");
+        string MakeLockedKey(string? cls, string? subj, string? tid) =>
+            $"{(cls ?? string.Empty).Trim().ToLower(trCulture)}\x1f{(subj ?? string.Empty).Trim().ToLower(trCulture)}\x1f{(tid ?? string.Empty).Trim().ToLowerInvariant()}";
+
+        var lockedHourCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var lp in activeLocked)
         {
-            var key = (lp.ClassName.Trim(), lp.SubjectName.Trim(), lp.TeacherId.Trim());
+            var key = MakeLockedKey(lp.ClassName, lp.SubjectName, lp.TeacherId);
             lockedHourCounts[key] = lockedHourCounts.GetValueOrDefault(key) + 1;
         }
 
@@ -690,7 +694,7 @@ public static class TimetableSolver
             }
 
             totalRequestedHours += course.WeeklyHours;
-            var lKey = (course.ClassName.Trim(), (course.SubjectName ?? string.Empty).Trim(), course.TeacherId.Trim());
+            var lKey = MakeLockedKey(course.ClassName, course.SubjectName, course.TeacherId);
             int alreadyLocked = lockedHourCounts.GetValueOrDefault(lKey);
             int remainingHours = Math.Max(0, course.WeeklyHours - alreadyLocked);
             if (alreadyLocked > 0)
@@ -764,6 +768,7 @@ public static class TimetableSolver
         for (int r = 0; r < maxRestarts; r++)
         {
             if (r >= 6 && sw.ElapsedMilliseconds > 220 && bestPlacedCount == taskList.Count) break;
+            if (r >= 2 && sw.ElapsedMilliseconds > 2500) break;
 
             var tasksCopy = taskList.Select(t => new BlockTask
             {
@@ -1228,9 +1233,10 @@ public static class TimetableSolver
         sameDayViolations = 0;
 
         // 1. Same-day subject repeat (+180 per extra block of same subject in same class & day)
+        var trCulture = CultureInfo.GetCultureInfo("tr-TR");
         var byClassDay = state.Tasks
             .Where(t => t.Placed)
-            .GroupBy(t => (t.ClassIdx, t.Day, Key: t.SubjectName.Trim().ToLowerInvariant()));
+            .GroupBy(t => (t.ClassIdx, t.Day, Key: t.SubjectName.Trim().ToLower(trCulture)));
         foreach (var grp in byClassDay)
         {
             int extra = grp.Count() - 1;
@@ -1341,7 +1347,9 @@ public static class TimetableSolver
             return false;
         }
 
-        var teacherMap = ds.Teachers.ToDictionary(t => t.Id);
+        var teacherMap = new Dictionary<string, TimetableTeacher>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in ds.Teachers)
+            teacherMap.TryAdd(t.Id, t);
 
         bool CanMoveTo(TimetablePlacement item, int targetDay, int targetHour, TimetablePlacement? ignoringItem, out string err)
         {

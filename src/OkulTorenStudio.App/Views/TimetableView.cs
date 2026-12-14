@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using OkulTorenStudio.App.Controls;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Timetable;
@@ -25,7 +26,21 @@ public class TimetableView : UserControl, IDisposable
     private (int Day, int Hour)? _pendingSwapSlot;
     private double _previewZoom = 1.0;
     private bool _suppressEvents;
+    private bool _isSolving;
     private bool _disposed;
+
+    // Busy Overlay
+    private readonly HarmonicDotLoader _solveLoader = new()
+    {
+        Width = 68,
+        Height = 68,
+        DotCount = 20,
+        CycleDurationSeconds = 1.65,
+        PaletteMode = LoaderPaletteMode.ActiveTheme,
+        ShowDarkBackdrop = true,
+        IsActive = false
+    };
+    private readonly Border _busyOverlay;
 
     // Banner & Metrics
     private readonly Border _statusBanner = new() { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
@@ -79,6 +94,33 @@ public class TimetableView : UserControl, IDisposable
     {
         _dataset = TimetableDataset.CreateSample();
 
+        _busyOverlay = new Border
+        {
+            IsVisible = false,
+            Background = new SolidColorBrush(Color.FromArgb(145, 6, 10, 20)),
+            IsHitTestVisible = true,
+            Child = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(Color.FromArgb(242, 10, 10, 10)),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(28, 22),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Child = new StackPanel
+                {
+                    Spacing = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children =
+                    {
+                        _solveLoader,
+                        new TextBlock { Text = "Ders programı dağıtılıyor...", Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center }
+                    }
+                }
+            }
+        };
+
         var root = new Grid
         {
             Margin = new Thickness(14, 10, 14, 14),
@@ -126,7 +168,7 @@ public class TimetableView : UserControl, IDisposable
                         Spacing = 8,
                         Children =
                         {
-                            UiHelpers.MakeButton("▶ Otomatik Dağıt (Hibrit Motor)", "primary", () => RunSolve(preserveLocks: true)),
+                            UiHelpers.MakeButton("▶ Otomatik Dağıt (Hibrit Motor)", "primary", () => _ = RunSolveAsync(preserveLocks: true)),
                             UiHelpers.MakeButton("PDF İndir", null, () => _ = ExportPdfAsync()),
                             UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
                         }
@@ -172,8 +214,11 @@ public class TimetableView : UserControl, IDisposable
         Grid.SetRow(tabs, 2);
         root.Children.Add(tabs);
 
+        Grid.SetRow(_busyOverlay, 0);
+        Grid.SetRowSpan(_busyOverlay, 3);
+        root.Children.Add(_busyOverlay);
+
         Content = root;
-        DetachedFromVisualTree += (_, _) => Dispose();
 
         SyncAllFromDataset();
         RunSolve(preserveLocks: false);
@@ -1313,12 +1358,45 @@ public class TimetableView : UserControl, IDisposable
 
     // ─── Solve & Mutations ───
 
+    private async Task RunSolveAsync(bool preserveLocks)
+    {
+        if (_isSolving || _disposed) return;
+        _isSolving = true;
+        _busyOverlay.IsVisible = true;
+        _solveLoader.IsActive = true;
+        try
+        {
+            var ds = _dataset;
+            var locks = preserveLocks ? _solution.Placements.Where(p => p.Locked).ToList() : null;
+            int seed = Environment.TickCount;
+            _pendingSwapSlot = null;
+
+            var minDelay = Task.Delay(260);
+            var solveTask = Task.Run(() => TimetableSolver.Solve(ds, seed, locks));
+            await Task.WhenAll(solveTask, minDelay);
+            if (_disposed) return;
+
+            _solution = solveTask.Result;
+            ApplySolutionUi();
+        }
+        finally
+        {
+            _isSolving = false;
+            _solveLoader.IsActive = false;
+            _busyOverlay.IsVisible = false;
+        }
+    }
+
     private void RunSolve(bool preserveLocks)
     {
         var locks = preserveLocks ? _solution.Placements.Where(p => p.Locked).ToList() : null;
         _pendingSwapSlot = null;
         _solution = TimetableSolver.Solve(_dataset, Environment.TickCount, locks);
+        ApplySolutionUi();
+    }
 
+    private void ApplySolutionUi()
+    {
         SetStatusBanner(_solution.Message, _solution.Success);
         _metricHours.Text = $"{_solution.PlacedHours}/{_solution.TotalRequestedHours} saat";
         _metricScore.Text = $"%{_solution.SoftScore}";

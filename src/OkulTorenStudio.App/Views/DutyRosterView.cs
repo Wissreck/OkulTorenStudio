@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using OkulTorenStudio.App.Controls;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.School;
@@ -21,7 +22,20 @@ public class DutyRosterView : UserControl, IDisposable
     private string _teacherSearch = string.Empty;
     private double _previewZoom = 1.0;
     private bool _suppressUiEvents;
+    private bool _isSolving;
     private bool _disposed;
+
+    private readonly HarmonicDotLoader _solveLoader = new()
+    {
+        Width = 68,
+        Height = 68,
+        DotCount = 20,
+        CycleDurationSeconds = 1.65,
+        PaletteMode = LoaderPaletteMode.ActiveTheme,
+        ShowDarkBackdrop = true,
+        IsActive = false
+    };
+    private readonly Border _busyOverlay;
 
     // Status Banner
     private readonly Border _statusBanner = new() { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
@@ -49,6 +63,33 @@ public class DutyRosterView : UserControl, IDisposable
     public DutyRosterView()
     {
         _dataset = DutyRosterDataset.CreateSample();
+
+        _busyOverlay = new Border
+        {
+            IsVisible = false,
+            Background = new SolidColorBrush(Color.FromArgb(145, 6, 10, 20)),
+            IsHitTestVisible = true,
+            Child = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(Color.FromArgb(242, 10, 10, 10)),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(28, 22),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Child = new StackPanel
+                {
+                    Spacing = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children =
+                    {
+                        _solveLoader,
+                        new TextBlock { Text = "Nöbet çizelgesi dağıtılıyor...", Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center }
+                    }
+                }
+            }
+        };
 
         var root = new Grid
         {
@@ -90,7 +131,7 @@ public class DutyRosterView : UserControl, IDisposable
                         Spacing = 8,
                         Children =
                         {
-                            UiHelpers.MakeButton("⚖ Adaletli Nöbet Dağıt", "primary", RunSolve),
+                            UiHelpers.MakeButton("⚖ Adaletli Nöbet Dağıt", "primary", () => _ = RunSolveAsync()),
                             UiHelpers.MakeButton("PDF İndir", null, () => _ = ExportPdfAsync()),
                             UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
                         }
@@ -118,8 +159,11 @@ public class DutyRosterView : UserControl, IDisposable
         Grid.SetRow(tabs, 2);
         root.Children.Add(tabs);
 
+        Grid.SetRow(_busyOverlay, 0);
+        Grid.SetRowSpan(_busyOverlay, 3);
+        root.Children.Add(_busyOverlay);
+
         Content = root;
-        DetachedFromVisualTree += (_, _) => Dispose();
 
         SyncAllFromDataset();
         RunSolve();
@@ -680,10 +724,43 @@ public class DutyRosterView : UserControl, IDisposable
         old?.Dispose();
     }
 
+    private async Task RunSolveAsync()
+    {
+        if (_isSolving || _disposed) return;
+        _isSolving = true;
+        _busyOverlay.IsVisible = true;
+        _solveLoader.IsActive = true;
+        try
+        {
+            _pendingCell = null;
+            var ds = _dataset;
+            int seed = Environment.TickCount;
+
+            var minDelay = Task.Delay(240);
+            var solveTask = Task.Run(() => DutyRosterSolver.Solve(ds, seed));
+            await Task.WhenAll(solveTask, minDelay);
+            if (_disposed) return;
+
+            _result = solveTask.Result;
+            ApplyResultUi();
+        }
+        finally
+        {
+            _isSolving = false;
+            _solveLoader.IsActive = false;
+            _busyOverlay.IsVisible = false;
+        }
+    }
+
     private void RunSolve()
     {
         _pendingCell = null;
         _result = DutyRosterSolver.Solve(_dataset, Environment.TickCount);
+        ApplyResultUi();
+    }
+
+    private void ApplyResultUi()
+    {
         SetStatusBanner(_result.Message, _result.Success);
         RebuildTeachersList();
         RebuildMatrixGrid();

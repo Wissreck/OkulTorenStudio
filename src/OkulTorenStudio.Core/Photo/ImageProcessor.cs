@@ -117,11 +117,13 @@ public static class ImageProcessor
         }
 
         // Step 2: Pixel-level color adjustments
-        double bright = adj.Brightness * 2.2;
-        double contrastFactor = (259.0 * (adj.Contrast * 2.0 + 255.0)) / (255.0 * (259.0 - adj.Contrast * 2.0));
-        double satFactor = 1.0 + adj.Saturation / 100.0;
-        double warmR = adj.Warmth * 0.45;
-        double warmB = -adj.Warmth * 0.45;
+        double bright = Math.Clamp(adj.Brightness, -100, 100) * 2.2;
+        double clampedContrast = Math.Clamp(adj.Contrast, -100, 100);
+        double contrastFactor = (259.0 * (clampedContrast * 2.0 + 255.0)) / (255.0 * (259.0 - clampedContrast * 2.0));
+        double satFactor = 1.0 + Math.Clamp(adj.Saturation, -100, 100) / 100.0;
+        double clampedWarmth = Math.Clamp(adj.Warmth, -100, 100);
+        double warmR = clampedWarmth * 0.45;
+        double warmB = -clampedWarmth * 0.45;
 
         var pixels = working.Pixels;
         for (int i = 0; i < pixels.Length; i++)

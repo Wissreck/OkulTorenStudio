@@ -7,3 +7,4 @@ dist/
 .idea/
 *.zip
 *.tar.gz
+.avalonia-build-tasks/

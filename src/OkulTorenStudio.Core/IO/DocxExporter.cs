@@ -205,11 +205,18 @@ public static class DocxExporter
         sb.Append("</w:tblGrid>");
 
         sb.Append("<w:tr>");
-        foreach (var h in headers)
+        if (headers.Count == 0)
         {
-            sb.Append($"""<w:tc><w:tcPr><w:tcW w:w="{colTwips}" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="1E3A8A"/><w:vAlign w:val="center"/></w:tcPr>""");
-            sb.Append(BuildParagraph(h, bold: true, fontSizeHalfPt: 18, align: "center", spaceAfterTwips: 40, colorHex: "FFFFFF"));
-            sb.Append("</w:tc>");
+            sb.Append($"""<w:tc><w:tcPr><w:tcW w:w="{colTwips}" w:type="dxa"/></w:tcPr><w:p/></w:tc>""");
+        }
+        else
+        {
+            foreach (var h in headers)
+            {
+                sb.Append($"""<w:tc><w:tcPr><w:tcW w:w="{colTwips}" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="1E3A8A"/><w:vAlign w:val="center"/></w:tcPr>""");
+                sb.Append(BuildParagraph(h, bold: true, fontSizeHalfPt: 18, align: "center", spaceAfterTwips: 40, colorHex: "FFFFFF"));
+                sb.Append("</w:tc>");
+            }
         }
         sb.Append("</w:tr>");
 
@@ -240,6 +247,7 @@ public static class DocxExporter
     private static bool WriteDocxPackage(string bodyInnerXml, bool landscape, string filePath, out string errorMessage)
     {
         errorMessage = string.Empty;
+        string? temp = null;
         try
         {
             var full = Path.GetFullPath(filePath);
@@ -270,7 +278,7 @@ public static class DocxExporter
                 """<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>""" +
                 """</Relationships>""";
 
-            var temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+            temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
             using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write))
             using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
             {
@@ -284,6 +292,7 @@ public static class DocxExporter
         }
         catch (Exception ex)
         {
+            if (temp is not null) { try { File.Delete(temp); } catch { } }
             errorMessage = ex.Message;
             return false;
         }
@@ -296,7 +305,22 @@ public static class DocxExporter
         sw.Write(content);
     }
 
-    private static string EscapeXml(string? s) =>
-        string.IsNullOrEmpty(s) ? string.Empty
-            : s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+    private static string EscapeXml(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return string.Empty;
+        var sb = new StringBuilder(s.Length);
+        foreach (char ch in s)
+        {
+            if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') continue;
+            switch (ch)
+            {
+                case '&': sb.Append("&amp;"); break;
+                case '<': sb.Append("&lt;"); break;
+                case '>': sb.Append("&gt;"); break;
+                case '"': sb.Append("&quot;"); break;
+                default: sb.Append(ch); break;
+            }
+        }
+        return sb.ToString();
+    }
 }

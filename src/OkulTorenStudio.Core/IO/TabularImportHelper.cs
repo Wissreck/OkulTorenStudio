@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace OkulTorenStudio.Core.IO;
@@ -21,6 +22,37 @@ public static class TabularImportHelper
         "class", "grade", "number", "name", "teacher", "branch"
     };
 
+    // Windows-1254 (Turkish ANSI) mapping for 0x80..0x9F; 0xA0..0xFF matches ISO-8859-9 with 6 Turkish overrides.
+    private static readonly char[] Cp1254_80_9F =
+    {
+        '\u20AC', '\u0081', '\u201A', '\u0192', '\u201E', '\u2026', '\u2020', '\u2021',
+        '\u02C6', '\u2030', '\u0160', '\u2039', '\u0152', '\u008D', '\u008E', '\u008F',
+        '\u0090', '\u2018', '\u2019', '\u201C', '\u201D', '\u2022', '\u2013', '\u2014',
+        '\u02DC', '\u2122', '\u0161', '\u203A', '\u0153', '\u009D', '\u009E', '\u0178'
+    };
+
+    private static string DecodeWindows1254(byte[] bytes)
+    {
+        var chars = new char[bytes.Length];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            byte b = bytes[i];
+            chars[i] = b switch
+            {
+                < 0x80 => (char)b,
+                <= 0x9F => Cp1254_80_9F[b - 0x80],
+                0xD0 => 'Ğ',
+                0xDD => 'İ',
+                0xDE => 'Ş',
+                0xF0 => 'ğ',
+                0xFD => 'ı',
+                0xFE => 'ş',
+                _ => (char)b
+            };
+        }
+        return new string(chars);
+    }
+
     public static List<string[]> ReadRowsFromFile(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
@@ -40,7 +72,7 @@ public static class TabularImportHelper
         }
         catch
         {
-            text = Encoding.Latin1.GetString(bytes);
+            text = DecodeWindows1254(bytes);
         }
         if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
         return ParseDelimitedText(text);
@@ -147,6 +179,17 @@ public static class TabularImportHelper
         return fields.ToArray();
     }
 
+    private static XDocument LoadSafeXml(Stream stream)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null
+        };
+        using var reader = XmlReader.Create(stream, settings);
+        return XDocument.Load(reader);
+    }
+
     private static List<string[]> ReadXlsxRows(string filePath)
     {
         var rows = new List<string[]>();
@@ -158,11 +201,20 @@ public static class TabularImportHelper
         if (ssEntry is not null)
         {
             using var s = ssEntry.Open();
-            var doc = XDocument.Load(s);
+            var doc = LoadSafeXml(s);
             foreach (var si in doc.Descendants().Where(x => x.Name.LocalName == "si"))
             {
-                var txt = string.Concat(si.Descendants().Where(x => x.Name.LocalName == "t").Select(x => x.Value));
-                sharedStrings.Add(txt);
+                var sb = new StringBuilder();
+                foreach (var child in si.Elements())
+                {
+                    if (child.Name.LocalName == "t") sb.Append(child.Value);
+                    else if (child.Name.LocalName == "r")
+                    {
+                        foreach (var t in child.Elements().Where(x => x.Name.LocalName == "t"))
+                            sb.Append(t.Value);
+                    }
+                }
+                sharedStrings.Add(sb.ToString());
             }
         }
 
@@ -177,7 +229,7 @@ public static class TabularImportHelper
         if (sheetEntry is null) return rows;
 
         using var wsStream = sheetEntry.Open();
-        var wsDoc = XDocument.Load(wsStream);
+        var wsDoc = LoadSafeXml(wsStream);
 
         foreach (var rowEl in wsDoc.Descendants().Where(x => x.Name.LocalName == "row"))
         {
@@ -188,6 +240,7 @@ public static class TabularImportHelper
             {
                 var rAttr = cell.Attribute("r")?.Value;
                 int colIdx = TryParseColumnIndex(rAttr, out int parsedCol) ? parsedCol : nextCol;
+                if (colIdx < 0 || colIdx >= 16384) continue;
                 nextCol = colIdx + 1;
 
                 var typeAttr = cell.Attribute("t")?.Value;
@@ -240,10 +293,12 @@ public static class TabularImportHelper
         bool hasLetter = false;
         foreach (char ch in cellRef)
         {
-            if (char.IsLetter(ch))
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))
             {
                 hasLetter = true;
-                acc = acc * 26 + (char.ToUpperInvariant(ch) - 'A' + 1);
+                int letterVal = (ch >= 'a' ? ch - 'a' : ch - 'A') + 1;
+                acc = acc * 26 + letterVal;
+                if (acc > 16384) return false;
             }
             else
             {

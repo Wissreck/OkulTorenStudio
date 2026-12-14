@@ -98,11 +98,19 @@ public static class SlideRenderer
                 using var skImg = SKImage.FromEncodedData(bytes);
                 if (skImg is not null)
                 {
-                    DrawImageCover(canvas, skImg, rect, new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High });
+                    using var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+                    DrawImageCover(canvas, skImg, rect, imgPaint);
                     return;
                 }
             }
             catch { }
+        }
+
+        if (bg.Mode == BackgroundFillMode.TexturedGradient && bg.GradientPreset != TexturedGradientPreset.None)
+        {
+            float texScale = Math.Max(0.35f, Math.Min(targetW / 1920f, targetH / 1080f) * 1.6f);
+            TexturedGradientRenderer.DrawTexturedGradient(canvas, rect, bg.GradientPreset, 1.0f, texScale);
+            return;
         }
 
         if (bg.Mode == BackgroundFillMode.LinearGradient)
@@ -403,7 +411,8 @@ public static class SlideRenderer
                     {
                         canvas.ClipRect(bounds);
                     }
-                    DrawImageCover(canvas, skImg, bounds, new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High });
+                    using (var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High })
+                        DrawImageCover(canvas, skImg, bounds, imgPaint);
                     canvas.Restore();
 
                     var st = ParseColor(el.StrokeColor, SKColors.Transparent);
@@ -710,42 +719,59 @@ public static class SlideRenderer
             const float pageH = 842f;
             const float margin = 52f;
 
-            var temp = filePath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-            using (var doc = SKDocument.CreatePdf(temp))
-            using (var titlePaint = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = ResolveTypeface(null, true, false), TextSize = 15f })
-            using (var subPaint = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = ResolveTypeface(null, false, false), TextSize = 10.5f })
-            using (var bodyPaint = new SKPaint { Color = new SKColor(0x1E, 0x29, 0x3B), IsAntialias = true, Typeface = ResolveTypeface(null, false, false), TextSize = 11f })
-            using (var linePaint = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), StrokeWidth = 1f })
+            string? temp = null;
+            try
             {
-                var canvas = doc.BeginPage(pageW, pageH);
-                canvas.Clear(SKColors.White);
-                float y = margin + 12f;
-                canvas.DrawText(title, margin, y, titlePaint);
-                y += 18f;
-                canvas.DrawText(subtitle, margin, y, subPaint);
-                y += 10f;
-                canvas.DrawLine(margin, y, pageW - margin, y, linePaint);
-                y += 22f;
-
-                var lines = WrapLines(bodyText ?? string.Empty, bodyPaint, pageW - margin * 2f);
-                foreach (var line in lines)
+                temp = filePath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+                using (var doc = SKDocument.CreatePdf(temp))
+                using (var titlePaint = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = ResolveTypeface(null, true, false), TextSize = 15f })
+                using (var subPaint = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = ResolveTypeface(null, false, false), TextSize = 10.5f })
+                using (var bodyPaint = new SKPaint { Color = new SKColor(0x1E, 0x29, 0x3B), IsAntialias = true, Typeface = ResolveTypeface(null, false, false), TextSize = 11f })
+                using (var linePaint = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), StrokeWidth = 1f })
                 {
-                    if (y > pageH - margin)
+                    var canvas = doc.BeginPage(pageW, pageH);
+                    try
                     {
-                        doc.EndPage();
-                        canvas = doc.BeginPage(pageW, pageH);
                         canvas.Clear(SKColors.White);
-                        y = margin + 12f;
-                    }
-                    canvas.DrawText(line, margin, y, bodyPaint);
-                    y += 16.5f;
-                }
+                        float y = margin + 12f;
+                        canvas.DrawText(title, margin, y, titlePaint);
+                        y += 18f;
+                        canvas.DrawText(subtitle, margin, y, subPaint);
+                        y += 10f;
+                        canvas.DrawLine(margin, y, pageW - margin, y, linePaint);
+                        y += 22f;
 
-                doc.EndPage();
-                doc.Close();
+                        var lines = WrapLines(bodyText ?? string.Empty, bodyPaint, pageW - margin * 2f);
+                        foreach (var line in lines)
+                        {
+                            if (y > pageH - margin)
+                            {
+                                doc.EndPage();
+                                canvas.Dispose();
+                                canvas = doc.BeginPage(pageW, pageH);
+                                canvas.Clear(SKColors.White);
+                                y = margin + 12f;
+                            }
+                            canvas.DrawText(line, margin, y, bodyPaint);
+                            y += 16.5f;
+                        }
+
+                        doc.EndPage();
+                    }
+                    finally
+                    {
+                        canvas.Dispose();
+                    }
+                    doc.Close();
+                }
+                File.Move(temp, filePath, overwrite: true);
+                return true;
             }
-            File.Move(temp, filePath, overwrite: true);
-            return true;
+            catch
+            {
+                if (temp is not null) { try { File.Delete(temp); } catch { } }
+                throw;
+            }
         }
         catch
         {

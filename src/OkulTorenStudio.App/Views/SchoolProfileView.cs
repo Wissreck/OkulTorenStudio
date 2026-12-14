@@ -267,9 +267,11 @@ public class SchoolProfileView : UserControl
 
     private void RefreshLogoPreview()
     {
+        var prevBmp = _logoPreview.Source as Bitmap;
         if (string.IsNullOrWhiteSpace(_logoBase64))
         {
             _logoPreview.Source = null;
+            prevBmp?.Dispose();
             _logoPreview.IsVisible = false;
             _logoEmptyLabel.IsVisible = true;
             return;
@@ -280,12 +282,14 @@ public class SchoolProfileView : UserControl
             var bytes = Convert.FromBase64String(_logoBase64);
             using var ms = new MemoryStream(bytes);
             _logoPreview.Source = new Bitmap(ms);
+            prevBmp?.Dispose();
             _logoPreview.IsVisible = true;
             _logoEmptyLabel.IsVisible = false;
         }
         catch
         {
             _logoPreview.Source = null;
+            prevBmp?.Dispose();
             _logoPreview.IsVisible = false;
             _logoEmptyLabel.IsVisible = true;
         }
@@ -443,27 +447,41 @@ public class SchoolProfileView : UserControl
     private async void OnAutostartToggled()
     {
         if (_syncing) return;
-        bool target = _chkAutostart.IsChecked ?? false;
-        if (!AutostartManager.SetEnabled(target, out var err))
+        try
         {
-            _syncing = true;
-            _chkAutostart.IsChecked = !target;
-            _syncing = false;
-            if (TopLevel.GetTopLevel(this) is Window owner)
-                await UiHelpers.ShowInfoAsync(owner, "Otomatik Başlatma Hatası", err);
+            bool target = _chkAutostart.IsChecked ?? false;
+            if (!AutostartManager.SetEnabled(target, out var err))
+            {
+                _syncing = true;
+                _chkAutostart.IsChecked = !target;
+                _syncing = false;
+                if (TopLevel.GetTopLevel(this) is Window owner)
+                    await UiHelpers.ShowInfoAsync(owner, "Otomatik Başlatma Hatası", err);
+            }
         }
+        catch { }
     }
 
     private static void OpenFolder(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
-        Directory.CreateDirectory(path);
         try
         {
+            Directory.CreateDirectory(path);
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+            {
+                var psi = new ProcessStartInfo("open") { UseShellExecute = false };
+                psi.ArgumentList.Add(path);
+                Process.Start(psi);
+            }
             else
-                Process.Start(new ProcessStartInfo("xdg-open", path) { UseShellExecute = false });
+            {
+                var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+                psi.ArgumentList.Add(path);
+                Process.Start(psi);
+            }
         }
         catch { }
     }

@@ -22,14 +22,14 @@ public static class StageRenderer
         const float w = 1920f;
         const float h = 1080f;
 
-        using (var bgPaint = new SKPaint { IsAntialias = true })
+        using (var bgShader = SKShader.CreateLinearGradient(
+            new SKPoint(0, 0),
+            new SKPoint(w, h),
+            new[] { new SKColor(0x0B, 0x16, 0x2C), new SKColor(0x16, 0x2B, 0x52), new SKColor(0x0F, 0x17, 0x2A) },
+            new[] { 0f, 0.55f, 1f },
+            SKShaderTileMode.Clamp))
+        using (var bgPaint = new SKPaint { IsAntialias = true, Shader = bgShader })
         {
-            bgPaint.Shader = SKShader.CreateLinearGradient(
-                new SKPoint(0, 0),
-                new SKPoint(w, h),
-                new[] { new SKColor(0x0B, 0x16, 0x2C), new SKColor(0x16, 0x2B, 0x52), new SKColor(0x0F, 0x17, 0x2A) },
-                new[] { 0f, 0.55f, 1f },
-                SKShaderTileMode.Clamp);
             canvas.DrawRect(0, 0, w, h, bgPaint);
         }
 
@@ -74,6 +74,7 @@ public static class StageRenderer
             centerY = 350f;
         }
 
+        var trCulture = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
         if (!string.IsNullOrWhiteSpace(profile.SchoolName))
         {
             using var schoolPaint = new SKPaint
@@ -83,7 +84,7 @@ public static class StageRenderer
                 TextSize = 36f,
                 FakeBoldText = true
             };
-            DrawCenteredText(canvas, profile.SchoolName.ToUpperInvariant(), w, centerY, schoolPaint);
+            DrawCenteredText(canvas, profile.SchoolName.ToUpper(trCulture), w, centerY, schoolPaint);
             centerY += 86f;
         }
 

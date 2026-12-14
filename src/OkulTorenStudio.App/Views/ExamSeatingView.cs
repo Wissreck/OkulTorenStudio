@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using OkulTorenStudio.App.Controls;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.School;
@@ -23,7 +24,20 @@ public class ExamSeatingView : UserControl, IDisposable
     private double _previewZoom = 1.0;
     private bool _previewDoorMode;
     private bool _suppressUiEvents;
+    private bool _isSolving;
     private bool _disposed;
+
+    private readonly HarmonicDotLoader _solveLoader = new()
+    {
+        Width = 68,
+        Height = 68,
+        DotCount = 20,
+        CycleDurationSeconds = 1.65,
+        PaletteMode = LoaderPaletteMode.ActiveTheme,
+        ShowDarkBackdrop = true,
+        IsActive = false
+    };
+    private readonly Border _busyOverlay;
 
     // Status Banner
     private readonly Border _statusBanner = new() { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
@@ -65,6 +79,33 @@ public class ExamSeatingView : UserControl, IDisposable
     {
         _dataset = ExamSeatingDataset.CreateSample();
 
+        _busyOverlay = new Border
+        {
+            IsVisible = false,
+            Background = new SolidColorBrush(Color.FromArgb(145, 6, 10, 20)),
+            IsHitTestVisible = true,
+            Child = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(Color.FromArgb(242, 10, 10, 10)),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(28, 22),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Child = new StackPanel
+                {
+                    Spacing = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children =
+                    {
+                        _solveLoader,
+                        new TextBlock { Text = "Kelebek sınav yerleşimi hazırlanıyor...", Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center }
+                    }
+                }
+            }
+        };
+
         var root = new Grid
         {
             Margin = new Thickness(14, 10, 14, 14),
@@ -105,7 +146,7 @@ public class ExamSeatingView : UserControl, IDisposable
                         Spacing = 8,
                         Children =
                         {
-                            UiHelpers.MakeButton("🦋 Kelebek Dağıtımı Yap", "primary", RunSolve),
+                            UiHelpers.MakeButton("🦋 Kelebek Dağıtımı Yap", "primary", () => _ = RunSolveAsync()),
                             UiHelpers.MakeButton("PDF İndir (Kroki + Kapı)", null, () => _ = ExportPdfAsync()),
                             UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
                         }
@@ -140,8 +181,11 @@ public class ExamSeatingView : UserControl, IDisposable
         Grid.SetRow(tabs, 2);
         root.Children.Add(tabs);
 
+        Grid.SetRow(_busyOverlay, 0);
+        Grid.SetRowSpan(_busyOverlay, 3);
+        root.Children.Add(_busyOverlay);
+
         Content = root;
-        DetachedFromVisualTree += (_, _) => Dispose();
 
         SyncAllFromDataset();
         RunSolve();
@@ -822,10 +866,44 @@ public class ExamSeatingView : UserControl, IDisposable
         _capacityBadge.Foreground = new SolidColorBrush(Color.Parse(stCount > totalCap ? "#DC2626" : "#16A34A"));
     }
 
+    private async Task RunSolveAsync()
+    {
+        if (_isSolving || _disposed) return;
+        _isSolving = true;
+        _busyOverlay.IsVisible = true;
+        _solveLoader.IsActive = true;
+        try
+        {
+            _pendingSeat = null;
+            var halls = _dataset.Halls.ToList();
+            var students = _dataset.Students.ToList();
+            int seed = Environment.TickCount;
+
+            var minDelay = Task.Delay(240);
+            var solveTask = Task.Run(() => ExamSeatingSolver.Solve(halls, students, seed));
+            await Task.WhenAll(solveTask, minDelay);
+            if (_disposed) return;
+
+            _result = solveTask.Result;
+            ApplyResultUi();
+        }
+        finally
+        {
+            _isSolving = false;
+            _solveLoader.IsActive = false;
+            _busyOverlay.IsVisible = false;
+        }
+    }
+
     private void RunSolve()
     {
         _pendingSeat = null;
         _result = ExamSeatingSolver.Solve(_dataset.Halls, _dataset.Students, Environment.TickCount);
+        ApplyResultUi();
+    }
+
+    private void ApplyResultUi()
+    {
         SetStatusBanner(_result.Message, _result.Success && _result.AdjacentConflicts == 0);
         RefreshHallDropdowns();
         RebuildSeatGrid();
@@ -911,7 +989,7 @@ public class ExamSeatingView : UserControl, IDisposable
     private async Task BulkPasteStudentsAsync()
     {
         if (TopLevel.GetTopLevel(this) is not Window w) return;
-        var raw = await UiHelpers.PromptTextAsync(w, "Toplu Öğrenci Yapıştır", "Her satırda: Sınıf ; No ; Ad Soyad biçiminde yapıştırın:");
+        var raw = await UiHelpers.PromptTextAsync(w, "Toplu Öğrenci Yapıştır", "Her satırda: Sınıf ; No ; Ad Soyad biçiminde yapıştırın:", "", multiline: true);
         if (string.IsNullOrWhiteSpace(raw)) return;
         var parsed = ExamSeatingSolver.ParseStudentsFromBulkText(raw);
         if (parsed.Count > 0)

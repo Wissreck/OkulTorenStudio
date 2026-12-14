@@ -16,7 +16,8 @@ public enum BackgroundFillMode
 {
     Solid = 0,
     LinearGradient,
-    Image
+    Image,
+    TexturedGradient
 }
 
 public enum ElementType
@@ -94,6 +95,7 @@ public static class PagePresetHelper
 public class BackgroundStyle
 {
     public BackgroundFillMode Mode { get; set; } = BackgroundFillMode.Solid;
+    public TexturedGradientPreset GradientPreset { get; set; } = TexturedGradientPreset.None;
     public string PrimaryColor { get; set; } = "#FFFFFF";
     public string SecondaryColor { get; set; } = "#E2E8F0";
     public double GradientAngle { get; set; } = 135.0;
@@ -102,6 +104,7 @@ public class BackgroundStyle
     public BackgroundStyle Clone() => new()
     {
         Mode = Mode,
+        GradientPreset = GradientPreset,
         PrimaryColor = PrimaryColor,
         SecondaryColor = SecondaryColor,
         GradientAngle = GradientAngle,

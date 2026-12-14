@@ -460,7 +460,6 @@ public class SlideEditorView : UserControl, IDisposable
         Content = root;
 
         KeyDown += OnEditorKeyDown;
-        DetachedFromVisualTree += (_, _) => Dispose();
 
         UpdateZoomLabel();
         UpdateRailStyles();
@@ -835,19 +834,85 @@ public class SlideEditorView : UserControl, IDisposable
         modeCombo.Items.Add(new ComboBoxItem { Content = "Düz Renk", Tag = BackgroundFillMode.Solid });
         modeCombo.Items.Add(new ComboBoxItem { Content = "Doğrusal Degrade", Tag = BackgroundFillMode.LinearGradient });
         modeCombo.Items.Add(new ComboBoxItem { Content = "Arka Plan Görseli", Tag = BackgroundFillMode.Image });
-        modeCombo.SelectedIndex = (int)bg.Mode;
+        modeCombo.Items.Add(new ComboBoxItem { Content = "Dokulu Degrade (5-Stop)", Tag = BackgroundFillMode.TexturedGradient });
+        modeCombo.SelectedItem = modeCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(ci => ci.Tag is BackgroundFillMode m && m == bg.Mode)
+            ?? modeCombo.Items.OfType<ComboBoxItem>().FirstOrDefault();
         modeCombo.SelectionChanged += (_, _) =>
         {
             if (modeCombo.SelectedItem is ComboBoxItem ci && ci.Tag is BackgroundFillMode m && m != bg.Mode)
             {
                 PushUndoSnapshot();
                 bg.Mode = m;
+                if (m == BackgroundFillMode.TexturedGradient && bg.GradientPreset == TexturedGradientPreset.None)
+                {
+                    bg.GradientPreset = TexturedGradientPreset.IndigoHour;
+                    var def = GradientThemePalettes.Get(bg.GradientPreset);
+                    bg.PrimaryColor = def.Stops[0];
+                    bg.SecondaryColor = def.Stops[4];
+                    bg.GradientAngle = 180;
+                }
                 IsModified = true;
                 RefreshCanvas();
                 RefreshFilmstrip();
             }
         };
         _drawerContent.Children.Add(modeCombo);
+
+        _drawerContent.Children.Add(new TextBlock { Text = "Dokulu Tema Paletleri (5-Stop)", FontWeight = FontWeight.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 6, 0, 0) });
+        var texGrid = new UniformGrid { Columns = 1 };
+        foreach (var def in GradientThemePalettes.All)
+        {
+            var gradBrush = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0.5, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0.5, 1, RelativeUnit.Relative),
+                GradientStops =
+                {
+                    new GradientStop(Color.Parse(def.Stops[0]), 0.00),
+                    new GradientStop(Color.Parse(def.Stops[1]), 0.25),
+                    new GradientStop(Color.Parse(def.Stops[2]), 0.50),
+                    new GradientStop(Color.Parse(def.Stops[3]), 0.75),
+                    new GradientStop(Color.Parse(def.Stops[4]), 1.00)
+                }
+            };
+            bool active = bg.Mode == BackgroundFillMode.TexturedGradient && bg.GradientPreset == def.Preset;
+            var btn = new Button
+            {
+                Margin = new Thickness(2),
+                Padding = new Thickness(8, 7),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = gradBrush,
+                BorderBrush = active ? Brushes.White : new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+                BorderThickness = new Thickness(active ? 2 : 1),
+                Foreground = def.IsDarkTheme ? Brushes.White : new SolidColorBrush(Color.Parse("#0F172A")),
+                Content = new StackPanel
+                {
+                    Spacing = 1,
+                    Children =
+                    {
+                        new TextBlock { Text = def.DisplayName, FontSize = 11.5, FontWeight = FontWeight.Bold },
+                        new TextBlock { Text = def.TextureDescription, FontSize = 9.5, Opacity = 0.88 }
+                    }
+                }
+            };
+            var captured = def;
+            btn.Click += (_, _) =>
+            {
+                PushUndoSnapshot();
+                ActiveSlide.Background.Mode = BackgroundFillMode.TexturedGradient;
+                ActiveSlide.Background.GradientPreset = captured.Preset;
+                ActiveSlide.Background.PrimaryColor = captured.Stops[0];
+                ActiveSlide.Background.SecondaryColor = captured.Stops[4];
+                ActiveSlide.Background.GradientAngle = 180;
+                IsModified = true;
+                RefreshCanvas();
+                RefreshFilmstrip();
+                RebuildDrawer();
+            };
+            texGrid.Children.Add(btn);
+        }
+        _drawerContent.Children.Add(texGrid);
 
         _drawerContent.Children.Add(new TextBlock { Text = "Hazır Tören & Tema Paletleri", FontWeight = FontWeight.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 6, 0, 0) });
         (string Name, BackgroundFillMode Mode, string C1, string C2, double Ang)[] presets =
@@ -876,6 +941,7 @@ public class SlideEditorView : UserControl, IDisposable
             {
                 PushUndoSnapshot();
                 ActiveSlide.Background.Mode = pr.Mode;
+                ActiveSlide.Background.GradientPreset = TexturedGradientPreset.None;
                 ActiveSlide.Background.PrimaryColor = pr.C1;
                 ActiveSlide.Background.SecondaryColor = pr.C2;
                 ActiveSlide.Background.GradientAngle = pr.Ang;
@@ -2211,6 +2277,7 @@ public class SlideEditorView : UserControl, IDisposable
     private void OnEditorKeyDown(object? sender, KeyEventArgs e)
     {
         if (_inlineEditor is not null) return;
+        if (e.Source is TextBox || TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox) return;
 
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         if (ctrl && e.Key == Key.Z) { Undo(); e.Handled = true; return; }
@@ -2446,8 +2513,11 @@ public class PresentationWindow : Window
     private void ShowCurrentSlide(bool animate)
     {
         var slide = _slides[_index];
-        int w = (int)Math.Clamp(slide.Width, 960, 1920);
-        int h = (int)Math.Clamp(slide.Height, 540, 1440);
+        double sw = Math.Max(1.0, slide.Width);
+        double sh = Math.Max(1.0, slide.Height);
+        double scale = Math.Min(1920.0 / sw, 1440.0 / sh);
+        int w = Math.Max(1, (int)Math.Round(sw * scale));
+        int h = Math.Max(1, (int)Math.Round(sh * scale));
         using var sk = SlideRenderer.RenderSlideToBitmap(slide, w, h);
         var nextBmp = UiHelpers.ToAvaloniaBitmap(sk);
 

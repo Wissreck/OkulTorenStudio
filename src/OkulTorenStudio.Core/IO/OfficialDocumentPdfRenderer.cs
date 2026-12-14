@@ -32,7 +32,7 @@ public static class OfficialDocumentPdfRenderer
         canvas.Clear(SKColors.White);
         canvas.Save();
         canvas.Scale(w / a4W, h / a4H);
-        DrawFormalA4PetitionPage(canvas, a4W, a4H, profile, doc, showLogo, 0, out _);
+        DrawFormalA4PetitionPage(canvas, a4W, a4H, profile, doc, showLogo, 0, 0, out _);
         canvas.Restore();
         return bmp;
     }
@@ -62,6 +62,7 @@ public static class OfficialDocumentPdfRenderer
         string filePath,
         bool showLogo = true)
     {
+        string? temp = null;
         try
         {
             var full = Path.GetFullPath(filePath);
@@ -70,20 +71,22 @@ public static class OfficialDocumentPdfRenderer
 
             const float pageW = 595f;
             const float pageH = 842f;
-            var temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+            temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
 
             using (var pdf = SKDocument.CreatePdf(temp))
             {
                 int page = 0;
+                int nextLineIndex = 0;
                 while (true)
                 {
                     using var canvas = pdf.BeginPage(pageW, pageH);
                     canvas.Clear(SKColors.White);
-                    bool more = DrawFormalA4PetitionPage(canvas, pageW, pageH, profile, doc, showLogo, page, out int consumed);
+                    bool more = DrawFormalA4PetitionPage(canvas, pageW, pageH, profile, doc, showLogo, page, nextLineIndex, out int consumed);
                     pdf.EndPage();
                     if (!more || consumed == 0) break;
+                    nextLineIndex += consumed;
                     page++;
-                    if (page > 12) break;
+                    if (page > 20) break;
                 }
                 pdf.Close();
             }
@@ -93,6 +96,7 @@ public static class OfficialDocumentPdfRenderer
         }
         catch
         {
+            if (temp is not null) { try { File.Delete(temp); } catch { } }
             return false;
         }
     }
@@ -105,6 +109,7 @@ public static class OfficialDocumentPdfRenderer
         RenderedPetitionDocument doc,
         bool showLogo,
         int pageIndex,
+        int startLineIndex,
         out int totalLinesDrawn)
     {
         totalLinesDrawn = 0;
@@ -154,10 +159,11 @@ public static class OfficialDocumentPdfRenderer
             if (showLogo && TryLoadLogoBitmap(profile, out var logoBmp) && logoBmp is not null)
             {
                 using (logoBmp)
+                using (var logoPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High })
                 {
                     const float logoSize = 38f;
                     var dest = new SKRect(pageW * 0.5f - logoSize * 0.5f, y, pageW * 0.5f + logoSize * 0.5f, y + logoSize);
-                    canvas.DrawBitmap(logoBmp, dest, new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High });
+                    canvas.DrawBitmap(logoBmp, dest, logoPaint);
                     y += logoSize + 10f;
                 }
             }
@@ -225,11 +231,8 @@ public static class OfficialDocumentPdfRenderer
         const float lineStep = 17.2f;
         const float bottomReserveForSignature = 148f;
 
-        // Calculate slice for multi-page PDF support
-        int linesPerFirstPage = Math.Max(4, (int)((pageH - marginBottom - bottomReserveForSignature - y) / lineStep));
-        int linesPerExtraPage = Math.Max(8, (int)((pageH - marginBottom - bottomReserveForSignature - 72f) / lineStep));
-        int startIdx = pageIndex == 0 ? 0 : linesPerFirstPage + (pageIndex - 1) * linesPerExtraPage;
-        int capacity = pageIndex == 0 ? linesPerFirstPage : linesPerExtraPage;
+        int capacity = Math.Max(4, (int)((pageH - marginBottom - bottomReserveForSignature - y) / lineStep));
+        int startIdx = Math.Clamp(startLineIndex, 0, formattedLines.Count);
         int endIdx = Math.Min(formattedLines.Count, startIdx + capacity);
 
         for (int i = startIdx; i < endIdx; i++)
@@ -569,7 +572,7 @@ public static class OfficialDocumentPdfRenderer
         {
             var hall = ds.Halls[Math.Clamp(hallIndex, 0, ds.Halls.Count - 1)];
             if (doorListMode)
-                DrawExamDoorListPage(canvas, pageW, pageH, profile, ds, res, hall, hallIndex + 1);
+                DrawExamDoorListPage(canvas, pageW, pageH, profile, ds, res, hall, hallIndex + 1, 0, out _);
             else
                 DrawExamSeatingHallPage(canvas, pageW, pageH, profile, ds, res, hall, hallIndex + 1);
         }
@@ -584,13 +587,15 @@ public static class OfficialDocumentPdfRenderer
         ExamSeatingResult res,
         string filePath)
     {
+        if (ds.Halls.Count == 0) return false;
+        string? temp = null;
         try
         {
             var full = Path.GetFullPath(filePath);
             var dir = Path.GetDirectoryName(full);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            var temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+            temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
             using (var pdf = SKDocument.CreatePdf(temp))
             {
                 int page = 1;
@@ -603,12 +608,19 @@ public static class OfficialDocumentPdfRenderer
                         pdf.EndPage();
                     }
 
-                    using (var canvas = pdf.BeginPage(595f, 842f))
+                    var doorList = res.GetDoorList(hall);
+                    int nextIdx = 0;
+                    do
                     {
-                        canvas.Clear(SKColors.White);
-                        DrawExamDoorListPage(canvas, 595f, 842f, profile, ds, res, hall, page++);
-                        pdf.EndPage();
-                    }
+                        using (var canvas = pdf.BeginPage(595f, 842f))
+                        {
+                            canvas.Clear(SKColors.White);
+                            DrawExamDoorListPage(canvas, 595f, 842f, profile, ds, res, hall, page++, nextIdx, out int drawn);
+                            pdf.EndPage();
+                            if (drawn <= 0) break;
+                            nextIdx += drawn;
+                        }
+                    } while (nextIdx < doorList.Count);
                 }
                 pdf.Close();
             }
@@ -618,6 +630,7 @@ public static class OfficialDocumentPdfRenderer
         }
         catch
         {
+            if (temp is not null) { try { File.Delete(temp); } catch { } }
             return false;
         }
     }
@@ -643,14 +656,17 @@ public static class OfficialDocumentPdfRenderer
         float gap = 8f;
         float cellW = (boardW - gap * (cols - 1)) / cols;
         float availH = pageH - y - 80f;
-        float cellH = Math.Clamp((availH - gap * (rows - 1)) / rows, 34f, 72f);
+        float cellH = Math.Clamp((availH - gap * (rows - 1)) / rows, 24f, 72f);
 
         using var cardBorder = new SKPaint { Color = new SKColor(0x94, 0xA3, 0xB8), Style = SKPaintStyle.Stroke, StrokeWidth = 0.9f, IsAntialias = true };
         using var clsBadge = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.6f };
         using var nameP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.8f };
         using var numP = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 7.6f };
 
-        var seats = res.Assignments.Where(a => a.HallName == hall.Name).ToDictionary(a => (a.Row, a.Col));
+        var seats = new Dictionary<(int Row, int Col), ExamSeatAssignment>();
+        foreach (var a in res.Assignments.Where(a => a.HallName == hall.Name))
+            seats.TryAdd((a.Row, a.Col), a);
+
         for (int r = 0; r < rows; r++)
         {
             for (int c = 0; c < cols; c++)
@@ -688,10 +704,13 @@ public static class OfficialDocumentPdfRenderer
 
     private static void DrawExamDoorListPage(
         SKCanvas canvas, float pageW, float pageH,
-        SchoolProfile profile, ExamSeatingDataset ds, ExamSeatingResult res, ExamHall hall, int pageNum)
+        SchoolProfile profile, ExamSeatingDataset ds, ExamSeatingResult res, ExamHall hall, int pageNum,
+        int startIndex, out int drawnCount)
     {
+        drawnCount = 0;
         var list = res.GetDoorList(hall);
-        float y = DrawOfficialHeader(canvas, pageW, profile, $"KAPI ASKI LİSTESİ — {hall.Name.ToUpper(TrCulture)}",
+        string contSuffix = startIndex > 0 ? " (Devam)" : string.Empty;
+        float y = DrawOfficialHeader(canvas, pageW, profile, $"KAPI ASKI LİSTESİ — {hall.Name.ToUpper(TrCulture)}{contSuffix}",
             $"{ds.ExamTitle} • {ds.ExamDate} • Saat: {ds.SessionTime} ({list.Count} Öğrenci)");
 
         const float marginX = 36f;
@@ -716,11 +735,11 @@ public static class OfficialDocumentPdfRenderer
         }
         y += 22f;
 
-        for (int i = 0; i < list.Count; i++)
+        for (int i = Math.Max(0, startIndex); i < list.Count; i++)
         {
             if (y + rowH > pageH - 72f) break;
             var (order, label, st) = list[i];
-            if (i % 2 == 1) canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + rowH), altBg);
+            if (drawnCount % 2 == 1) canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + rowH), altBg);
 
             string[] vals = { order.ToString(), label, st.Number, st.Name, st.ClassName, "" };
             x = marginX;
@@ -731,6 +750,7 @@ public static class OfficialDocumentPdfRenderer
                 x += colWidths[c];
             }
             y += rowH;
+            drawnCount++;
         }
 
         DrawApprovalSignature(canvas, pageW, pageH - 64f, profile);
@@ -829,7 +849,9 @@ public static class OfficialDocumentPdfRenderer
         }
         y += headerH;
 
-        var tBranch = ds.Teachers.ToDictionary(t => t.Id, t => t.Branch);
+        var tBranch = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var t in ds.Teachers)
+            tBranch.TryAdd(t.Id, t.Branch);
         for (int i = 0; i < ds.Locations.Count; i++)
         {
             var loc = ds.Locations[i];
@@ -874,10 +896,10 @@ public static class OfficialDocumentPdfRenderer
         if (TryLoadLogoBitmap(profile, out var logoBmp) && logoBmp is not null)
         {
             using (logoBmp)
+            using (var logoPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High })
             {
                 const float logoSize = 38f;
-                canvas.DrawBitmap(logoBmp, new SKRect(marginX, topY, marginX + logoSize, topY + logoSize),
-                    new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High });
+                canvas.DrawBitmap(logoBmp, new SKRect(marginX, topY, marginX + logoSize, topY + logoSize), logoPaint);
                 textX = marginX + logoSize + 10f;
             }
         }
@@ -887,9 +909,19 @@ public static class OfficialDocumentPdfRenderer
         using var subP = new SKPaint { Color = new SKColor(0x33, 0x41, 0x55), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 9.2f };
         using var lineP = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), StrokeWidth = 1.4f };
 
-        string topOrg = profile.IsConfigured
-            ? $"T.C. {profile.Province.ToUpper(TrCulture)} VALİLİĞİ • {profile.SchoolName.ToUpper(TrCulture)} MÜDÜRLÜĞÜ"
-            : "T.C. OKUL MÜDÜRLÜĞÜ";
+        string topOrg;
+        if (profile.IsConfigured)
+        {
+            string schoolUpper = (profile.SchoolName ?? string.Empty).Trim().ToUpper(TrCulture);
+            string provUpper = (profile.Province ?? string.Empty).Trim().ToUpper(TrCulture);
+            topOrg = string.IsNullOrWhiteSpace(provUpper)
+                ? $"T.C. {schoolUpper} MÜDÜRLÜĞÜ"
+                : $"T.C. {provUpper} VALİLİĞİ • {schoolUpper} MÜDÜRLÜĞÜ";
+        }
+        else
+        {
+            topOrg = "T.C. OKUL MÜDÜRLÜĞÜ";
+        }
         canvas.DrawText(FitText(topOrg, schoolP, pageW - textX - marginX), textX, topY + 10f, schoolP);
         canvas.DrawText(FitText(title, titleP, pageW - textX - marginX), textX, topY + 26f, titleP);
         if (!string.IsNullOrWhiteSpace(subtitle))

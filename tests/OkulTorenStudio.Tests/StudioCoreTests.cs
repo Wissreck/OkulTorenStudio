@@ -135,25 +135,33 @@ public class StudioCoreTests
     [Fact]
     public void BellScheduleEngine_10PeriodsAndWeekdayFilter_TriggerCorrectly()
     {
-        var engine = new BellScheduleEngine();
-        var plan = BellPlan.CreateDefault(10);
-        plan.Active = true;
-        plan.ActiveWeekdays = new[] { true, true, true, true, true, false, false }; // Mon-Fri
-        plan.Periods[0].EntryTime = "08:30";
-        engine.SetPlan(plan, persist: false);
+        var tmpCfg = Path.Combine(Path.GetTempPath(), $"okultoren_bell_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            using var engine = new BellScheduleEngine(tmpCfg);
+            var plan = BellPlan.CreateDefault(10);
+            plan.Active = true;
+            plan.ActiveWeekdays = new[] { true, true, true, true, true, false, false }; // Mon-Fri
+            plan.Periods[0].EntryTime = "08:30";
+            engine.SetPlan(plan, persist: false);
 
-        string? triggered = null;
-        engine.BellTriggered += (title, isEntry, _) => triggered = $"{title}:{(isEntry ? "E" : "X")}";
+            string? triggered = null;
+            engine.BellTriggered += (title, isEntry, _) => triggered = $"{title}:{(isEntry ? "E" : "X")}";
 
-        // Monday 08:30 triggers
-        Assert.True(engine.CheckNow(new DateTime(2026, 12, 7, 8, 30, 0)));
-        Assert.Equal("1. Ders:E", triggered);
+            // Monday 08:30 triggers
+            Assert.True(engine.CheckNow(new DateTime(2026, 12, 7, 8, 30, 0)));
+            Assert.Equal("1. Ders:E", triggered);
 
-        // Duplicate same minute does not double-trigger
-        Assert.False(engine.CheckNow(new DateTime(2026, 12, 7, 8, 30, 30)));
+            // Duplicate same minute does not double-trigger
+            Assert.False(engine.CheckNow(new DateTime(2026, 12, 7, 8, 30, 30)));
 
-        // Saturday 08:30 does not trigger
-        Assert.False(engine.CheckNow(new DateTime(2026, 12, 5, 8, 30, 0)));
+            // Saturday 08:30 does not trigger
+            Assert.False(engine.CheckNow(new DateTime(2026, 12, 5, 8, 30, 0)));
+        }
+        finally
+        {
+            try { File.Delete(tmpCfg); } catch { }
+        }
     }
 
     [Fact]
@@ -1379,5 +1387,348 @@ public class StudioCoreTests
         using var duBmp = OfficialDocumentPdfRenderer.RenderDutyRosterPreviewBitmap(profile, duDs, duSol, 842);
         Assert.Equal(842, duBmp.Width);
         Assert.True(duBmp.Width > duBmp.Height);
+    }
+
+    [Fact]
+    public void TabularImportHelper_DecodesWindows1254TurkishAnsiCsv()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"okultoren_cp1254_{Guid.NewGuid():N}.csv");
+        try
+        {
+            // "9-A;101;Çağrı Şahin İğde\r\n" encoded in Windows-1254: Ç=0xC7, ğ=0xF0, ı=0xFD, Ş=0xDE, İ=0xDD
+            byte[] raw =
+            {
+                (byte)'9', (byte)'-', (byte)'A', (byte)';',
+                (byte)'1', (byte)'0', (byte)'1', (byte)';',
+                0xC7, (byte)'a', 0xF0, (byte)'r', 0xFD, (byte)' ',
+                0xDE, (byte)'a', (byte)'h', (byte)'i', (byte)'n', (byte)' ',
+                0xDD, 0xF0, (byte)'d', (byte)'e', (byte)'\r', (byte)'\n'
+            };
+            File.WriteAllBytes(tmp, raw);
+
+            var rows = TabularImportHelper.ReadRowsFromFile(tmp);
+            Assert.Single(rows);
+            Assert.Equal("9-A", rows[0][0]);
+            Assert.Equal("101", rows[0][1]);
+            Assert.Equal("Çağrı Şahin İğde", rows[0][2]);
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DutyRosterSolver_RespectsExemptTeachersAndNullClosedDays()
+    {
+        var ds = new DutyRosterDataset
+        {
+            NumDays = 2,
+            Locations = new List<string> { "Bahçe" },
+            Teachers = new List<DutyTeacherSpec>
+            {
+                new() { Id = "exempt", Name = "Muaf Öğretmen", WeeklyDuties = 0, ClosedDays = null! },
+                new() { Id = "active", Name = "Görevli Öğretmen", WeeklyDuties = 2, ClosedDays = new bool[7] }
+            }
+        };
+
+        var res = DutyRosterSolver.Solve(ds);
+        Assert.True(res.Success);
+        Assert.Equal(2, res.Assignments.Count);
+        Assert.DoesNotContain(res.Assignments, a => a.TeacherId == "exempt");
+    }
+
+    [Fact]
+    public void ExamSeatingSolver_CaseInsensitiveTurkishClassGroupingAndLargeHallDoorListPdf()
+    {
+        var halls = new List<ExamHall> { new() { Name = "Salon-1", Rows = 8, Cols = 5 } }; // 40 seats (>32)
+        var students = new List<ExamStudent>();
+        for (int i = 0; i < 40; i++)
+        {
+            string cls = (i % 4) switch
+            {
+                0 => "9-i",
+                1 => "9-İ",
+                2 => "10-A",
+                _ => "10-B"
+            };
+            students.Add(new ExamStudent { Number = (100 + i).ToString(), Name = $"Öğrenci {i + 1}", ClassName = cls, GradeLevel = i % 4 < 2 ? 9 : 10 });
+        }
+
+        var res = ExamSeatingSolver.Solve(halls, students);
+        Assert.True(res.Success);
+        Assert.Equal(40, res.Assignments.Count);
+
+        var pdfPath = Path.Combine(Path.GetTempPath(), $"okultoren_exam_40_{Guid.NewGuid():N}.pdf");
+        try
+        {
+            var profile = new SchoolProfile { SchoolName = "Örnek Lisesi", Province = "" };
+            var ds = new ExamSeatingDataset { Halls = halls, Students = students };
+            Assert.True(OfficialDocumentPdfRenderer.ExportExamSeatingPdf(profile, ds, res, pdfPath));
+            var pdfBytes = File.ReadAllBytes(pdfPath);
+            Assert.True(pdfBytes.Length > 2000);
+            // At least 3 pages: 1 seating chart + 2 door list pages for 40 students
+            string pdfAscii = System.Text.Encoding.ASCII.GetString(pdfBytes);
+            int pageMarkers = System.Text.RegularExpressions.Regex.Matches(pdfAscii, @"/Type\s*/Page\b").Count;
+            Assert.True(pageMarkers >= 3, $"Expected >=3 pages for 40-student hall, got {pageMarkers}");
+        }
+        finally
+        {
+            try { File.Delete(pdfPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public void PetitionTemplate_TurkishPlaceholdersSinglePassAndCorruptStoreProtection()
+    {
+        var tpl = new PetitionTemplate
+        {
+            Name = "Test",
+            BodyTemplate = "Sayın {{ÖĞRENCİ_ADI}}, not: {{ACIKLAMA}}"
+        };
+        var keys = tpl.ExtractPlaceholders();
+        Assert.Contains("ÖĞRENCİ_ADI", keys);
+        Assert.Contains("ACIKLAMA", keys);
+
+        var rendered = tpl.RenderStructured(new Dictionary<string, string>
+        {
+            ["ÖĞRENCİ_ADI"] = "{{ACIKLAMA}}",
+            ["ACIKLAMA"] = "BİLİNMEMELİ"
+        });
+        Assert.Equal("Sayın {{ACIKLAMA}}, not: BİLİNMEMELİ", rendered.BodyText);
+
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"okultoren_pet_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var storePath = Path.Combine(tmpDir, "petitions.json");
+            File.WriteAllText(storePath, "{ corrupt json !!!");
+            var loaded = PetitionStore.LoadAll(tmpDir);
+            Assert.NotEmpty(loaded);
+            // Must NOT overwrite the existing corrupt file
+            Assert.Equal("{ corrupt json !!!", File.ReadAllText(storePath));
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void MediaDownloadEngine_RejectsFlagInjectionUrlsAndIncludesOptionTerminator()
+    {
+        Assert.False(MediaDownloadEngine.IsValidMediaUrl("--exec whoami"));
+        Assert.False(MediaDownloadEngine.IsValidMediaUrl("file:///etc/passwd"));
+        Assert.True(MediaDownloadEngine.IsValidMediaUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+
+        var args = MediaDownloadEngine.BuildYtDlpArguments(new MediaDownloadRequest
+        {
+            Url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            OutputDir = ""
+        }, "", "", "");
+        int sepIdx = args.IndexOf("--");
+        Assert.True(sepIdx >= 0 && sepIdx == args.Count - 2);
+    }
+
+    [Fact]
+    public void TimetableSolver_InfeasibleDatasetTerminatesQuickly()
+    {
+        var ds = new TimetableDataset
+        {
+            NumDays = 2,
+            HoursPerDay = 2,
+            Classes = new List<string> { "9-A" },
+            Teachers = new List<TimetableTeacher> { new() { Id = "t1", Name = "Ali", MaxDailyHours = 2 } },
+            Courses = new List<TimetableCourse>
+            {
+                // 8 hours requested into only 4 available slots => infeasible
+                new() { ClassName = "9-A", SubjectName = "Matematik", TeacherId = "t1", WeeklyHours = 8, BlockSize = 2 }
+            }
+        };
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var sol = TimetableSolver.Solve(ds);
+        sw.Stop();
+
+        Assert.False(sol.Success);
+        Assert.True(sw.ElapsedMilliseconds < 4000, $"Infeasible solve took too long: {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public void GradientThemePalettes_AllFivePresetsHaveExactFiveStopsAndCssNames()
+    {
+        Assert.Equal(5, GradientThemePalettes.All.Count);
+
+        Assert.Equal("--gradient-indigo-hour", GradientThemePalettes.IndigoHour.CssVariableName);
+        Assert.Equal(new[] { "#23284F", "#403D6E", "#826897", "#DBA29E", "#F4C99E" }, GradientThemePalettes.IndigoHour.Stops);
+
+        Assert.Equal("--gradient-kyoto-dusk", GradientThemePalettes.KyotoDusk.CssVariableName);
+        Assert.Equal(new[] { "#0A1432", "#1D3C78", "#6E89AE", "#E59862", "#E6631C" }, GradientThemePalettes.KyotoDusk.Stops);
+
+        Assert.Equal("--gradient-aurora-field", GradientThemePalettes.AuroraField.CssVariableName);
+        Assert.Equal(new[] { "#7594D6", "#8FC59B", "#4C915B", "#1C4828", "#0E2816" }, GradientThemePalettes.AuroraField.Stops);
+
+        Assert.Equal("--gradient-fuji-morning", GradientThemePalettes.FujiMorning.CssVariableName);
+        Assert.Equal(new[] { "#F4EAE2", "#ECC8B8", "#C0B7BE", "#7989A7", "#3E5079" }, GradientThemePalettes.FujiMorning.Stops);
+
+        Assert.Equal("--gradient-shrine-gate", GradientThemePalettes.ShrineGate.CssVariableName);
+        Assert.Equal(new[] { "#10121E", "#2D1827", "#7C2D32", "#C57B71", "#E2D3CE" }, GradientThemePalettes.ShrineGate.Stops);
+
+        Assert.Equal("#FFF5EB", LoaderColorPalette.WarmEmber.PeakHex);
+        Assert.Equal("#F4B886", LoaderColorPalette.WarmEmber.MidHex);
+        Assert.Equal("#E86F3A", LoaderColorPalette.WarmEmber.TrailHex);
+        Assert.Equal("#0A0A0A", LoaderColorPalette.WarmEmber.DefaultBackdropHex);
+    }
+
+    [Fact]
+    public void TexturedGradientRenderer_RendersAllFivePresetsWithGradientAndTextureOverlay()
+    {
+        foreach (var def in GradientThemePalettes.All)
+        {
+            using var textured = TexturedGradientRenderer.RenderToBitmap(def.Preset, 240, 320, textureOpacity: 1.0f, scale: 1.0f);
+            using var plain = TexturedGradientRenderer.RenderToBitmap(def.Preset, 240, 320, textureOpacity: 0.0f, scale: 1.0f);
+
+            Assert.Equal(240, textured.Width);
+            Assert.Equal(320, textured.Height);
+
+            var topStop = SKColor.Parse(def.Stops[0]);
+            var midStop = SKColor.Parse(def.Stops[2]);
+            var botStop = SKColor.Parse(def.Stops[4]);
+
+            static int ColorDiff(SKColor a, SKColor b) =>
+                Math.Abs(a.Red - b.Red) + Math.Abs(a.Green - b.Green) + Math.Abs(a.Blue - b.Blue);
+
+            Assert.True(ColorDiff(textured.GetPixel(120, 0), topStop) <= 12, $"{def.DisplayName} top mismatch");
+            Assert.True(ColorDiff(textured.GetPixel(120, 160), midStop) <= 45, $"{def.DisplayName} mid mismatch");
+            Assert.True(ColorDiff(textured.GetPixel(120, 319), botStop) <= 12, $"{def.DisplayName} bottom mismatch");
+
+            long midDiffSum = 0;
+            for (int y = 110; y < 210; y += 2)
+                for (int x = 20; x < 220; x += 2)
+                    midDiffSum += ColorDiff(textured.GetPixel(x, y), plain.GetPixel(x, y));
+
+            long edgeDiffSum = 0;
+            for (int x = 20; x < 220; x += 2)
+            {
+                edgeDiffSum += ColorDiff(textured.GetPixel(x, 0), plain.GetPixel(x, 0));
+                edgeDiffSum += ColorDiff(textured.GetPixel(x, 319), plain.GetPixel(x, 319));
+            }
+
+            Assert.True(midDiffSum > 500, $"{def.DisplayName} texture did not visibly affect center pixels ({midDiffSum})");
+            Assert.True(edgeDiffSum < midDiffSum / 10, $"{def.DisplayName} texture did not fade at top/bottom edges");
+        }
+    }
+
+    [Fact]
+    public void SlideRendererAndPptx_TexturedGradientBackgroundRoundTrips()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_texgrad_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var slide = SlideData.CreateBlank("Kyoto Tören", PagePreset.Presentation_16_9);
+            slide.Background.Mode = BackgroundFillMode.TexturedGradient;
+            slide.Background.GradientPreset = TexturedGradientPreset.KyotoDusk;
+            slide.Background.PrimaryColor = GradientThemePalettes.KyotoDusk.Stops[0];
+            slide.Background.SecondaryColor = GradientThemePalettes.KyotoDusk.Stops[4];
+            slide.Background.GradientAngle = 180;
+
+            using var bmp = SlideRenderer.RenderSlideToBitmap(slide, 640, 360);
+            Assert.Equal(640, bmp.Width);
+            Assert.Equal(360, bmp.Height);
+            Assert.NotEqual(bmp.GetPixel(320, 10), bmp.GetPixel(320, 350));
+
+            var projPath = Path.Combine(dir, "tex.toren");
+            var proj = new ProjectData { ProjectTitle = "TexTest", Slides = new List<SlideData> { slide } };
+            Assert.True(ProjectSerializer.SaveProject(proj, projPath, out var saveErr), saveErr);
+            Assert.True(ProjectSerializer.LoadProject(projPath, out var loaded, out var loadErr), loadErr);
+            Assert.Equal(BackgroundFillMode.TexturedGradient, loaded.Slides[0].Background.Mode);
+            Assert.Equal(TexturedGradientPreset.KyotoDusk, loaded.Slides[0].Background.GradientPreset);
+
+            var pptxPath = Path.Combine(dir, "tex.pptx");
+            Assert.True(PptxHandler.ExportPptx(new List<SlideData> { slide }, pptxPath, out var pptxErr), pptxErr);
+            using var zip = ZipFile.OpenRead(pptxPath);
+            var slideEntry = zip.GetEntry("ppt/slides/slide1.xml");
+            Assert.NotNull(slideEntry);
+            using var sr = new StreamReader(slideEntry!.Open());
+            var xml = sr.ReadToEnd();
+            Assert.Contains("<a:gradFill", xml);
+            Assert.Contains("pos=\"50000\"", xml);
+            Assert.Contains("0A1432", xml);
+            Assert.Contains("E6631C", xml);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void HarmonicLoaderMath_SeamlessPeriodicityMorphingPulseAndNonOverlap()
+    {
+        const int dots = 20;
+        const double radius = 24.0;
+        const double cycle = 1.65;
+
+        var b0 = HarmonicLoaderMath.ComputeBeads(0.0, dots, radius, cycle, LoaderColorPalette.WarmEmber);
+        var bEnd = HarmonicLoaderMath.ComputeBeads(cycle - 1e-6, dots, radius, cycle, LoaderColorPalette.WarmEmber);
+        var bWrap = HarmonicLoaderMath.ComputeBeads(cycle, dots, radius, cycle, LoaderColorPalette.WarmEmber);
+
+        Assert.Equal(dots, b0.Length);
+
+        // Exact periodicity at wrap & smooth continuity just before cycle end (5-slot clockwise shift for 20 dots)
+        int shift = dots / 4;
+        for (int i = 0; i < dots; i++)
+        {
+            Assert.InRange(Math.Abs(b0[i].X - bWrap[i].X), 0, 1e-9);
+            Assert.InRange(Math.Abs(b0[i].Y - bWrap[i].Y), 0, 1e-9);
+            Assert.InRange(Math.Abs(b0[i].Radius - bWrap[i].Radius), 0, 1e-9);
+            Assert.InRange(Math.Abs(b0[i].Opacity - bWrap[i].Opacity), 0, 1e-9);
+
+            int mapped = (i + shift) % dots;
+            Assert.InRange(Math.Abs(bEnd[i].X - b0[mapped].X), 0, 1e-2);
+            Assert.InRange(Math.Abs(bEnd[i].Y - b0[mapped].Y), 0, 1e-2);
+            Assert.InRange(Math.Abs(bEnd[i].Radius - b0[mapped].Radius), 0, 1e-2);
+            Assert.InRange(Math.Abs(bEnd[i].Opacity - b0[mapped].Opacity), 0, 1e-2);
+        }
+
+        // Verify harmonic morphing changes radial spread across phases and beads vary in size & opacity without overlapping
+        var radialSpreads = new List<double>();
+        for (int step = 0; step < 8; step++)
+        {
+            double t = cycle * step / 8.0;
+            var frame = HarmonicLoaderMath.ComputeBeads(t, dots, radius, cycle, LoaderColorPalette.WarmEmber);
+            double minR = frame.Min(b => Math.Sqrt(b.X * b.X + b.Y * b.Y));
+            double maxR = frame.Max(b => Math.Sqrt(b.X * b.X + b.Y * b.Y));
+            radialSpreads.Add(maxR - minR);
+
+            double minSize = frame.Min(b => b.Radius);
+            double maxSize = frame.Max(b => b.Radius);
+            double minOp = frame.Min(b => b.Opacity);
+            double maxOp = frame.Max(b => b.Opacity);
+            Assert.True(maxSize > minSize * 1.25);
+            Assert.True(maxOp > minOp * 1.5);
+
+            for (int i = 0; i < dots; i++)
+            {
+                var a = frame[i];
+                var b = frame[(i + 1) % dots];
+                double dx = a.X - b.X;
+                double dy = a.Y - b.Y;
+                double dist = Math.Sqrt(dx * dx + dy * dy);
+                Assert.True(dist > a.Radius + b.Radius, $"Adjacent beads overlapped at step {step}: dist={dist}, sum={a.Radius + b.Radius}");
+            }
+        }
+        Assert.True(radialSpreads.Max() > radialSpreads.Min() * 1.35);
+
+        // Verify all 5 theme palettes & custom color palette produce valid beads
+        foreach (var def in GradientThemePalettes.All)
+        {
+            var themeBeads = HarmonicLoaderMath.ComputeBeads(0.4, dots, radius, cycle, def.LoaderPalette);
+            Assert.Equal(dots, themeBeads.Length);
+        }
+        var customPal = HarmonicLoaderMath.CreateCustomPalette(0x3B, 0x82, 0xF6, onDarkSurface: true);
+        var customBeads = HarmonicLoaderMath.ComputeBeads(0.4, dots, radius, cycle, customPal);
+        Assert.Equal(dots, customBeads.Length);
     }
 }

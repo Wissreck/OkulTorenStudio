@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using OkulTorenStudio.App.Controls;
 using OkulTorenStudio.Core.Tools;
 
 namespace OkulTorenStudio.App.Views;
@@ -17,7 +18,18 @@ public class MediaDownloaderView : UserControl, IDisposable
 
     private readonly MediaDownloadEngine _engine = new();
     private readonly TextBlock _lblYt, _lblJs, _lblFf, _infoLabel;
-    private readonly TextBlock _progressLabel = new() { Text = "Hazır", Classes = { "muted" }, FontSize = 12 };
+    private readonly HarmonicDotLoader _busyLoader = new()
+    {
+        Width = 30,
+        Height = 30,
+        DotCount = 20,
+        CycleDurationSeconds = 1.65,
+        PaletteMode = LoaderPaletteMode.ActiveTheme,
+        IsActive = false,
+        IsVisible = false,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly TextBlock _progressLabel = new() { Text = "Hazır", Classes = { "muted" }, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _btnInstallYt, _btnInstallFf, _btnFetch, _btnDownload;
     private readonly TextBox _urlBox, _outDirBox, _logBox;
     private readonly TextBox _clipStartBox = new() { Width = 86, Watermark = "00:00" };
@@ -185,7 +197,12 @@ public class MediaDownloaderView : UserControl, IDisposable
         left.Children.Add(_btnDownload);
 
         left.Children.Add(_progressBar);
-        left.Children.Add(_progressLabel);
+        left.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Children = { _busyLoader, _progressLabel }
+        });
 
         var leftCard = UiHelpers.CreateCard(left, 18);
         Grid.SetColumn(leftCard, 0);
@@ -266,39 +283,51 @@ public class MediaDownloaderView : UserControl, IDisposable
         // Wire engine events to UI thread
         _engine.LogLine += line => Dispatcher.UIThread.Post(() =>
         {
+            if (_disposed) return;
             _logBox.Text = string.IsNullOrEmpty(_logBox.Text) ? line : _logBox.Text + "\n" + line;
             _logBox.CaretIndex = _logBox.Text.Length;
         });
         _engine.DownloadProgress += (pct, text) => Dispatcher.UIThread.Post(() =>
         {
+            if (_disposed) return;
             if (pct >= 0) { _progressBar.IsIndeterminate = false; _progressBar.Value = pct; }
             if (!string.IsNullOrEmpty(text)) _progressLabel.Text = text;
         });
         _engine.DownloadFinished += (ok, file, msg) => Dispatcher.UIThread.Post(async () =>
         {
-            SetBusy(false);
-            _progressBar.IsIndeterminate = false;
-            _progressBar.Value = ok ? 100 : 0;
-            _progressLabel.Text = msg;
-            if (ok)
+            if (_disposed) return;
+            try
             {
-                _downloadedPaths.Insert(0, file);
-                _history.Insert(0, "✓  " + (string.IsNullOrEmpty(file) ? "Tamamlandı" : Path.GetFileName(file)));
+                SetBusy(false);
+                _progressBar.IsIndeterminate = false;
+                _progressBar.Value = ok ? 100 : 0;
+                _progressLabel.Text = msg;
+                if (ok)
+                {
+                    _downloadedPaths.Insert(0, file);
+                    _history.Insert(0, "✓  " + (string.IsNullOrEmpty(file) ? "Tamamlandı" : Path.GetFileName(file)));
+                }
+                else if (TopLevel.GetTopLevel(this) is Window w)
+                {
+                    await UiHelpers.ShowInfoAsync(w, "İndirme Durumu", msg);
+                }
             }
-            else if (TopLevel.GetTopLevel(this) is Window w)
-            {
-                await UiHelpers.ShowInfoAsync(w, "İndirme Durumu", msg);
-            }
+            catch { }
         });
         _engine.ToolInstallFinished += (ok, tool, msg) => Dispatcher.UIThread.Post(async () =>
         {
-            SetBusy(false);
-            _progressBar.IsIndeterminate = false;
-            _progressBar.Value = ok ? 100 : 0;
-            _progressLabel.Text = msg;
-            RefreshStatus();
-            if (TopLevel.GetTopLevel(this) is Window w)
-                await UiHelpers.ShowInfoAsync(w, tool, msg);
+            if (_disposed) return;
+            try
+            {
+                SetBusy(false);
+                _progressBar.IsIndeterminate = false;
+                _progressBar.Value = ok ? 100 : 0;
+                _progressLabel.Text = msg;
+                RefreshStatus();
+                if (TopLevel.GetTopLevel(this) is Window w)
+                    await UiHelpers.ShowInfoAsync(w, tool, msg);
+            }
+            catch { }
         });
 
         RefreshStatus();
@@ -334,12 +363,25 @@ public class MediaDownloaderView : UserControl, IDisposable
         var url = (_urlBox.Text ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(url)) return;
         _btnFetch.IsEnabled = false;
+        _busyLoader.IsVisible = true;
+        _busyLoader.IsActive = true;
         _infoLabel.Text = "Video bilgisi getiriliyor...";
-        var res = await _engine.FetchInfoAsync(url);
-        _btnFetch.IsEnabled = true;
-        _infoLabel.Text = res.Ok
-            ? $"✓ {res.Title} ({res.Duration}) — {res.Uploader}"
-            : "Bilgi alınamadı: " + res.Error;
+        try
+        {
+            var res = await _engine.FetchInfoAsync(url);
+            _infoLabel.Text = res.Ok
+                ? $"✓ {res.Title} ({res.Duration}) — {res.Uploader}"
+                : "Bilgi alınamadı: " + res.Error;
+        }
+        finally
+        {
+            _btnFetch.IsEnabled = true;
+            if (!_engine.IsBusy)
+            {
+                _busyLoader.IsActive = false;
+                _busyLoader.IsVisible = false;
+            }
+        }
     }
 
     private async Task StartOrCancelAsync(MediaDownloadFormat[] fmts)
@@ -383,6 +425,8 @@ public class MediaDownloaderView : UserControl, IDisposable
 
     private void SetBusy(bool busy)
     {
+        _busyLoader.IsVisible = busy;
+        _busyLoader.IsActive = busy;
         _urlBox.IsEnabled = !busy;
         _formatCombo.IsEnabled = !busy;
         _clipStartBox.IsEnabled = !busy;
@@ -395,19 +439,35 @@ public class MediaDownloaderView : UserControl, IDisposable
         _btnDownload.Classes.Add(busy ? "danger" : "primary");
     }
 
+    private bool _disposed;
+
     private static void OpenPathInShell(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
-        Directory.CreateDirectory(path);
         try
         {
+            Directory.CreateDirectory(path);
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+            {
+                var psi = new ProcessStartInfo("open") { UseShellExecute = false };
+                psi.ArgumentList.Add(path);
+                Process.Start(psi);
+            }
             else
-                Process.Start(new ProcessStartInfo("xdg-open", path) { UseShellExecute = false });
+            {
+                var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+                psi.ArgumentList.Add(path);
+                Process.Start(psi);
+            }
         }
         catch { }
     }
 
-    public void Dispose() => _engine.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _engine.Dispose();
+    }
 }

@@ -25,8 +25,8 @@ public static class AutostartManager
             {
                 var psi = new ProcessStartInfo("reg.exe")
                 {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
@@ -37,7 +37,11 @@ public static class AutostartManager
 
                 using var p = Process.Start(psi);
                 if (p is null) return false;
-                p.WaitForExit(3000);
+                if (!p.WaitForExit(3000))
+                {
+                    try { p.Kill(true); } catch { }
+                    return false;
+                }
                 return p.ExitCode == 0;
             }
 
@@ -69,7 +73,7 @@ public static class AutostartManager
             {
                 var psi = new ProcessStartInfo("reg.exe")
                 {
-                    RedirectStandardOutput = true,
+                    RedirectStandardOutput = false,
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true
@@ -102,8 +106,14 @@ public static class AutostartManager
                     errorMessage = "reg.exe başlatılamadı.";
                     return false;
                 }
-                var stderr = p.StandardError.ReadToEnd();
-                p.WaitForExit(4000);
+                var stderrTask = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(4000))
+                {
+                    try { p.Kill(true); } catch { }
+                    errorMessage = "Kayıt defteri işlemi zaman aşımına uğradı.";
+                    return false;
+                }
+                var stderr = stderrTask.GetAwaiter().GetResult();
                 if (p.ExitCode != 0 && enable)
                 {
                     errorMessage = string.IsNullOrWhiteSpace(stderr) ? "Kayıt defteri güncellenemedi." : stderr.Trim();

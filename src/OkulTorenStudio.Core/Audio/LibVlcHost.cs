@@ -5,7 +5,7 @@ namespace OkulTorenStudio.Core.Audio;
 public static class LibVlcHost
 {
     private static readonly object Sync = new();
-    private static bool _initialized;
+    private static volatile bool _initialized;
 
     public static bool IsAvailable { get; private set; }
     public static string UnavailableReason { get; private set; } = string.Empty;

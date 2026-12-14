@@ -253,7 +253,6 @@ public class PetitionView : UserControl, IDisposable
         mainGrid.Children.Add(rightPane);
 
         Content = mainGrid;
-        DetachedFromVisualTree += (_, _) => Dispose();
 
         RebuildTemplateList();
         LoadActiveTemplateToUi();

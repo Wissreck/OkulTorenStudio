@@ -103,7 +103,7 @@ public static class UiHelpers
 
     public static async Task<string> ShowChoiceAsync(Window owner, string title, string message, params string[] buttons)
     {
-        string result = buttons.LastOrDefault() ?? "İptal";
+        string result = string.Empty;
         var dlg = new Window
         {
             Title = title,
@@ -135,18 +135,25 @@ public static class UiHelpers
         return result;
     }
 
-    public static async Task<string?> PromptTextAsync(Window owner, string title, string label, string initialValue = "")
+    public static async Task<string?> PromptTextAsync(Window owner, string title, string label, string initialValue = "", bool multiline = false)
     {
         string? result = null;
         var dlg = new Window
         {
             Title = title,
-            Width = 460,
+            Width = multiline ? 540 : 460,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false
+            CanResize = multiline
         };
-        var tb = new TextBox { Text = initialValue, Watermark = label };
+        var tb = new TextBox
+        {
+            Text = initialValue,
+            Watermark = label,
+            AcceptsReturn = multiline,
+            TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            Height = multiline ? 180 : double.NaN
+        };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         row.Children.Add(MakeButton("İptal", null, () => dlg.Close()));
         row.Children.Add(MakeButton("Tamam", "primary", () => { result = tb.Text; dlg.Close(); }));

@@ -3,6 +3,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -320,11 +321,19 @@ public class CeremonyConsoleView : UserControl, IDisposable
         // Video Playback Strip
         _btnVideoPlayPause = UiHelpers.MakeButton("▶/⏸", null, () => _stageWindow?.PauseOrResumeVideo());
         var btnVideoStop = UiHelpers.MakeButton("■ Durdur", "danger", () => _stageWindow?.StopVideo());
-        _videoSeekSlider.PointerPressed += (_, _) => _seekingVideo = true;
-        _videoSeekSlider.PointerReleased += (_, _) =>
+        _videoSeekSlider.AddHandler(PointerPressedEvent, (_, _) => _seekingVideo = true, Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        _videoSeekSlider.AddHandler(PointerReleasedEvent, (_, _) =>
         {
             _seekingVideo = false;
             _stageWindow?.SeekVideoMs((long)_videoSeekSlider.Value);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        KeyDown += (_, e) =>
+        {
+            if (e.Source is TextBox || TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox) return;
+            if (e.KeyModifiers != KeyModifiers.None) return;
+            if (e.Key == Key.B) { ToggleBlackout(1); e.Handled = true; }
+            else if (e.Key == Key.W) { ToggleBlackout(2); e.Handled = true; }
+            else if (e.Key == Key.L) { ShowInstantLogoHold(); e.Handled = true; }
         };
         _videoVolSlider.PropertyChanged += (_, e) =>
         {

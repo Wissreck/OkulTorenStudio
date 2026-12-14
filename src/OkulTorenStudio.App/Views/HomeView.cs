@@ -4,8 +4,11 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using OkulTorenStudio.App.Controls;
+using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Audio;
 using OkulTorenStudio.Core.Config;
+using OkulTorenStudio.Core.Models;
 
 namespace OkulTorenStudio.App.Views;
 
@@ -17,6 +20,7 @@ public class HomeView : UserControl
     public event Action? ClearRecentFilesRequested;
     public event Action? OpenSchoolProfileRequested;
     public event Action<string>? RoleFilterChanged;
+    public event Action<AppTheme>? ThemeSelectedRequested;
 
     public event Action? NewCeremonyConsoleRequested;
     public event Action? NewPresentationRequested;
@@ -41,6 +45,21 @@ public class HomeView : UserControl
     private readonly Button _btnRoleAll;
     private readonly Button _btnRoleAuditorium;
     private readonly Button _btnRoleAdmin;
+
+    private readonly List<(AppTheme Theme, Border CardBorder)> _themeSwatches = new();
+    private readonly HarmonicDotLoader _previewLoader = new()
+    {
+        Width = 68,
+        Height = 68,
+        DotCount = 20,
+        CycleDurationSeconds = 1.65,
+        PaletteMode = LoaderPaletteMode.WarmEmber,
+        ShowDarkBackdrop = true,
+        BackdropCornerRadius = 14
+    };
+    private readonly TextBlock _loaderModeLabel = new() { FontSize = 11, Classes = { "muted" }, Text = "Orijinal Sıcak Palet (#0A0A0A)" };
+    private bool _loaderFollowsTheme;
+    private Action<AppTheme>? _themeSyncHandler;
 
     private readonly StackPanel _designSection;
     private readonly StackPanel _schoolSection;
@@ -153,6 +172,9 @@ public class HomeView : UserControl
         statusDock.Children.Add(statusRight);
         statusDock.Children.Add(statusLeft);
         rootCol.Children.Add(UiHelpers.CreateCard(statusDock, 14));
+
+        // 2b. Textured Gradient Themes & Harmonic Loader Showcase
+        rootCol.Children.Add(BuildTexturedThemeAndLoaderCard());
 
         // 3. TASARIM VE MEDYA (KONFERANS SALONU)
         var ceremonyHeroCard = MakeActionCard("SAHNE", "#0F766E", "Tören ve Sahne Masası (Çift Ekran Operatör Konsolu)",
@@ -373,5 +395,170 @@ public class HomeView : UserControl
             }
         };
         return card;
+    }
+
+    private Control BuildTexturedThemeAndLoaderCard()
+    {
+        var swatchGrid = new Avalonia.Controls.Primitives.UniformGrid { Columns = 5 };
+        _themeSwatches.Clear();
+
+        foreach (var def in GradientThemePalettes.All)
+        {
+            var appTheme = def.Preset switch
+            {
+                TexturedGradientPreset.IndigoHour => AppTheme.IndigoHour,
+                TexturedGradientPreset.KyotoDusk => AppTheme.KyotoDusk,
+                TexturedGradientPreset.AuroraField => AppTheme.AuroraField,
+                TexturedGradientPreset.FujiMorning => AppTheme.FujiMorning,
+                TexturedGradientPreset.ShrineGate => AppTheme.ShrineGate,
+                _ => AppTheme.IndigoHour
+            };
+
+            var backdrop = new TexturedGradientBackdrop
+            {
+                Preset = def.Preset,
+                TextureOpacity = 1.0,
+                CornerRadius = 9
+            };
+
+            IBrush fg = def.IsDarkTheme ? Brushes.White : new SolidColorBrush(Color.Parse("#0F172A"));
+            var labelBg = def.IsDarkTheme
+                ? new SolidColorBrush(Color.FromArgb(148, 10, 14, 28))
+                : new SolidColorBrush(Color.FromArgb(172, 252, 248, 245));
+
+            var infoStrip = new Border
+            {
+                Background = labelBg,
+                CornerRadius = new CornerRadius(0, 0, 9, 9),
+                Padding = new Thickness(8, 5),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Child = new StackPanel
+                {
+                    Spacing = 1,
+                    Children =
+                    {
+                        new TextBlock { Text = def.DisplayName, FontSize = 11.5, FontWeight = FontWeight.Bold, Foreground = fg },
+                        new TextBlock { Text = def.TextureDescription, FontSize = 9.5, Opacity = 0.88, Foreground = fg, TextTrimming = TextTrimming.CharacterEllipsis }
+                    }
+                }
+            };
+
+            var innerGrid = new Grid { Height = 74 };
+            innerGrid.Children.Add(backdrop);
+            innerGrid.Children.Add(infoStrip);
+
+            var swatchCard = new Border
+            {
+                Margin = new Thickness(0, 0, 8, 0),
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(2),
+                Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+                Child = innerGrid
+            };
+            ToolTip.SetTip(swatchCard, $"{def.DisplayName} ({def.CssVariableName})\nDoku: {def.TextureDescription}");
+
+            var capturedTheme = appTheme;
+            swatchCard.PointerPressed += (_, e) =>
+            {
+                if (!e.Handled && e.GetCurrentPoint(swatchCard).Properties.IsLeftButtonPressed)
+                {
+                    e.Handled = true;
+                    ThemeSelectedRequested?.Invoke(capturedTheme);
+                }
+            };
+
+            _themeSwatches.Add((appTheme, swatchCard));
+            swatchGrid.Children.Add(swatchCard);
+        }
+
+        var btnToggleLoaderPalette = UiHelpers.MakeButton("Orijinal / Aktif Tema", null, () =>
+        {
+            _loaderFollowsTheme = !_loaderFollowsTheme;
+            _previewLoader.PaletteMode = _loaderFollowsTheme ? LoaderPaletteMode.ActiveTheme : LoaderPaletteMode.WarmEmber;
+            _loaderModeLabel.Text = _loaderFollowsTheme
+                ? $"Aktif Tema ({ThemeManager.GetDisplayName(ThemeManager.CurrentTheme)})"
+                : "Orijinal Sıcak Palet (#0A0A0A)";
+        });
+        btnToggleLoaderPalette.Padding = new Thickness(9, 4);
+        btnToggleLoaderPalette.FontSize = 11;
+
+        var loaderBox = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            Children =
+            {
+                _previewLoader,
+                new StackPanel
+                {
+                    Spacing = 4,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = "Harmonic Dot Loader", FontWeight = FontWeight.Bold, FontSize = 12 },
+                        _loaderModeLabel,
+                        btnToggleLoaderPalette
+                    }
+                }
+            }
+        };
+
+        var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(swatchGrid, 0);
+        Grid.SetColumn(loaderBox, 1);
+        rowGrid.Children.Add(swatchGrid);
+        rowGrid.Children.Add(loaderBox);
+
+        var section = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                UiHelpers.SectionTitle("DOKULU TEMA PALETLERİ (5-STOP) & YÜKLEME ANİMASYONU"),
+                rowGrid
+            }
+        };
+
+        UpdateThemeSwatchSelection(ThemeManager.CurrentTheme);
+        return UiHelpers.CreateCard(section, 14);
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (_themeSyncHandler is null)
+        {
+            _themeSyncHandler = UpdateThemeSwatchSelection;
+            ThemeManager.ThemeChanged += _themeSyncHandler;
+        }
+        UpdateThemeSwatchSelection(ThemeManager.CurrentTheme);
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        if (_themeSyncHandler is not null)
+        {
+            ThemeManager.ThemeChanged -= _themeSyncHandler;
+            _themeSyncHandler = null;
+        }
+    }
+
+    private void UpdateThemeSwatchSelection(AppTheme active)
+    {
+        foreach (var (theme, card) in _themeSwatches)
+        {
+            bool isSelected = theme == active;
+            card.BorderBrush = isSelected
+                ? (Application.Current?.TryFindResource("AccentBrush", out var br) == true && br is IBrush b ? b : Brushes.White)
+                : new SolidColorBrush(Color.FromArgb(80, 148, 163, 184));
+        }
+
+        if (_loaderFollowsTheme)
+        {
+            _loaderModeLabel.Text = $"Aktif Tema ({ThemeManager.GetDisplayName(active)})";
+        }
     }
 }

@@ -150,6 +150,19 @@ public class BellScheduleView : UserControl
         }
 
         string kind = (slotKind ?? "entry").Trim().ToLowerInvariant();
+        if (kind.Contains("special") || kind.Contains("özel") || kind.Contains("ozel") || kind.Contains("duyuru"))
+        {
+            _plan.SpecialBells.Add(new ScheduledSpecialBell
+            {
+                Title = Path.GetFileNameWithoutExtension(fullSrc),
+                Time = DateTime.Now.AddMinutes(5).ToString("HH:mm"),
+                AudioPath = targetPath,
+                Enabled = true
+            });
+            SavePlanToEngine(showPopup: false);
+            RebuildSpecialBells();
+            return;
+        }
         if (kind.Contains("teacher") || kind.Contains("öğretmen") || kind.Contains("ogretmen"))
             _plan.TeacherAudioPath = targetPath;
         else if (kind.Contains("exit") || kind.Contains("çıkış") || kind.Contains("cikis"))
@@ -806,11 +819,12 @@ public class BellScheduleView : UserControl
         _soundAssignHost.Children.Clear();
         var builtIns = BellSoundSynthesizer.EnsureBuiltInSounds();
 
-        void AddSlotRow(string label, string currentPath, Action<string> setter)
+        void AddSlotRow(string label, Func<string> getter, Action<string> setter)
         {
+            var initialPath = getter();
             var curText = new TextBlock
             {
-                Text = string.IsNullOrWhiteSpace(currentPath) ? "(Atanmadı)" : Path.GetFileName(currentPath),
+                Text = string.IsNullOrWhiteSpace(initialPath) ? "(Atanmadı)" : Path.GetFileName(initialPath),
                 FontWeight = FontWeight.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 Width = 220,
@@ -841,15 +855,15 @@ public class BellScheduleView : UserControl
                     curText,
                     builtInCombo,
                     UiHelpers.MakeButton("Dosya Seç...", null, () => _ = PickCustomAudioAsync(setter, curText)),
-                    UiHelpers.MakeButton("▶ Dinle", "success", () => _audio.PlayFile(currentPath, label, _plan.VolumePercent, 10))
+                    UiHelpers.MakeButton("▶ Dinle", "success", () => _audio.PlayFile(getter(), label, _plan.VolumePercent, 10))
                 }
             };
             _soundAssignHost.Children.Add(row);
         }
 
-        AddSlotRow("Öğrenci Giriş:", _plan.EntryAudioPath, p => _plan.EntryAudioPath = p);
-        AddSlotRow("Öğretmen Giriş:", _plan.TeacherAudioPath, p => _plan.TeacherAudioPath = p);
-        AddSlotRow("Teneffüs / Çıkış:", _plan.ExitAudioPath, p => _plan.ExitAudioPath = p);
+        AddSlotRow("Öğrenci Giriş:", () => _plan.EntryAudioPath, p => _plan.EntryAudioPath = p);
+        AddSlotRow("Öğretmen Giriş:", () => _plan.TeacherAudioPath, p => _plan.TeacherAudioPath = p);
+        AddSlotRow("Teneffüs / Çıkış:", () => _plan.ExitAudioPath, p => _plan.ExitAudioPath = p);
     }
 
     private void RebuildSpecialBells()

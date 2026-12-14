@@ -323,7 +323,7 @@ public static class PptxHandler
                             }
 
                             var textHex = HexRgb(el.TextColor) ?? "0F172A";
-                            var fontSz = (int)Math.Round(Math.Clamp(el.FontSize, 8, 200) * 75);
+                            var fontSz = (int)Math.Round(Math.Clamp(el.FontSize, 8, 200) * 50);
                             var boldAttr = el.Bold ? " b=\"1\"" : string.Empty;
                             var italAttr = el.Italic ? " i=\"1\"" : string.Empty;
                             var underAttr = el.Underline ? " u=\"sng\"" : string.Empty;
@@ -363,7 +363,19 @@ public static class PptxHandler
 
                     var c1Hex = HexRgb(s.Background.PrimaryColor) ?? "FFFFFF";
                     string bgXml;
-                    if (s.Background.Mode == BackgroundFillMode.LinearGradient)
+                    if (s.Background.Mode == BackgroundFillMode.TexturedGradient && s.Background.GradientPreset != TexturedGradientPreset.None)
+                    {
+                        var def = GradientThemePalettes.Get(s.Background.GradientPreset);
+                        var gsList = new StringBuilder();
+                        for (int gi = 0; gi < 5; gi++)
+                        {
+                            int pos = gi * 25000;
+                            var stopHex = HexRgb(def.Stops[gi]) ?? c1Hex;
+                            gsList.Append($"""<a:gs pos="{pos}"><a:srgbClr val="{stopHex}"/></a:gs>""");
+                        }
+                        bgXml = $"""<p:bg><p:bgPr><a:gradFill flip="none" rotWithShape="1"><a:gsLst>{gsList}</a:gsLst><a:lin ang="5400000" scaled="1"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>""";
+                    }
+                    else if (s.Background.Mode == BackgroundFillMode.LinearGradient)
                     {
                         var c2Hex = HexRgb(s.Background.SecondaryColor) ?? c1Hex;
                         int ang = (int)Math.Round(((s.Background.GradientAngle % 360 + 360) % 360) * 60000.0);
@@ -422,7 +434,7 @@ public static class PptxHandler
         long colW = Math.Max(50000, w / colCount);
         long rowH = Math.Max(50000, h / rowCount);
         var hdrHex = HexRgb(el.FillColor) ?? "1E3A8A";
-        int fontSz = (int)Math.Round(Math.Clamp(el.FontSize, 10, 48) * 75);
+        int fontSz = (int)Math.Round(Math.Clamp(el.FontSize, 10, 48) * 50);
 
         var gridCols = new StringBuilder();
         for (int c = 0; c < colCount; c++)
@@ -540,7 +552,7 @@ public static class PptxHandler
             if (rPr is not null)
             {
                 if (double.TryParse(rPr.Attribute("sz")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var sz) && sz > 0)
-                    fontSize = Math.Clamp(sz / 75.0, 10, 180);
+                    fontSize = Math.Clamp(sz / 50.0, 10, 180);
                 if (rPr.Attribute("b")?.Value == "1") bold = true;
                 if (rPr.Attribute("i")?.Value == "1") italic = true;
                 var uAttr = rPr.Attribute("u")?.Value;
@@ -738,9 +750,24 @@ public static class PptxHandler
         sw.Write(content);
     }
 
-    private static string EscapeXml(string? value) =>
-        string.IsNullOrEmpty(value) ? string.Empty
-            : value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+    private static string EscapeXml(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        var sb = new StringBuilder(value.Length);
+        foreach (char ch in value)
+        {
+            if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') continue;
+            switch (ch)
+            {
+                case '&': sb.Append("&amp;"); break;
+                case '<': sb.Append("&lt;"); break;
+                case '>': sb.Append("&gt;"); break;
+                case '"': sb.Append("&quot;"); break;
+                default: sb.Append(ch); break;
+            }
+        }
+        return sb.ToString();
+    }
 
     private static string? HexRgb(string? hex)
     {

@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using OkulTorenStudio.App.Controls;
 using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Audio;
 using OkulTorenStudio.Core.Ceremony;
@@ -22,11 +23,22 @@ public class MainWindow : Window
     private readonly BellScheduleEngine _bell = new();
     private readonly TabControl _tabs = new();
     private readonly HomeView _homeView = new();
-    private readonly ComboBox _themeCombo = new() { MinWidth = 152 };
-    private readonly TextBlock _statusText = new() { Text = "Hazır — Otomatik yedekleme etkin (.NET 8)", FontSize = 12, Classes = { "muted" } };
+    private readonly ComboBox _themeCombo = new() { MinWidth = 178 };
+    private readonly TexturedGradientBackdrop _themeBackdrop = new() { IsVisible = false };
+    private readonly HarmonicDotLoader _statusLoader = new()
+    {
+        Width = 20,
+        Height = 20,
+        PaletteMode = LoaderPaletteMode.ActiveTheme,
+        IsActive = false,
+        IsVisible = false,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly TextBlock _statusText = new() { Text = "Hazır — Otomatik yedekleme etkin (.NET 8)", FontSize = 12, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
     private readonly DispatcherTimer _autoSaveTimer;
     private readonly DispatcherTimer _uiStatusTimer;
     private readonly List<string> _recentFiles = new();
+    private readonly Action<AppTheme> _themeChangedHandler;
 
     private AppSettings _settings = new();
     private SchoolProfile _schoolProfile = new();
@@ -40,7 +52,7 @@ public class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "OkulTorenStudio v2.7.0 (.NET 8)";
+        Title = "OkulTorenStudio v2.8.0 (.NET 8)";
         Width = 1520;
         Height = 910;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -56,8 +68,11 @@ public class MainWindow : Window
         _settings = AppSettingsStore.Load();
         _schoolProfile = SchoolProfileStore.Load();
 
-        int savedThemeIdx = Math.Clamp(_settings.ThemeIndex, 0, (int)AppTheme.WarmPaper);
+        int savedThemeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
         ThemeManager.ApplyTheme((AppTheme)savedThemeIdx);
+        SyncThemeBackdrop(ThemeManager.CurrentTheme);
+        _themeChangedHandler = SyncThemeBackdrop;
+        ThemeManager.ThemeChanged += _themeChangedHandler;
 
         if (!Program.IsDuplicateInstance)
         {
@@ -97,6 +112,7 @@ public class MainWindow : Window
 
         // 1. TOP MENU BAR
         var menu = BuildMenuBar();
+        menu[!BackgroundProperty] = menu.GetResourceObservable("RailBgBrush").ToBinding();
         DockPanel.SetDock(menu, Dock.Top);
         root.Children.Add(menu);
 
@@ -126,7 +142,7 @@ public class MainWindow : Window
         DockPanel.SetDock(btnNewTab, Dock.Left);
 
         _syncingSettings = true;
-        for (int i = 0; i <= (int)AppTheme.WarmPaper; i++)
+        for (int i = 0; i <= ThemeManager.MaxThemeIndex; i++)
             _themeCombo.Items.Add(ThemeManager.GetDisplayName((AppTheme)i));
         _themeCombo.SelectedIndex = savedThemeIdx;
         _syncingSettings = false;
@@ -149,15 +165,25 @@ public class MainWindow : Window
         var statusBar = new Border
         {
             Padding = new Thickness(14, 5),
-            Child = _statusText
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children = { _statusLoader, _statusText }
+            }
         };
+        statusBar[!BackgroundProperty] = statusBar.GetResourceObservable("RailBgBrush").ToBinding();
         DockPanel.SetDock(statusBar, Dock.Bottom);
         root.Children.Add(statusBar);
 
         // 4. PERMANENT TAB 0: ANA MENÜ
         _tabs.Items.Add(new TabItem { Header = "Ana Menü", Content = _homeView });
         root.Children.Add(_tabs);
-        Content = root;
+
+        var hostGrid = new Grid();
+        hostGrid.Children.Add(_themeBackdrop);
+        hostGrid.Children.Add(root);
+        Content = hostGrid;
 
         // Wire HomeView events
         _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
@@ -165,6 +191,12 @@ public class MainWindow : Window
         {
             _settings.RoleFilter = role;
             AppSettingsStore.Save(_settings);
+        };
+        _homeView.ThemeSelectedRequested += theme =>
+        {
+            int idx = (int)theme;
+            if (idx >= 0 && idx < _themeCombo.Items.Count)
+                _themeCombo.SelectedIndex = idx;
         };
         _homeView.OpenSchoolProfileRequested += () => OpenSchoolProfileTab();
         _homeView.OpenExternalFileRequested += () => _ = OpenExternalFileDialogAsync();
@@ -245,6 +277,13 @@ public class MainWindow : Window
         };
 
         Closing += OnWindowClosing;
+    }
+
+    private void SyncThemeBackdrop(AppTheme theme)
+    {
+        var preset = ThemeManager.GetGradientPreset(theme);
+        _themeBackdrop.Preset = preset;
+        _themeBackdrop.IsVisible = preset != TexturedGradientPreset.None;
     }
 
     private Menu BuildMenuBar()
@@ -436,7 +475,7 @@ public class MainWindow : Window
         _bell.Plan.EnsureInitializedWithDefaults();
         _audio.VolumePercent = _bell.Plan.VolumePercent;
 
-        int themeIdx = Math.Clamp(_settings.ThemeIndex, 0, (int)AppTheme.WarmPaper);
+        int themeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
         _syncingSettings = true;
         _themeCombo.SelectedIndex = themeIdx;
         _syncingSettings = false;
@@ -538,6 +577,12 @@ public class MainWindow : Window
         if (!string.IsNullOrEmpty(path)) await OpenFileByPathAsync(path);
     }
 
+    private void SetStatusBusy(bool busy)
+    {
+        _statusLoader.IsVisible = busy;
+        _statusLoader.IsActive = busy;
+    }
+
     private async Task OpenFileByPathAsync(string path)
     {
         if (!File.Exists(path))
@@ -545,47 +590,55 @@ public class MainWindow : Window
             await UiHelpers.ShowInfoAsync(this, "Dosya Bulunamadı", path);
             return;
         }
-        var ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext == ".torenpak")
+        SetStatusBusy(true);
+        try
         {
-            if (CeremonyPackageSerializer.LoadPackage(path, out var rundown, out _, out var err))
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".torenpak")
             {
-                OpenCeremonyConsoleTab().LoadRundown(rundown, path);
-                RecordRecentFile(path);
-                _statusText.Text = $"Tören paketi açıldı: {Path.GetFileName(path)}";
+                if (CeremonyPackageSerializer.LoadPackage(path, out var rundown, out _, out var err))
+                {
+                    OpenCeremonyConsoleTab().LoadRundown(rundown, path);
+                    RecordRecentFile(path);
+                    _statusText.Text = $"Tören paketi açıldı: {Path.GetFileName(path)}";
+                }
+                else await UiHelpers.ShowInfoAsync(this, "Tören Paketi Hatası", err);
+                return;
             }
-            else await UiHelpers.ShowInfoAsync(this, "Tören Paketi Hatası", err);
-            return;
-        }
-        if (ext == ".toren")
-        {
-            if (ProjectSerializer.LoadProject(path, out var proj, out var err))
+            if (ext == ".toren")
             {
-                var ed = OpenNewDesignTab(proj.PagePreset, proj.ProjectTitle);
-                ed.SetSlides(proj.Slides, markModified: false);
-                ed.ProjectFilePath = path;
-                RecordRecentFile(path);
-                _statusText.Text = $"Proje açıldı: {Path.GetFileName(path)}";
+                if (ProjectSerializer.LoadProject(path, out var proj, out var err))
+                {
+                    var ed = OpenNewDesignTab(proj.PagePreset, proj.ProjectTitle);
+                    ed.SetSlides(proj.Slides, markModified: false);
+                    ed.ProjectFilePath = path;
+                    RecordRecentFile(path);
+                    _statusText.Text = $"Proje açıldı: {Path.GetFileName(path)}";
+                }
+                else await UiHelpers.ShowInfoAsync(this, "Hata", err);
+                return;
             }
-            else await UiHelpers.ShowInfoAsync(this, "Hata", err);
-            return;
-        }
-        if (ext == ".pptx")
-        {
-            if (PptxHandler.ImportPptx(path, out var slides, out var err))
+            if (ext == ".pptx")
             {
-                var ed = OpenNewDesignTab(PagePreset.Presentation_16_9, Path.GetFileNameWithoutExtension(path));
-                ed.SetSlides(slides, markModified: false);
-                RecordRecentFile(path);
+                if (PptxHandler.ImportPptx(path, out var slides, out var err))
+                {
+                    var ed = OpenNewDesignTab(PagePreset.Presentation_16_9, Path.GetFileNameWithoutExtension(path));
+                    ed.SetSlides(slides, markModified: false);
+                    RecordRecentFile(path);
+                }
+                else await UiHelpers.ShowInfoAsync(this, "PPTX Hatası", err);
+                return;
             }
-            else await UiHelpers.ShowInfoAsync(this, "PPTX Hatası", err);
-            return;
-        }
 
-        var imgEd = OpenNewDesignTab(PagePreset.Presentation_16_9, Path.GetFileNameWithoutExtension(path));
-        imgEd.InsertEditedPhoto(await File.ReadAllBytesAsync(path), Path.GetFileNameWithoutExtension(path));
-        imgEd.IsModified = false;
-        RecordRecentFile(path);
+            var imgEd = OpenNewDesignTab(PagePreset.Presentation_16_9, Path.GetFileNameWithoutExtension(path));
+            imgEd.InsertEditedPhoto(await File.ReadAllBytesAsync(path), Path.GetFileNameWithoutExtension(path));
+            imgEd.IsModified = false;
+            RecordRecentFile(path);
+        }
+        finally
+        {
+            SetStatusBusy(false);
+        }
     }
 
     private async Task<bool> SaveDesignAsync(SlideEditorView ed, bool forceSaveAs)
@@ -599,26 +652,34 @@ public class MainWindow : Window
             if (string.IsNullOrWhiteSpace(path)) return false;
         }
 
-        var proj = new ProjectData
+        SetStatusBusy(true);
+        try
         {
-            ProjectTitle = Path.GetFileNameWithoutExtension(path),
-            PagePreset = ed.CurrentPagePreset,
-            Slides = ed.ExportSlides()
-        };
+            var proj = new ProjectData
+            {
+                ProjectTitle = Path.GetFileNameWithoutExtension(path),
+                PagePreset = ed.CurrentPagePreset,
+                Slides = ed.ExportSlides()
+            };
 
-        if (!ProjectSerializer.SaveProject(proj, path, out var err))
-        {
-            await UiHelpers.ShowInfoAsync(this, "Kaydetme Hatası", err);
-            return false;
+            if (!ProjectSerializer.SaveProject(proj, path, out var err))
+            {
+                await UiHelpers.ShowInfoAsync(this, "Kaydetme Hatası", err);
+                return false;
+            }
+
+            ed.ProjectFilePath = path;
+            ed.BaseTabTitle = proj.ProjectTitle;
+            ed.IsModified = false;
+            RemoveRecoveryFile(ed);
+            RecordRecentFile(path);
+            _statusText.Text = $"Proje kaydedildi: {Path.GetFileName(path)} ({DateTime.Now:HH:mm:ss})";
+            return true;
         }
-
-        ed.ProjectFilePath = path;
-        ed.BaseTabTitle = proj.ProjectTitle;
-        ed.IsModified = false;
-        RemoveRecoveryFile(ed);
-        RecordRecentFile(path);
-        _statusText.Text = $"Proje kaydedildi: {Path.GetFileName(path)} ({DateTime.Now:HH:mm:ss})";
-        return true;
+        finally
+        {
+            SetStatusBusy(false);
+        }
     }
 
     private async Task<bool> ConfirmCloseDesignAsync(SlideEditorView ed)
@@ -675,6 +736,8 @@ public class MainWindow : Window
         var choice = await UiHelpers.ShowChoiceAsync(this, "Otomatik Yedek Kurtarma",
             $"Önceki oturumdan kurtarılabilecek {files.Length} adet otomatik yedek proje bulundu.\nKurtarmak ister misiniz?",
             "Kurtar", "Sil");
+
+        if (choice != "Kurtar" && choice != "Sil") return;
 
         foreach (var f in files)
         {
@@ -753,50 +816,75 @@ public class MainWindow : Window
         return item;
     }
 
-    private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    private bool _cleanedUp;
+
+    private void CleanupBeforeExit()
     {
-        if (!_forceQuit && _bell.Plan.Active && _trayRegistered && _settings.MinimizeToTrayWhenBellActive)
-        {
-            e.Cancel = true;
-            Hide();
-            return;
-        }
-        if (_closingConfirmed) return;
+        if (_cleanedUp) return;
+        _cleanedUp = true;
 
-        var dirtyTabs = _tabs.Items.OfType<TabItem>()
-            .Select(t => t.Content as SlideEditorView)
-            .Where(ed => ed is not null && ed.IsModified)
-            .Cast<SlideEditorView>()
-            .ToList();
-
-        if (dirtyTabs.Count > 0)
-        {
-            e.Cancel = true;
-            foreach (var ed in dirtyTabs)
-            {
-                if (!await ConfirmCloseDesignAsync(ed)) { _forceQuit = false; return; }
-                RemoveRecoveryFile(ed);
-            }
-            _closingConfirmed = true;
-            Close();
-            return;
-        }
-
+        ThemeManager.ThemeChanged -= _themeChangedHandler;
         _autoSaveTimer.Stop();
         _uiStatusTimer.Stop();
 
         foreach (var item in _tabs.Items.OfType<TabItem>())
         {
-            if (item.Content is IDisposable disp) disp.Dispose();
+            if (item.Content is IDisposable disp)
+            {
+                try { disp.Dispose(); } catch { }
+            }
         }
 
-        _bell.Dispose();
-        _audio.Dispose();
+        try { _bell.Dispose(); } catch { }
+        try { _audio.Dispose(); } catch { }
         if (Application.Current is not null && _trayRegistered)
         {
             try { TrayIcon.SetIcons(Application.Current, new TrayIcons()); } catch { }
         }
-        _trayIcon?.Dispose();
+        try { _trayIcon?.Dispose(); } catch { }
+    }
+
+    private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        try
+        {
+            if (!_forceQuit && _bell.Plan.Active && _trayRegistered && _settings.MinimizeToTrayWhenBellActive)
+            {
+                e.Cancel = true;
+                Hide();
+                return;
+            }
+            if (_closingConfirmed)
+            {
+                CleanupBeforeExit();
+                return;
+            }
+
+            var dirtyTabs = _tabs.Items.OfType<TabItem>()
+                .Select(t => t.Content as SlideEditorView)
+                .Where(ed => ed is not null && ed.IsModified)
+                .Cast<SlideEditorView>()
+                .ToList();
+
+            if (dirtyTabs.Count > 0)
+            {
+                e.Cancel = true;
+                foreach (var ed in dirtyTabs)
+                {
+                    if (!await ConfirmCloseDesignAsync(ed)) { _forceQuit = false; return; }
+                    RemoveRecoveryFile(ed);
+                }
+                _closingConfirmed = true;
+                Close();
+                return;
+            }
+
+            CleanupBeforeExit();
+        }
+        catch
+        {
+            CleanupBeforeExit();
+        }
     }
 
     private static string RecentFilesPath => Path.Combine(ProjectSerializer.GetAppDataDirectory(), "recent_files.json");

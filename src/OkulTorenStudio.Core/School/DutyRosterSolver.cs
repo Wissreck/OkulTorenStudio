@@ -144,24 +144,54 @@ public class DutyRosterResult
 
 public static class DutyRosterSolver
 {
+    private static bool IsClosed(DutyTeacherSpec? teacher, int day)
+    {
+        if (teacher?.ClosedDays is null || teacher.ClosedDays.Length == 0) return false;
+        return teacher.ClosedDays[Math.Abs(day) % teacher.ClosedDays.Length];
+    }
+
     public static DutyRosterResult Solve(DutyRosterDataset ds, int seed = 42)
     {
         var rng = new Random(seed);
-        int totalSlots = ds.NumDays * ds.Locations.Count;
-        var assignedCount = ds.Teachers.ToDictionary(t => t.Id, _ => 0);
-        var assignedDays = ds.Teachers.ToDictionary(t => t.Id, _ => new HashSet<int>());
-        var assignedLocs = ds.Teachers.ToDictionary(t => t.Id, _ => new HashSet<string>());
+        int numDays = Math.Clamp(ds.NumDays, 1, 7);
+        int totalSlots = numDays * ds.Locations.Count;
+
+        var uniqueTeachers = new List<DutyTeacherSpec>();
+        var assignedCount = new Dictionary<string, int>(StringComparer.Ordinal);
+        var assignedDays = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
+        var assignedLocs = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var t in ds.Teachers)
+        {
+            if (string.IsNullOrWhiteSpace(t.Id)) continue;
+            if (assignedCount.TryAdd(t.Id, 0))
+            {
+                assignedDays[t.Id] = new HashSet<int>();
+                assignedLocs[t.Id] = new HashSet<string>();
+                uniqueTeachers.Add(t);
+            }
+        }
+
+        int CountOpenDays(DutyTeacherSpec t)
+        {
+            int open = 0;
+            for (int d = 0; d < numDays; d++)
+                if (!IsClosed(t, d)) open++;
+            return open;
+        }
+
         var result = new List<DutyAssignment>();
 
-        for (int d = 0; d < ds.NumDays; d++)
+        for (int d = 0; d < numDays; d++)
         {
             foreach (var loc in ds.Locations)
             {
-                var candidates = ds.Teachers
-                    .Where(t => !t.ClosedDays[d % 7]
+                var candidates = uniqueTeachers
+                    .Where(t => t.WeeklyDuties > 0
+                             && !IsClosed(t, d)
                              && !assignedDays[t.Id].Contains(d)
-                             && assignedCount[t.Id] < Math.Max(1, t.WeeklyDuties))
+                             && assignedCount[t.Id] < t.WeeklyDuties)
                     .OrderBy(t => assignedCount[t.Id])
+                    .ThenBy(t => CountOpenDays(t))
                     .ThenBy(t => assignedLocs[t.Id].Contains(loc) ? 1 : 0)
                     .ThenBy(_ => rng.Next())
                     .ToList();
@@ -198,7 +228,8 @@ public static class DutyRosterSolver
         string locB,
         out string message)
     {
-        if (dayA < 0 || dayA >= ds.NumDays || dayB < 0 || dayB >= ds.NumDays)
+        int numDays = Math.Clamp(ds.NumDays, 1, 7);
+        if (dayA < 0 || dayA >= numDays || dayB < 0 || dayB >= numDays)
         {
             message = "Geçersiz nöbet günü.";
             return false;
@@ -222,7 +253,7 @@ public static class DutyRosterSolver
         {
             err = string.Empty;
             var teacher = ds.Teachers.FirstOrDefault(t => t.Id == item.TeacherId);
-            if (teacher is not null && teacher.ClosedDays[targetDay % 7])
+            if (IsClosed(teacher, targetDay))
             {
                 err = $"{item.TeacherName} öğretmenin seçilen günü kapalı.";
                 return false;
