@@ -14,6 +14,7 @@ using OkulTorenStudio.Core.Ceremony;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Models;
+using OkulTorenStudio.Core.Updates;
 
 namespace OkulTorenStudio.App.Views;
 
@@ -23,6 +24,8 @@ public class MainWindow : Window
     private readonly BellScheduleEngine _bell = new();
     private readonly TabControl _tabs = new();
     private readonly HomeView _homeView = new();
+    private readonly Menu _menuBar = new();
+    private readonly ContextMenu _newTabMenu = new();
     private readonly ComboBox _themeCombo = new() { MinWidth = 178 };
     private readonly TexturedGradientBackdrop _themeBackdrop = new() { IsVisible = false };
     private readonly HarmonicDotLoader _statusLoader = new()
@@ -35,6 +38,7 @@ public class MainWindow : Window
         VerticalAlignment = VerticalAlignment.Center
     };
     private readonly TextBlock _statusText = new() { Text = "Hazır — Otomatik yedekleme etkin (.NET 8)", FontSize = 12, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button _statusUpdateBtn;
     private readonly DispatcherTimer _autoSaveTimer;
     private readonly DispatcherTimer _uiStatusTimer;
     private readonly List<string> _recentFiles = new();
@@ -42,6 +46,7 @@ public class MainWindow : Window
 
     private AppSettings _settings = new();
     private SchoolProfile _schoolProfile = new();
+    private UpdateCheckResult? _latestUpdateCheck;
     private TrayIcon? _trayIcon;
     private bool _trayRegistered;
     private bool _syncingSettings;
@@ -52,7 +57,7 @@ public class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "OkulTorenStudio v2.9.0 (.NET 8)";
+        Title = $"OkulTorenStudio v{AppUpdateService.CurrentVersion} (.NET 8)";
         Width = Program.WindowWidth ?? 1520;
         Height = Program.WindowHeight ?? 910;
         MinWidth = 960;
@@ -69,6 +74,7 @@ public class MainWindow : Window
 
         _settings = AppSettingsStore.Load();
         _schoolProfile = SchoolProfileStore.Load();
+        UiHelpers.DefaultExportDirectory = _settings.LastExportDirectory;
 
         int savedThemeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
         ThemeManager.ApplyTheme((AppTheme)savedThemeIdx);
@@ -112,36 +118,23 @@ public class MainWindow : Window
 
         var root = new DockPanel();
 
-        // 1. TOP MENU BAR
-        var menu = BuildMenuBar();
-        menu[!BackgroundProperty] = menu.GetResourceObservable("RailBgBrush").ToBinding();
-        DockPanel.SetDock(menu, Dock.Top);
-        root.Children.Add(menu);
+        // 1. TOP MENU BAR (dynamically filtered by enabled modules)
+        RebuildMenuBar();
+        _menuBar[!BackgroundProperty] = _menuBar.GetResourceObservable("RailBgBrush").ToBinding();
+        DockPanel.SetDock(_menuBar, Dock.Top);
+        root.Children.Add(_menuBar);
 
-        // 2. SUB-HEADER: "+ Yeni Sekme ▾" & Theme Switcher
+        // 2. SUB-HEADER: "+ Yeni Sekme ▾", "⚙ Ayarlar" & Theme Switcher
         var headerBar = new DockPanel { LastChildFill = false, Margin = new Thickness(10, 4, 10, 2) };
 
         var btnNewTab = UiHelpers.MakeButton("+ Yeni Sekme ▾", "primary");
-        var newTabMenu = new ContextMenu();
-        newTabMenu.ItemsSource = new Control[]
-        {
-            MakeMenuItem("Tören ve Sahne Masası (Operatör Konsolu)", () => OpenCeremonyConsoleTab()),
-            MakeMenuItem("Sunum / Tasarım Sekmesi", () => OpenNewDesignTab(PagePreset.Presentation_16_9)),
-            MakeMenuItem("A4 Afiş / Belge Sekmesi", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş")),
-            MakeMenuItem("Fotoğraf Editörü Sekmesi", () => OpenNewPhotoEditorTab()),
-            MakeMenuItem("Video ve Ses İndirici Sekmesi", () => OpenNewMediaDownloaderTab()),
-            new Separator(),
-            MakeMenuItem("Ders ve Zil Planı Sekmesi", () => OpenNewBellScheduleTab()),
-            MakeMenuItem("Sınıf Ders Programı Sekmesi", () => OpenNewTimetableTab()),
-            MakeMenuItem("Dilekçe Taslağı Sekmesi", () => OpenNewPetitionTab()),
-            MakeMenuItem("Kelebek Sınav Planı Sekmesi", () => OpenNewExamSeatingTab()),
-            MakeMenuItem("Nöbet Çizelgesi Sekmesi", () => OpenNewDutyRosterTab()),
-            MakeMenuItem("QR Kod Oluşturucu Sekmesi", () => OpenNewQrCodeTab()),
-            new Separator(),
-            MakeMenuItem("Okul Profili ve USB Yedekleme", () => OpenSchoolProfileTab())
-        };
-        btnNewTab.Click += (_, _) => newTabMenu.Open(btnNewTab);
+        RebuildNewTabMenu();
+        btnNewTab.Click += (_, _) => _newTabMenu.Open(btnNewTab);
         DockPanel.SetDock(btnNewTab, Dock.Left);
+
+        var btnSettingsHeader = UiHelpers.MakeButton("⚙ Ayarlar", "ghost", () => OpenSettingsTab(SettingsSection.General));
+        btnSettingsHeader.Margin = new Thickness(6, 0, 0, 0);
+        DockPanel.SetDock(btnSettingsHeader, Dock.Left);
 
         _syncingSettings = true;
         for (int i = 0; i <= ThemeManager.MaxThemeIndex; i++)
@@ -155,24 +148,36 @@ public class MainWindow : Window
             ThemeManager.ApplyTheme((AppTheme)_themeCombo.SelectedIndex);
             _settings.ThemeIndex = _themeCombo.SelectedIndex;
             AppSettingsStore.Save(_settings);
+            SyncOpenSettingsViews();
         };
         DockPanel.SetDock(_themeCombo, Dock.Right);
 
         headerBar.Children.Add(btnNewTab);
+        headerBar.Children.Add(btnSettingsHeader);
         headerBar.Children.Add(_themeCombo);
         DockPanel.SetDock(headerBar, Dock.Top);
         root.Children.Add(headerBar);
 
-        // 3. STATUS BAR
+        // 3. STATUS BAR (includes optional unobtrusive update notification pill)
+        _statusUpdateBtn = UiHelpers.MakeButton("🔔 Güncelleme Var", "primary", () => OpenSettingsTab(SettingsSection.Updates));
+        _statusUpdateBtn.Padding = new Thickness(9, 2);
+        _statusUpdateBtn.FontSize = 11;
+        _statusUpdateBtn.IsVisible = false;
+
+        var statusBarInner = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(_statusUpdateBtn, Dock.Right);
+        statusBarInner.Children.Add(_statusUpdateBtn);
+        statusBarInner.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Children = { _statusLoader, _statusText }
+        });
+
         var statusBar = new Border
         {
             Padding = new Thickness(14, 5),
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                Children = { _statusLoader, _statusText }
-            }
+            Child = statusBarInner
         };
         statusBar[!BackgroundProperty] = statusBar.GetResourceObservable("RailBgBrush").ToBinding();
         DockPanel.SetDock(statusBar, Dock.Bottom);
@@ -187,8 +192,9 @@ public class MainWindow : Window
         hostGrid.Children.Add(root);
         Content = hostGrid;
 
-        // Wire HomeView events
+        // Wire HomeView events & apply dynamic settings
         _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
+        _homeView.ApplySettings(_settings);
         _homeView.RoleFilterChanged += role =>
         {
             _settings.RoleFilter = role;
@@ -200,7 +206,15 @@ public class MainWindow : Window
             if (idx >= 0 && idx < _themeCombo.Items.Count)
                 _themeCombo.SelectedIndex = idx;
         };
-        _homeView.OpenSchoolProfileRequested += () => OpenSchoolProfileTab();
+        _homeView.OpenSettingsRequested += () => OpenSettingsTab(SettingsSection.General);
+        _homeView.OpenUpdatesRequested += () => OpenSettingsTab(SettingsSection.Updates);
+        _homeView.DismissUpdateRequested += ver =>
+        {
+            _settings.SkippedUpdateVersion = ver;
+            _statusUpdateBtn.IsVisible = false;
+            AppSettingsStore.Save(_settings);
+        };
+        _homeView.OpenSchoolProfileRequested += () => OpenSettingsTab(SettingsSection.SchoolProfile);
         _homeView.OpenExternalFileRequested += () => _ = OpenExternalFileDialogAsync();
         _homeView.OpenProjectRequested += () => _ = OpenProjectDialogAsync();
         _homeView.OpenRecentFileRequested += p => _ = OpenFileByPathAsync(p);
@@ -233,10 +247,11 @@ public class MainWindow : Window
             }
         };
 
-        // 60s Auto-Save Crash Recovery Timer
-        _autoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        // Auto-Save Crash Recovery Timer (configurable via Settings)
+        int autoSaveSecs = _settings.AutoSaveIntervalSeconds;
+        _autoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(autoSaveSecs > 0 ? autoSaveSecs : 60) };
         _autoSaveTimer.Tick += (_, _) => PerformAutoSaveBackup();
-        _autoSaveTimer.Start();
+        if (autoSaveSecs > 0) _autoSaveTimer.Start();
 
         // 1s Live Status Strip + Tray Tooltip Timer
         _uiStatusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -253,6 +268,12 @@ public class MainWindow : Window
             {
                 if (Program.WindowWidth is null && Program.WindowHeight is null)
                 {
+                    if (_settings.RememberWindowBounds && _settings.SavedWindowWidth >= 640 && _settings.SavedWindowHeight >= 480)
+                    {
+                        Width = _settings.SavedWindowWidth;
+                        Height = _settings.SavedWindowHeight;
+                    }
+
                     var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
                     if (screen is not null && screen.WorkingArea.Width > 0 && screen.WorkingArea.Height > 0)
                     {
@@ -282,16 +303,34 @@ public class MainWindow : Window
                     return;
                 }
 
+                if (!_settings.FirstRunCompleted)
+                {
+                    await FirstRunSetupDialog.ShowAsync(this, _settings, _schoolProfile);
+                    _schoolProfile = SchoolProfileStore.Load();
+                    ApplyAppSettings(_settings, saveToDisk: false);
+                    RefreshLiveStatus();
+                }
+
                 await CheckAutoSaveRecoveryAsync();
 
                 if (!string.IsNullOrEmpty(Program.StartupFilePath))
                 {
                     await OpenFileByPathAsync(Program.StartupFilePath);
                 }
+                else if (AppModuleCatalog.TryParseId(_settings.StartupPage, out var startMod)
+                         && AppModuleCatalog.IsEnabled(_settings, startMod))
+                {
+                    OpenModuleById(startMod);
+                }
 
                 if (Program.StartMinimizedToTray && _trayRegistered && _bell.Plan.Active)
                 {
                     Hide();
+                }
+
+                if (_settings.CheckUpdatesOnStartup)
+                {
+                    _ = RunStartupUpdateCheckAsync();
                 }
             }
             catch (Exception ex)
@@ -310,23 +349,29 @@ public class MainWindow : Window
         _themeBackdrop.IsVisible = preset != TexturedGradientPreset.None;
     }
 
-    private Menu BuildMenuBar()
+    private void RebuildMenuBar()
     {
-        var fileMenu = new MenuItem { Header = "_Dosya" };
-        fileMenu.ItemsSource = new Control[]
-        {
-            MakeMenuItem("Tören ve Sahne Masası", () => OpenCeremonyConsoleTab()),
-            MakeMenuItem("Yeni Sunum / Tasarım", () => OpenNewDesignTab(PagePreset.Presentation_16_9)),
-            MakeMenuItem("Yeni A4 Afiş / Belge", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş")),
-            MakeMenuItem("Fotoğraf Editörü", () => OpenNewPhotoEditorTab()),
-            MakeMenuItem("Video ve Ses İndirici", () => OpenNewMediaDownloaderTab()),
-            new Separator(),
-            MakeMenuItem("Dosya Aç (PPTX / Görsel / .toren / .torenpak)...", () => _ = OpenExternalFileDialogAsync()),
-            MakeMenuItem("Projeyi Kaydet (Ctrl+S)", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, false); }),
-            MakeMenuItem("Projeyi Farklı Kaydet (Ctrl+Shift+S)...", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, true); }),
-            new Separator(),
-            MakeMenuItem("Tamamen Çıkış", () => { _forceQuit = true; Close(); })
-        };
+        var fileItems = new List<Control>();
+        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.CeremonyConsole))
+            fileItems.Add(MakeMenuItem("Tören ve Sahne Masası", () => OpenCeremonyConsoleTab()));
+        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.Presentation))
+            fileItems.Add(MakeMenuItem("Yeni Sunum / Tasarım", () => OpenNewDesignTab(PagePreset.Presentation_16_9)));
+        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.PosterA4))
+            fileItems.Add(MakeMenuItem("Yeni A4 Afiş / Belge", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş")));
+        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.PhotoEditor))
+            fileItems.Add(MakeMenuItem("Fotoğraf Editörü", () => OpenNewPhotoEditorTab()));
+        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.MediaDownloader))
+            fileItems.Add(MakeMenuItem("Video ve Ses İndirici", () => OpenNewMediaDownloaderTab()));
+        if (fileItems.Count > 0)
+            fileItems.Add(new Separator());
+
+        fileItems.Add(MakeMenuItem("Dosya Aç (PPTX / Görsel / .toren / .torenpak)...", () => _ = OpenExternalFileDialogAsync()));
+        fileItems.Add(MakeMenuItem("Projeyi Kaydet (Ctrl+S)", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, false); }));
+        fileItems.Add(MakeMenuItem("Projeyi Farklı Kaydet (Ctrl+Shift+S)...", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, true); }));
+        fileItems.Add(new Separator());
+        fileItems.Add(MakeMenuItem("Tamamen Çıkış", () => { _forceQuit = true; Close(); }));
+
+        var fileMenu = new MenuItem { Header = "_Dosya", ItemsSource = fileItems };
 
         var themeMenu = new MenuItem { Header = "_Tema" };
         themeMenu.ItemsSource = Enum.GetValues<AppTheme>().Select(t => MakeMenuItem(ThemeManager.GetDisplayName(t), () =>
@@ -334,23 +379,177 @@ public class MainWindow : Window
             _themeCombo.SelectedIndex = (int)t;
         })).ToList();
 
-        var presMenu = new MenuItem { Header = "_Sunum" };
-        presMenu.ItemsSource = new[]
-        {
-            MakeMenuItem("Tören ve Sahne Masasını Aç", () => OpenCeremonyConsoleTab()),
-            MakeMenuItem("Sunumu Başlat (F5)", () => { if (ActiveDesignView() is { } ed) LaunchPresentation(ed, ed.CurrentSlideIndex); })
-        };
+        var presItems = new List<Control>();
+        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.CeremonyConsole))
+            presItems.Add(MakeMenuItem("Tören ve Sahne Masasını Aç", () => OpenCeremonyConsoleTab()));
+        presItems.Add(MakeMenuItem("Sunumu Başlat (F5)", () => { if (ActiveDesignView() is { } ed) LaunchPresentation(ed, ed.CurrentSlideIndex); }));
+        var presMenu = new MenuItem { Header = "_Sunum", ItemsSource = presItems };
 
-        var settingsMenu = new MenuItem { Header = "_Ayarlar" };
-        settingsMenu.ItemsSource = new Control[]
+        var settingsItems = new List<Control>
         {
-            MakeMenuItem("Okul Profili ve Logo", () => OpenSchoolProfileTab()),
-            MakeMenuItem("Taşınabilir Mod / USB Yedekleme", () => OpenSchoolProfileTab()),
+            MakeMenuItem("⚙ Ayarlar Merkezi", () => OpenSettingsTab(SettingsSection.General)),
+            MakeMenuItem("🧩 Modülleri Yönet", () => OpenSettingsTab(SettingsSection.Modules)),
+            MakeMenuItem("🏫 Okul Profili ve Logo", () => OpenSettingsTab(SettingsSection.SchoolProfile)),
+            MakeMenuItem("💾 Depolama, USB Yedek & Araçlar", () => OpenSettingsTab(SettingsSection.StorageTools)),
+            MakeMenuItem("🔄 Güncellemeleri Denetle", () => OpenSettingsTab(SettingsSection.Updates)),
             new Separator(),
-            MakeMenuItem("Ders ve Zil Planı", () => OpenNewBellScheduleTab())
+            MakeMenuItem("🪄 İlk Kurulum Sihirbazı...", () => _ = RerunSetupWizardAsync())
         };
+        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.BellSchedule))
+        {
+            settingsItems.Add(new Separator());
+            settingsItems.Add(MakeMenuItem("Ders ve Zil Planı", () => OpenNewBellScheduleTab()));
+        }
+        var settingsMenu = new MenuItem { Header = "_Ayarlar", ItemsSource = settingsItems };
 
-        return new Menu { ItemsSource = new[] { fileMenu, themeMenu, presMenu, settingsMenu } };
+        _menuBar.ItemsSource = new[] { fileMenu, themeMenu, presMenu, settingsMenu };
+    }
+
+    private void RebuildNewTabMenu()
+    {
+        var items = new List<Control>();
+
+        void AddIfEnabled(AppModuleId id, string label, Action open)
+        {
+            if (AppModuleCatalog.IsEnabled(_settings, id))
+                items.Add(MakeMenuItem(label, open));
+        }
+
+        AddIfEnabled(AppModuleId.CeremonyConsole, "Tören ve Sahne Masası (Operatör Konsolu)", () => OpenCeremonyConsoleTab());
+        AddIfEnabled(AppModuleId.Presentation, "Sunum / Tasarım Sekmesi", () => OpenNewDesignTab(PagePreset.Presentation_16_9));
+        AddIfEnabled(AppModuleId.PosterA4, "A4 Afiş / Belge Sekmesi", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş"));
+        AddIfEnabled(AppModuleId.PhotoEditor, "Fotoğraf Editörü Sekmesi", () => OpenNewPhotoEditorTab());
+        AddIfEnabled(AppModuleId.MediaDownloader, "Video ve Ses İndirici Sekmesi", () => OpenNewMediaDownloaderTab());
+
+        int firstGroupCount = items.Count;
+        int secondGroupStart = items.Count;
+        AddIfEnabled(AppModuleId.BellSchedule, "Ders ve Zil Planı Sekmesi", () => OpenNewBellScheduleTab());
+        AddIfEnabled(AppModuleId.Timetable, "Sınıf Ders Programı Sekmesi", () => OpenNewTimetableTab());
+        AddIfEnabled(AppModuleId.Petition, "Dilekçe Taslağı Sekmesi", () => OpenNewPetitionTab());
+        AddIfEnabled(AppModuleId.ExamSeating, "Kelebek Sınav Planı Sekmesi", () => OpenNewExamSeatingTab());
+        AddIfEnabled(AppModuleId.DutyRoster, "Nöbet Çizelgesi Sekmesi", () => OpenNewDutyRosterTab());
+        AddIfEnabled(AppModuleId.QrCode, "QR Kod Oluşturucu Sekmesi", () => OpenNewQrCodeTab());
+
+        if (firstGroupCount > 0 && items.Count > secondGroupStart)
+            items.Insert(firstGroupCount, new Separator());
+
+        if (items.Count > 0)
+            items.Add(new Separator());
+
+        items.Add(MakeMenuItem("⚙ Ayarlar Merkezi", () => OpenSettingsTab(SettingsSection.General)));
+        items.Add(MakeMenuItem("🔄 Güncelleme Kontrolü", () => OpenSettingsTab(SettingsSection.Updates)));
+
+        _newTabMenu.ItemsSource = items;
+    }
+
+    private void ApplyAppSettings(AppSettings updated, bool saveToDisk = true)
+    {
+        _settings = updated.Clone();
+        if (saveToDisk)
+            AppSettingsStore.Save(_settings);
+
+        UiHelpers.DefaultExportDirectory = _settings.LastExportDirectory;
+
+        int themeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
+        _syncingSettings = true;
+        if (_themeCombo.SelectedIndex != themeIdx)
+            _themeCombo.SelectedIndex = themeIdx;
+        _syncingSettings = false;
+        ThemeManager.ApplyTheme((AppTheme)themeIdx);
+
+        _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
+        _homeView.ApplySettings(_settings);
+        RebuildNewTabMenu();
+        RebuildMenuBar();
+
+        if (_settings.AutoSaveIntervalSeconds <= 0)
+        {
+            _autoSaveTimer.Stop();
+        }
+        else
+        {
+            _autoSaveTimer.Interval = TimeSpan.FromSeconds(_settings.AutoSaveIntervalSeconds);
+            _autoSaveTimer.Start();
+        }
+
+        SyncOpenSettingsViews();
+    }
+
+    private void SyncOpenSettingsViews()
+    {
+        foreach (var item in _tabs.Items.OfType<TabItem>())
+        {
+            if (item.Content is SettingsView sv)
+                sv.SyncSettings(_settings);
+        }
+    }
+
+    private async Task RunStartupUpdateCheckAsync()
+    {
+        try
+        {
+            var res = await AppUpdateService.CheckForUpdateAsync();
+            if (!res.Success || !res.HasUpdate) return;
+            _latestUpdateCheck = res;
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                foreach (var item in _tabs.Items.OfType<TabItem>())
+                {
+                    if (item.Content is SettingsView sv)
+                        sv.SetUpdateCheckResult(res);
+                }
+
+                if (!string.Equals(_settings.SkippedUpdateVersion, res.LatestVersion, StringComparison.OrdinalIgnoreCase))
+                {
+                    _homeView.ShowUpdateBanner(res.LatestVersion);
+                    _statusUpdateBtn.Content = $"🔔 v{res.LatestVersion} Mevcut";
+                    _statusUpdateBtn.IsVisible = true;
+                }
+            });
+        }
+        catch { }
+    }
+
+    private async Task RerunSetupWizardAsync()
+    {
+        try
+        {
+            if (await FirstRunSetupDialog.ShowAsync(this, _settings, _schoolProfile))
+            {
+                _schoolProfile = SchoolProfileStore.Load();
+                ApplyAppSettings(_settings, saveToDisk: false);
+                RefreshLiveStatus();
+                foreach (var item in _tabs.Items.OfType<TabItem>())
+                {
+                    if (item.Content is SettingsView sv)
+                        sv.ReloadFromDisk(_settings);
+                }
+                _statusText.Text = "Kurulum sihirbazı ayarları uygulandı.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = "Kurulum sihirbazı hatası: " + ex.Message;
+        }
+    }
+
+    private void OpenModuleById(AppModuleId id)
+    {
+        switch (id)
+        {
+            case AppModuleId.CeremonyConsole: OpenCeremonyConsoleTab(); break;
+            case AppModuleId.Presentation: OpenNewDesignTab(PagePreset.Presentation_16_9); break;
+            case AppModuleId.PosterA4: OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş"); break;
+            case AppModuleId.PhotoEditor: OpenNewPhotoEditorTab(); break;
+            case AppModuleId.MediaDownloader: OpenNewMediaDownloaderTab(); break;
+            case AppModuleId.BellSchedule: OpenNewBellScheduleTab(); break;
+            case AppModuleId.Timetable: OpenNewTimetableTab(); break;
+            case AppModuleId.Petition: OpenNewPetitionTab(); break;
+            case AppModuleId.ExamSeating: OpenNewExamSeatingTab(); break;
+            case AppModuleId.DutyRoster: OpenNewDutyRosterTab(); break;
+            case AppModuleId.QrCode: OpenNewQrCodeTab(); break;
+        }
     }
 
     private static MenuItem MakeMenuItem(string header, Action onClick)
@@ -472,12 +671,25 @@ public class MainWindow : Window
         return v;
     }
 
-    public SchoolProfileView OpenSchoolProfileTab()
+    public SettingsView OpenSettingsTab(SettingsSection initialSection = SettingsSection.General)
     {
         foreach (var item in _tabs.Items.OfType<TabItem>())
-            if (item.Content is SchoolProfileView existing) { _tabs.SelectedItem = item; return existing; }
+        {
+            if (item.Content is SettingsView existing)
+            {
+                existing.SelectSection(initialSection);
+                if (_latestUpdateCheck is not null)
+                    existing.SetUpdateCheckResult(_latestUpdateCheck);
+                _tabs.SelectedItem = item;
+                return existing;
+            }
+        }
 
-        var v = new SchoolProfileView();
+        var v = new SettingsView(_settings, initialSection);
+        if (_latestUpdateCheck is not null)
+            v.SetUpdateCheckResult(_latestUpdateCheck);
+
+        v.SettingsChanged += updated => ApplyAppSettings(updated, saveToDisk: false);
         v.ProfileSaved += profile =>
         {
             _schoolProfile = profile;
@@ -490,10 +702,19 @@ public class MainWindow : Window
             _statusText.Text = "Taşınabilir (USB) veri modu etkinleştirildi.";
         };
         v.BackupRestored += OnBackupRestored;
+        v.RerunSetupWizardRequested += () => _ = RerunSetupWizardAsync();
+        v.RestartForUpdateRequested += () =>
+        {
+            _forceQuit = true;
+            _closingConfirmed = true;
+            Close();
+        };
 
-        AddClosableTab("Okul Profili & Yedek", v);
+        AddClosableTab("⚙ Ayarlar", v);
         return v;
     }
+
+    public SettingsView OpenSchoolProfileTab() => OpenSettingsTab(SettingsSection.SchoolProfile);
 
     private void OnBackupRestored()
     {
@@ -503,16 +724,12 @@ public class MainWindow : Window
         _bell.Plan.EnsureInitializedWithDefaults();
         _audio.VolumePercent = _bell.Plan.VolumePercent;
 
-        int themeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
-        _syncingSettings = true;
-        _themeCombo.SelectedIndex = themeIdx;
-        _syncingSettings = false;
-        ThemeManager.ApplyTheme((AppTheme)themeIdx);
-        _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
+        ApplyAppSettings(_settings, saveToDisk: false);
 
         foreach (var item in _tabs.Items.OfType<TabItem>())
         {
             if (item.Content is BellScheduleView bv) bv.ReloadFromEngine();
+            else if (item.Content is SettingsView sv) sv.ReloadFromDisk(_settings);
         }
 
         LoadRecentFiles();
@@ -712,7 +929,7 @@ public class MainWindow : Window
 
     private async Task<bool> ConfirmCloseDesignAsync(SlideEditorView ed)
     {
-        if (!ed.IsModified) return true;
+        if (!ed.IsModified || !_settings.ConfirmUnsavedOnClose) return true;
         SelectTabFor(ed);
         var choice = await UiHelpers.ShowChoiceAsync(this, "Kaydedilmemiş Değişiklikler",
             $"“{ed.BaseTabTitle}” projesinde kaydedilmemiş değişiklikler var.\nKapatmadan önce kaydetmek ister misiniz?",
@@ -758,20 +975,18 @@ public class MainWindow : Window
     private async Task CheckAutoSaveRecoveryAsync()
     {
         var dir = ProjectSerializer.GetAutoSaveDirectory();
-        var files = Directory.GetFiles(dir, "*.toren");
+        var files = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.toren") : Array.Empty<string>();
         if (files.Length == 0) return;
 
-        var choice = await UiHelpers.ShowChoiceAsync(this, "Otomatik Yedek Kurtarma",
-            $"Önceki oturumdan kurtarılabilecek {files.Length} adet otomatik yedek proje bulundu.\nKurtarmak ister misiniz?",
-            "Kurtar", "Sil");
-
-        if (choice != "Kurtar" && choice != "Sil") return;
+        var choice = await UiHelpers.ShowChoiceAsync(this, "Otomatik Kurtarma",
+            $"Önceki oturumdan kaydedilmemiş {files.Length} adet çalışma bulundu.\nKurtarmak ister misiniz?",
+            "Kurtar", "Eskileri Sil");
 
         foreach (var f in files)
         {
             if (choice == "Kurtar" && ProjectSerializer.LoadProject(f, out var proj, out _))
             {
-                var ed = OpenNewDesignTab(proj.PagePreset, proj.ProjectTitle + " (Kurtarılan)");
+                var ed = OpenNewDesignTab(proj.PagePreset, proj.ProjectTitle + " (Kurtarıldı)");
                 ed.SetSlides(proj.Slides, markModified: true);
             }
             try { File.Delete(f); } catch { }
@@ -814,6 +1029,7 @@ public class MainWindow : Window
                         CreateNativeItem("Uygulamayı Göster", RestoreFromTray),
                         CreateNativeItem("Ders ve Zil Planı", () => { RestoreFromTray(); OpenNewBellScheduleTab(); }),
                         CreateNativeItem("Sesi Durdur", () => _audio.StopAll()),
+                        CreateNativeItem("Ayarlar", () => { RestoreFromTray(); OpenSettingsTab(SettingsSection.General); }),
                         new NativeMenuItemSeparator(),
                         CreateNativeItem("Tamamen Çıkış", () => { _forceQuit = true; Close(); })
                     }
@@ -850,6 +1066,21 @@ public class MainWindow : Window
     {
         if (_cleanedUp) return;
         _cleanedUp = true;
+
+        try
+        {
+            if (string.IsNullOrEmpty(Program.ScreenshotOutDir)
+                && _settings.RememberWindowBounds
+                && WindowState == WindowState.Normal
+                && Bounds.Width >= 640
+                && Bounds.Height >= 480)
+            {
+                _settings.SavedWindowWidth = (int)Math.Round(Bounds.Width);
+                _settings.SavedWindowHeight = (int)Math.Round(Bounds.Height);
+                AppSettingsStore.Save(_settings);
+            }
+        }
+        catch { }
 
         ThemeManager.ThemeChanged -= _themeChangedHandler;
         _autoSaveTimer.Stop();
@@ -888,23 +1119,26 @@ public class MainWindow : Window
                 return;
             }
 
-            var dirtyTabs = _tabs.Items.OfType<TabItem>()
-                .Select(t => t.Content as SlideEditorView)
-                .Where(ed => ed is not null && ed.IsModified)
-                .Cast<SlideEditorView>()
-                .ToList();
-
-            if (dirtyTabs.Count > 0)
+            if (_settings.ConfirmUnsavedOnClose)
             {
-                e.Cancel = true;
-                foreach (var ed in dirtyTabs)
+                var dirtyTabs = _tabs.Items.OfType<TabItem>()
+                    .Select(t => t.Content as SlideEditorView)
+                    .Where(ed => ed is not null && ed.IsModified)
+                    .Cast<SlideEditorView>()
+                    .ToList();
+
+                if (dirtyTabs.Count > 0)
                 {
-                    if (!await ConfirmCloseDesignAsync(ed)) { _forceQuit = false; return; }
-                    RemoveRecoveryFile(ed);
+                    e.Cancel = true;
+                    foreach (var ed in dirtyTabs)
+                    {
+                        if (!await ConfirmCloseDesignAsync(ed)) { _forceQuit = false; return; }
+                        RemoveRecoveryFile(ed);
+                    }
+                    _closingConfirmed = true;
+                    Close();
+                    return;
                 }
-                _closingConfirmed = true;
-                Close();
-                return;
             }
 
             CleanupBeforeExit();
@@ -981,6 +1215,14 @@ public class MainWindow : Window
         OpenNewBellScheduleTab();
         await Task.Delay(450);
         SaveWindowPng(Path.Combine(outDir, "07_zil.png"));
+
+        var settingsTab = OpenSettingsTab(SettingsSection.Modules);
+        await Task.Delay(400);
+        SaveWindowPng(Path.Combine(outDir, "08_ayarlar.png"));
+
+        settingsTab.SelectSection(SettingsSection.Updates);
+        await Task.Delay(350);
+        SaveWindowPng(Path.Combine(outDir, "09_ayarlar_guncelleme.png"));
 
         _themeCombo.SelectedIndex = (int)AppTheme.AuroraField;
         SelectTabFor(ed);

@@ -19,6 +19,9 @@ public class HomeView : UserControl
     public event Action<string>? OpenRecentFileRequested;
     public event Action? ClearRecentFilesRequested;
     public event Action? OpenSchoolProfileRequested;
+    public event Action? OpenSettingsRequested;
+    public event Action? OpenUpdatesRequested;
+    public event Action<string>? DismissUpdateRequested;
     public event Action<string>? RoleFilterChanged;
     public event Action<AppTheme>? ThemeSelectedRequested;
 
@@ -42,6 +45,10 @@ public class HomeView : UserControl
     private readonly Border _modePill;
     private readonly TextBlock _modePillText = new() { Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11 };
 
+    private readonly Border _updateBanner;
+    private readonly TextBlock _updateBannerText = new() { FontWeight = FontWeight.SemiBold, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+    private string _pendingUpdateVersion = string.Empty;
+
     private readonly Button _btnRoleAll;
     private readonly Button _btnRoleAuditorium;
     private readonly Button _btnRoleAdmin;
@@ -61,8 +68,15 @@ public class HomeView : UserControl
     private bool _loaderFollowsTheme;
     private Action<AppTheme>? _themeSyncHandler;
 
+    private readonly Control _themeShowcaseCard;
+    private readonly Control _recentCard;
     private readonly StackPanel _designSection;
+    private readonly StackPanel _designCardsHost = new() { Spacing = 6 };
     private readonly StackPanel _schoolSection;
+    private readonly Grid _schoolCardsHost = new();
+    private readonly Border _emptyModulesCard;
+
+    private AppSettings _currentSettings = new();
     private string _roleFilter = "All";
 
     public HomeView()
@@ -80,6 +94,32 @@ public class HomeView : UserControl
             Spacing = 14,
             HorizontalAlignment = HorizontalAlignment.Center
         };
+
+        // 0. Unobtrusive Update Banner (hidden until a newer GitHub version is found)
+        var btnGoUpdate = UiHelpers.MakeButton("Güncellemeye Git", "primary", () => OpenUpdatesRequested?.Invoke());
+        btnGoUpdate.Padding = new Thickness(10, 4);
+        var btnDismissUpdate = UiHelpers.MakeButton("✕", "ghost");
+        btnDismissUpdate.Padding = new Thickness(7, 4);
+
+        _updateBanner = new Border
+        {
+            IsVisible = false,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 8),
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(Color.Parse("#EFF6FF")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#93C5FD")),
+            Child = UiHelpers.CreateResponsiveBar(
+                _updateBannerText.Also(t => t.Foreground = new SolidColorBrush(Color.Parse("#1E3A8A"))),
+                UiHelpers.MakeWrapRow(6, 0, btnGoUpdate, btnDismissUpdate))
+        };
+        btnDismissUpdate.Click += (_, _) =>
+        {
+            _updateBanner.IsVisible = false;
+            if (!string.IsNullOrEmpty(_pendingUpdateVersion))
+                DismissUpdateRequested?.Invoke(_pendingUpdateVersion);
+        };
+        rootCol.Children.Add(_updateBanner);
 
         // 1. Hero Card
         var heroGrid = new Grid
@@ -127,7 +167,7 @@ public class HomeView : UserControl
         heroGrid.Children.AddRange(new Control[] { logo, heroText, btnOpen, btnProj });
         rootCol.Children.Add(UiHelpers.CreateCard(heroGrid, 18));
 
-        // 2. Live Status Strip (School Profile + Bell Countdown + Portable Mode + Role Filter)
+        // 2. Live Status Strip (School Profile + Bell Countdown + Portable Mode + Role Filter + Settings)
         _modePillText.Text = "Standart Mod";
         _modePill = new Border
         {
@@ -157,81 +197,46 @@ public class HomeView : UserControl
         _btnRoleAll = UiHelpers.MakeButton("Tümü", "primary", () => SetRoleFilter("All", raiseEvent: true));
         _btnRoleAuditorium = UiHelpers.MakeButton("Konferans Salonu", null, () => SetRoleFilter("Auditorium", raiseEvent: true));
         _btnRoleAdmin = UiHelpers.MakeButton("Okul İdaresi", null, () => SetRoleFilter("Admin", raiseEvent: true));
-        var btnProfileShortcut = UiHelpers.MakeButton("Okul Profili & Yedek", null, () => OpenSchoolProfileRequested?.Invoke());
+        var btnSettingsShortcut = UiHelpers.MakeButton("⚙ Ayarlar", null, () => (OpenSettingsRequested ?? OpenSchoolProfileRequested)?.Invoke());
 
-        var statusRight = UiHelpers.MakeWrapRow(6, 4, _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin, btnProfileShortcut);
+        var statusRight = UiHelpers.MakeWrapRow(6, 4, _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin, btnSettingsShortcut);
         var statusBar = UiHelpers.CreateResponsiveBar(statusLeft, statusRight);
         rootCol.Children.Add(UiHelpers.CreateCard(statusBar, 14));
 
         // 2b. Textured Gradient Themes & Harmonic Loader Showcase
-        rootCol.Children.Add(BuildTexturedThemeAndLoaderCard());
+        _themeShowcaseCard = BuildTexturedThemeAndLoaderCard();
+        rootCol.Children.Add(_themeShowcaseCard);
 
-        // 3. TASARIM VE MEDYA (KONFERANS SALONU)
-        var ceremonyHeroCard = MakeActionCard("SAHNE", "#0F766E", "Tören ve Sahne Masası (Çift Ekran Operatör Konsolu)",
-            "Projeksiyon + operatör ekranı, sıralı tören akışı (slayt, gömülü video, Saygı Duruşu & İstiklal Marşı), alt yazı (KJ), prompter ve çift kanallı ses mikseri.",
-            "Masayı Aç", () => NewCeremonyConsoleRequested?.Invoke());
-
-        var designGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto")
-        };
-        AddCard(designGrid, 0, 0, MakeActionCard("16:9", "#2563EB", "Yeni Sunum / Tasarım",
-            "PowerPoint (PPTX), görsel ve şekil destekli slaytlar oluşturun ve tam ekranda sunun.",
-            "Oluştur", () => NewPresentationRequested?.Invoke()));
-        AddCard(designGrid, 0, 1, MakeActionCard("A4", "#7C3AED", "A4 Afiş / Belge",
-            "Duyuru, pano ve baskıya hazır yüksek çözünürlüklü A4 afişler tasarlayın.",
-            "Oluştur", () => NewPosterA4Requested?.Invoke()));
-        AddCard(designGrid, 1, 0, MakeActionCard("FOTO", "#0284C7", "Fotoğraf Editörü",
-            "Işık, kontrast, filtre ayarı, döndürme ve tek tıkla şeffaf arka plan silme.",
-            "Aç", () => NewPhotoEditorRequested?.Invoke()));
-        AddCard(designGrid, 1, 1, MakeActionCard("MP4", "#E11D48", "Video / Ses İndirici",
-            "Video bağlantısını yapıştırın; 1080p'ye kadar MP4 veya MP3/M4A/WAV indirin.",
-            "İndir", () => NewMediaDownloaderRequested?.Invoke()));
-
+        // 3. Dynamic Module Sections
         _designSection = new StackPanel
         {
             Spacing = 6,
-            Children = { UiHelpers.SectionTitle("TASARIM VE MEDYA (KONFERANS SALONU)"), ceremonyHeroCard, designGrid }
+            Children = { UiHelpers.SectionTitle("TASARIM VE MEDYA (KONFERANS SALONU)"), _designCardsHost }
         };
         rootCol.Children.Add(_designSection);
-
-        // 4. OKUL YÖNETİMİ VE PLANLAMA (OKUL İDARESİ)
-        var schoolGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto")
-        };
-        AddCard(schoolGrid, 0, 0, MakeActionCard("ZİL", "#D97706", "Ders ve Zil Planı",
-            "Çoklu profil, öğretmen zili, özel marş saatleri ve sistem tepsisi desteği.",
-            "Planla", () => NewBellScheduleRequested?.Invoke()));
-        AddCard(schoolGrid, 0, 1, MakeActionCard("PROG", "#059669", "Sınıf Ders Programı",
-            "Öğretmen kısıtları ve blok derslerle çakışmasız otomatik ders dağıtım algoritması.",
-            "Hazırla", () => NewTimetableRequested?.Invoke()));
-        AddCard(schoolGrid, 0, 2, MakeActionCard("DİL", "#DC2626", "Dilekçe Taslağı",
-            "Kurum bilgileriyle otomatik dolan dilekçe taslakları ve resmi A4 PDF.",
-            "Hazırla", () => NewPetitionRequested?.Invoke()));
-        AddCard(schoolGrid, 1, 0, MakeActionCard("SNV", "#0284C7", "Kelebek Sınav Planı",
-            "Ortak sınavlarda aynı sınıfları yan yana getirmeden salon oturma planı ve PDF.",
-            "Dağıt", () => NewExamSeatingRequested?.Invoke()));
-        AddCard(schoolGrid, 1, 1, MakeActionCard("NBT", "#4F46E5", "Nöbet Çizelgesi",
-            "Kat/bahçe nöbet yerleri ve kapalı gün kısıtlarıyla adaletli haftalık nöbet dağıtımı.",
-            "Dağıt", () => NewDutyRosterRequested?.Invoke()));
-        AddCard(schoolGrid, 1, 2, MakeActionCard("QR", "#0D9488", "QR Kod Oluşturucu",
-            "Web bağlantısı, okul Wi-Fi veya duyurular için çevrimdışı PNG/SVG QR kod üretin.",
-            "Oluştur", () => NewQrCodeRequested?.Invoke()));
-        AddCard(schoolGrid, 2, 0, MakeActionCard("OKL", "#334155", "Okul Profili & USB Yedek",
-            "Okul adı, logo, müdür bilgileri, taşınabilir USB modu, ZIP yedek ve otomatik başlatma.",
-            "Ayarla", () => OpenSchoolProfileRequested?.Invoke()));
 
         _schoolSection = new StackPanel
         {
             Spacing = 6,
-            Children = { UiHelpers.SectionTitle("OKUL YÖNETİMİ VE PLANLAMA (OKUL İDARESİ)"), schoolGrid }
+            Children = { UiHelpers.SectionTitle("OKUL YÖNETİMİ VE PLANLAMA (OKUL İDARESİ)"), _schoolCardsHost }
         };
         rootCol.Children.Add(_schoolSection);
 
-        // 5. SON AÇILAN DOSYALAR
+        _emptyModulesCard = UiHelpers.CreateCard(new StackPanel
+        {
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Ana Menüde Gösterilecek Modül Seçilmedi", FontWeight = FontWeight.Bold, FontSize = 14, HorizontalAlignment = HorizontalAlignment.Center },
+                new TextBlock { Text = "Ayarlar'dan kullanmak istediğiniz modülleri tek tıkla etkinleştirebilirsiniz.", Classes = { "muted" }, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center },
+                UiHelpers.MakeButton("⚙ Modülleri Seç (Ayarlar)", "primary", () => OpenSettingsRequested?.Invoke()).Also(b => b.HorizontalAlignment = HorizontalAlignment.Center)
+            }
+        }, 18);
+        _emptyModulesCard.IsVisible = false;
+        rootCol.Children.Add(_emptyModulesCard);
+
+        // 4. Recent Files Card
         var recentHeader = new DockPanel();
         var btnClear = UiHelpers.MakeButton("Listeyi Temizle", null, () => ClearRecentFilesRequested?.Invoke());
         DockPanel.SetDock(btnClear, Dock.Right);
@@ -254,13 +259,33 @@ public class HomeView : UserControl
             Spacing = 8,
             Children = { recentHeader, _recentEmpty, _recentList }
         };
-        rootCol.Children.Add(UiHelpers.CreateCard(recentStack, 16));
+        _recentCard = UiHelpers.CreateCard(recentStack, 16);
+        rootCol.Children.Add(_recentCard);
 
         scroll.Content = rootCol;
         Content = scroll;
 
         _schoolTitleLbl.Text = "Okul Profili Ayarlanmadı";
         _bellStatusLbl.Text = "Zil Takibi: Hazırlanıyor...";
+
+        ApplySettings(new AppSettings());
+    }
+
+    public void ShowUpdateBanner(string latestVersion)
+    {
+        _pendingUpdateVersion = latestVersion;
+        _updateBannerText.Text = $"✨ Yeni güncelleme mevcut: v{latestVersion} — Ayarlar'dan tek tıkla güncelleyebilirsiniz.";
+        _updateBanner.IsVisible = true;
+    }
+
+    public void ApplySettings(AppSettings settings)
+    {
+        _currentSettings = settings;
+        _themeShowcaseCard.IsVisible = settings.ShowThemeShowcaseOnHome;
+        _recentCard.IsVisible = settings.ShowRecentFilesOnHome;
+
+        RebuildModuleCards();
+        UpdateSectionVisibility();
     }
 
     public void SetRoleFilter(string roleFilter, bool raiseEvent = false)
@@ -272,9 +297,6 @@ public class HomeView : UserControl
             _ => "All"
         };
 
-        _designSection.IsVisible = _roleFilter is "All" or "Auditorium";
-        _schoolSection.IsVisible = _roleFilter is "All" or "Admin";
-
         void Mark(Button btn, bool active)
         {
             btn.Classes.Clear();
@@ -284,7 +306,91 @@ public class HomeView : UserControl
         Mark(_btnRoleAuditorium, _roleFilter == "Auditorium");
         Mark(_btnRoleAdmin, _roleFilter == "Admin");
 
+        UpdateSectionVisibility();
+
         if (raiseEvent) RoleFilterChanged?.Invoke(_roleFilter);
+    }
+
+    private void RebuildModuleCards()
+    {
+        // Design / Auditorium section
+        _designCardsHost.Children.Clear();
+        if (AppModuleCatalog.IsEnabled(_currentSettings, AppModuleId.CeremonyConsole))
+        {
+            var d = AppModuleCatalog.FindById(AppModuleId.CeremonyConsole)!;
+            _designCardsHost.Children.Add(MakeActionCard(
+                d.Badge, d.ColorHex, $"{d.Title} (Çift Ekran Operatör Konsolu)",
+                "Projeksiyon + operatör ekranı, sıralı tören akışı (slayt, gömülü video, Saygı Duruşu & İstiklal Marşı), alt yazı (KJ), prompter ve çift kanallı ses mikseri.",
+                d.ActionLabel, () => InvokeModule(d.Id)));
+        }
+
+        var designSubMods = AppModuleCatalog.All
+            .Where(m => m.Group == "Auditorium" && m.Id != AppModuleId.CeremonyConsole && AppModuleCatalog.IsEnabled(_currentSettings, m.Id))
+            .ToList();
+
+        if (designSubMods.Count > 0)
+        {
+            var designGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*"),
+                RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", (designSubMods.Count + 1) / 2)))
+            };
+            for (int i = 0; i < designSubMods.Count; i++)
+            {
+                var m = designSubMods[i];
+                AddCard(designGrid, i / 2, i % 2, MakeActionCard(m.Badge, m.ColorHex, m.Title, m.ShortDescription, m.ActionLabel, () => InvokeModule(m.Id)));
+            }
+            _designCardsHost.Children.Add(designGrid);
+        }
+
+        // School / Admin section
+        _schoolCardsHost.Children.Clear();
+        var adminMods = AppModuleCatalog.All
+            .Where(m => m.Group == "Admin" && AppModuleCatalog.IsEnabled(_currentSettings, m.Id))
+            .ToList();
+
+        if (adminMods.Count > 0)
+        {
+            int rows = (adminMods.Count + 2) / 3;
+            _schoolCardsHost.ColumnDefinitions = new ColumnDefinitions("*,*,*");
+            _schoolCardsHost.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", rows)));
+            for (int i = 0; i < adminMods.Count; i++)
+            {
+                var m = adminMods[i];
+                AddCard(_schoolCardsHost, i / 3, i % 3, MakeActionCard(m.Badge, m.ColorHex, m.Title, m.ShortDescription, m.ActionLabel, () => InvokeModule(m.Id)));
+            }
+        }
+    }
+
+    private void UpdateSectionVisibility()
+    {
+        bool hasDesign = _designCardsHost.Children.Count > 0;
+        bool hasAdmin = _schoolCardsHost.Children.Count > 0;
+
+        bool showDesign = hasDesign && _roleFilter is "All" or "Auditorium";
+        bool showAdmin = hasAdmin && _roleFilter is "All" or "Admin";
+
+        _designSection.IsVisible = showDesign;
+        _schoolSection.IsVisible = showAdmin;
+        _emptyModulesCard.IsVisible = !hasDesign && !hasAdmin;
+    }
+
+    private void InvokeModule(AppModuleId id)
+    {
+        switch (id)
+        {
+            case AppModuleId.CeremonyConsole: NewCeremonyConsoleRequested?.Invoke(); break;
+            case AppModuleId.Presentation: NewPresentationRequested?.Invoke(); break;
+            case AppModuleId.PosterA4: NewPosterA4Requested?.Invoke(); break;
+            case AppModuleId.PhotoEditor: NewPhotoEditorRequested?.Invoke(); break;
+            case AppModuleId.MediaDownloader: NewMediaDownloaderRequested?.Invoke(); break;
+            case AppModuleId.BellSchedule: NewBellScheduleRequested?.Invoke(); break;
+            case AppModuleId.Timetable: NewTimetableRequested?.Invoke(); break;
+            case AppModuleId.Petition: NewPetitionRequested?.Invoke(); break;
+            case AppModuleId.ExamSeating: NewExamSeatingRequested?.Invoke(); break;
+            case AppModuleId.DutyRoster: NewDutyRosterRequested?.Invoke(); break;
+            case AppModuleId.QrCode: NewQrCodeRequested?.Invoke(); break;
+        }
     }
 
     public void UpdateStatusStrip(SchoolProfile profile, bool isPortable, bool bellActive, NextBellInfo? nextBell)

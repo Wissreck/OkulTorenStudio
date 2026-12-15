@@ -25,6 +25,7 @@
 - **MEB Kelebek Sınav Oturma Planı (`ExamSeatingView`):** Çoklu e-Okul PDF/Excel/CSV/TXT dosyalarından toplu öğrenci alma, aynı sınıf/şubeleri yan yana getirmeden ortak sınav salon dağıtımı ve A4 PDF/Word çıktısı.
 - **Haftalık Öğretmen Nöbet Çizelgesi (`DutyRosterView`):** PDF/Excel/CSV ile toplu öğretmen alma, kapalı gün kısıtları ve nöbet yerlerine göre adaletli haftalık nöbet dağıtımı ve A4 PDF/Word çıktısı.
 - **Çevrimdışı QR Kod Oluşturucu (`QrCodeView`):** Saf C# ISO/IEC 18004 motoru (URL, Okul Wi-Fi, Düz Metin), PNG/SVG dışa aktarma ve tek tıkla aktif tasarıma ekleme.
+- **İlk Kurulum Sihirbazı, Ayarlar Merkezi & Tek Tıkla Güncelleme (`SettingsView`):** İlk açılışta kullanılan modülleri seçtiren 3 adımlı kurulum sihirbazı; modül aç/kapat, okul profili/logo, USB yedekleme, medya aracı durumu, tanılama araçları ve GitHub Releases üzerinden hafif paketle uygulama içi tek tıkla güncelleme.
 - **Modern ve Dokulu Temalar:** *Aydınlık Stüdyo*, *Gece Stüdyosu*, *Okyanus Arduvaz*, *Sıcak Kağıt* ile birlikte 5 dokulu gradient teması (*Indigo Hour*, *Kyoto Dusk*, *Aurora Field*, *Fuji Morning*, *Shrine Gate*).
 
 > **Not:** Eski C++20 / Qt6 kod tabanı `v2.4.4` git etiketinde arşivli olarak korunmaktadır. `v2.5.0` itibarıyla proje tamamen **.NET 8 / C# / Avalonia UI 11** mimarisine geçirilmiştir.

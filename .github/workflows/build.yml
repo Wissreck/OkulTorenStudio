@@ -35,6 +35,11 @@ jobs:
             -c Release -r linux-x64 --self-contained true \
             -o dist/OkulTorenStudio-Linux-x64
           cp README.md dist/OkulTorenStudio-Linux-x64/
+
+          # Lightweight app-only update tarball (excludes tools/ and .portable)
+          test -x dist/OkulTorenStudio-Linux-x64/OkulTorenStudio
+          tar -czvf OkulTorenStudio-Linux-x64-AppUpdate.tar.gz -C dist OkulTorenStudio-Linux-x64
+
           touch dist/OkulTorenStudio-Linux-x64/.portable
           mkdir -p dist/OkulTorenStudio-Linux-x64/tools
 
@@ -48,7 +53,6 @@ jobs:
             chmod +x dist/OkulTorenStudio-Linux-x64/tools/deno 2>/dev/null || true
           fi
 
-          test -x dist/OkulTorenStudio-Linux-x64/OkulTorenStudio
           tar -czvf OkulTorenStudio-Linux-Pardus-x64.tar.gz -C dist OkulTorenStudio-Linux-x64
 
       - name: Build Pardus / Debian (.deb) Package
@@ -84,7 +88,7 @@ jobs:
 
           cat > deb_pkg/DEBIAN/control << 'EOF'
           Package: okultorenstudio
-          Version: 2.9.0
+          Version: 2.10.0
           Section: education
           Priority: optional
           Architecture: amd64
@@ -136,6 +140,7 @@ jobs:
         with:
           name: OkulTorenStudio-Linux-Pardus-x64
           path: |
+            OkulTorenStudio-Linux-x64-AppUpdate.tar.gz
             OkulTorenStudio-Linux-Pardus-x64.tar.gz
             OkulTorenStudio-Linux-Pardus-x64.deb
             OkulTorenStudio-Linux-x64.AppImage
@@ -166,6 +171,19 @@ jobs:
             -c Release -r win-x64 --self-contained true `
             -o dist\OkulTorenStudio-Windows-x64
           Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
+
+          if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe")) {
+            throw "OkulTorenStudio.exe missing from publish output!"
+          }
+
+          # Lightweight app-only update ZIP (excludes libvlc, tools, .portable)
+          New-Item -ItemType Directory -Force -Path dist_appupdate | Out-Null
+          Get-ChildItem "dist\OkulTorenStudio-Windows-x64" | Where-Object { $_.Name -notin @('libvlc', 'tools', '.portable') } | ForEach-Object {
+            Copy-Item $_.FullName -Destination dist_appupdate -Recurse -Force
+          }
+          Compress-Archive -Path dist_appupdate\* -DestinationPath OkulTorenStudio-Windows-x64-AppUpdate.zip -Force
+          Remove-Item -Recurse -Force dist_appupdate
+
           New-Item -ItemType File -Force -Path dist\OkulTorenStudio-Windows-x64\.portable | Out-Null
 
           # Bundle yt-dlp.exe, deno.exe (YouTube EJS runtime), and ffmpeg.exe (1080p merge + MP3/WAV/trim)
@@ -200,9 +218,6 @@ jobs:
             Write-Warning "ffmpeg.exe bundle skipped: $_"
           }
 
-          if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe")) {
-            throw "OkulTorenStudio.exe missing from publish output!"
-          }
           if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\libvlc\win-x64\libvlc.dll")) {
             Write-Warning "libvlc.dll not found under dist\OkulTorenStudio-Windows-x64\libvlc\win-x64"
           }
@@ -214,7 +229,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: OkulTorenStudio-Windows-x64-Portable
-          path: OkulTorenStudio-Windows-x64-Portable.zip
+          path: |
+            OkulTorenStudio-Windows-x64-AppUpdate.zip
+            OkulTorenStudio-Windows-x64-Portable.zip
 
   publish-release:
     name: Publish GitHub Release

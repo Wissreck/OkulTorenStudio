@@ -1977,4 +1977,93 @@ public class StudioCoreTests
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void AppModuleCatalog_PresetsAndToggle_WorkWithBackwardCompatibleNullList()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_mods_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var settings = new AppSettings();
+            Assert.Null(settings.EnabledModules);
+            Assert.Equal(11, AppModuleCatalog.GetEnabledModuleKeys(settings).Count);
+            Assert.True(AppModuleCatalog.IsEnabled(settings, AppModuleId.Timetable));
+
+            // Disable 1 module -> materializes list of remaining 10
+            AppModuleCatalog.SetEnabled(settings, AppModuleId.MediaDownloader, false);
+            Assert.NotNull(settings.EnabledModules);
+            Assert.Equal(10, settings.EnabledModules!.Count);
+            Assert.False(AppModuleCatalog.IsEnabled(settings, AppModuleId.MediaDownloader));
+            Assert.True(AppModuleCatalog.IsEnabled(settings, AppModuleId.ExamSeating));
+
+            // Apply Admin preset -> 6 modules
+            AppModuleCatalog.ApplyPreset(settings, "Admin");
+            Assert.Equal(6, settings.EnabledModules.Count);
+            Assert.True(AppModuleCatalog.IsEnabled(settings, AppModuleId.BellSchedule));
+            Assert.False(AppModuleCatalog.IsEnabled(settings, AppModuleId.CeremonyConsole));
+
+            settings.FirstRunCompleted = true;
+            settings.AutoSaveIntervalSeconds = 120;
+            settings.ShowThemeShowcaseOnHome = false;
+            settings.ShowRecentFilesOnHome = false;
+            settings.StartupPage = "Timetable";
+            settings.CheckUpdatesOnStartup = false;
+            AppSettingsStore.Save(settings, dir);
+
+            var reloaded = AppSettingsStore.Load(dir);
+            Assert.True(reloaded.FirstRunCompleted);
+            Assert.Equal(120, reloaded.AutoSaveIntervalSeconds);
+            Assert.False(reloaded.ShowThemeShowcaseOnHome);
+            Assert.False(reloaded.ShowRecentFilesOnHome);
+            Assert.Equal("Timetable", reloaded.StartupPage);
+            Assert.False(reloaded.CheckUpdatesOnStartup);
+            Assert.Equal(6, AppModuleCatalog.GetEnabledModuleKeys(reloaded).Count);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void AppUpdateService_VersionComparison_AssetSelection_AndZipSlipRejection()
+    {
+        Assert.True(OkulTorenStudio.Core.Updates.AppUpdateService.CompareVersions("v2.10.0", "2.9.0") > 0);
+        Assert.True(OkulTorenStudio.Core.Updates.AppUpdateService.CompareVersions("2.10.0", "2.10.0") == 0);
+        Assert.True(OkulTorenStudio.Core.Updates.AppUpdateService.CompareVersions("2.8.9", "v2.10.0") < 0);
+
+        var assets = new List<OkulTorenStudio.Core.Updates.ReleaseAssetInfo>
+        {
+            new("OkulTorenStudio-Windows-x64-Portable.zip", "https://example.invalid/full.zip", 250_000_000),
+            new("OkulTorenStudio-Windows-x64-AppUpdate.zip", "https://example.invalid/lite.zip", 40_000_000),
+            new("OkulTorenStudio-Linux-x64-AppUpdate.tar.gz", "https://example.invalid/lite.tar.gz", 38_000_000),
+            new("OkulTorenStudio-Linux-Pardus-x64.tar.gz", "https://example.invalid/full.tar.gz", 90_000_000),
+            new("OkulTorenStudio-Linux-Pardus-x64.deb", "https://example.invalid/app.deb", 70_000_000),
+            new("OkulTorenStudio-Linux-x64.AppImage", "https://example.invalid/app.AppImage", 83_000_000)
+        };
+
+        // Windows with existing LibVLC picks lightweight AppUpdate.zip; without LibVLC picks full Portable.zip
+        var winLite = OkulTorenStudio.Core.Updates.AppUpdateService.SelectBestAsset(
+            assets, OkulTorenStudio.Core.Updates.UpdateInstallMode.WindowsPortableZip, hasExistingLibVlc: true);
+        Assert.Equal("OkulTorenStudio-Windows-x64-AppUpdate.zip", winLite?.Name);
+
+        var winFull = OkulTorenStudio.Core.Updates.AppUpdateService.SelectBestAsset(
+            assets, OkulTorenStudio.Core.Updates.UpdateInstallMode.WindowsPortableZip, hasExistingLibVlc: false);
+        Assert.Equal("OkulTorenStudio-Windows-x64-Portable.zip", winFull?.Name);
+
+        var linLite = OkulTorenStudio.Core.Updates.AppUpdateService.SelectBestAsset(
+            assets, OkulTorenStudio.Core.Updates.UpdateInstallMode.LinuxTarball, hasExistingLibVlc: false);
+        Assert.Equal("OkulTorenStudio-Linux-x64-AppUpdate.tar.gz", linLite?.Name);
+
+        var linDeb = OkulTorenStudio.Core.Updates.AppUpdateService.SelectBestAsset(
+            assets, OkulTorenStudio.Core.Updates.UpdateInstallMode.LinuxSystemDeb, hasExistingLibVlc: false);
+        Assert.Equal("OkulTorenStudio-Linux-Pardus-x64.deb", linDeb?.Name);
+
+        // Path traversal / Zip-Slip checks
+        Assert.True(OkulTorenStudio.Core.Updates.AppUpdateService.ValidateArchiveEntryPaths(new[] { "OkulTorenStudio.exe", "runtimes/win-x64/native/libSkiaSharp.dll" }));
+        Assert.False(OkulTorenStudio.Core.Updates.AppUpdateService.ValidateArchiveEntryPaths(new[] { "../../evil.dll" }));
+        Assert.False(OkulTorenStudio.Core.Updates.AppUpdateService.ValidateArchiveEntryPaths(new[] { "/etc/passwd" }));
+        Assert.False(OkulTorenStudio.Core.Updates.AppUpdateService.ValidateArchiveEntryPaths(new[] { "C:\\Windows\\System32\\x.dll" }));
+    }
 }

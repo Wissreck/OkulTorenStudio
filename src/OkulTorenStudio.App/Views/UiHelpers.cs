@@ -234,15 +234,26 @@ public static class UiHelpers
             .ToList();
     }
 
+    public static string? DefaultExportDirectory { get; set; }
+
     public static async Task<string?> PickSaveFileAsync(Control anchor, string title, string suggestedFileName, string defaultExt, string filterName, params string[] patterns)
     {
         var top = TopLevel.GetTopLevel(anchor);
         if (top is null) return null;
+        IStorageFolder? startLoc = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(DefaultExportDirectory) && Directory.Exists(DefaultExportDirectory))
+                startLoc = await top.StorageProvider.TryGetFolderFromPathAsync(DefaultExportDirectory);
+        }
+        catch { }
+
         var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = title,
             SuggestedFileName = suggestedFileName,
             DefaultExtension = defaultExt,
+            SuggestedStartLocation = startLoc,
             FileTypeChoices = new[] { new FilePickerFileType(filterName) { Patterns = patterns } }
         });
         return file?.TryGetLocalPath();

@@ -6,6 +6,39 @@ public class AppSettings
     public string RoleFilter { get; set; } = "All"; // All, Auditorium, Admin
     public bool MinimizeToTrayWhenBellActive { get; set; } = true;
     public string LastExportDirectory { get; set; } = string.Empty;
+
+    public bool FirstRunCompleted { get; set; } = false;
+    public List<string>? EnabledModules { get; set; } = null; // null => all modules enabled
+    public bool ShowThemeShowcaseOnHome { get; set; } = true;
+    public bool ShowRecentFilesOnHome { get; set; } = true;
+    public int AutoSaveIntervalSeconds { get; set; } = 60; // 0 = off, 30, 60, 120, 300
+    public bool ConfirmUnsavedOnClose { get; set; } = true;
+    public string StartupPage { get; set; } = "Home"; // "Home" or AppModuleId key
+    public bool RememberWindowBounds { get; set; } = true;
+    public int SavedWindowWidth { get; set; } = 0;
+    public int SavedWindowHeight { get; set; } = 0;
+    public bool CheckUpdatesOnStartup { get; set; } = true;
+    public string SkippedUpdateVersion { get; set; } = string.Empty;
+
+    public AppSettings Clone() => new()
+    {
+        ThemeIndex = ThemeIndex,
+        RoleFilter = RoleFilter,
+        MinimizeToTrayWhenBellActive = MinimizeToTrayWhenBellActive,
+        LastExportDirectory = LastExportDirectory,
+        FirstRunCompleted = FirstRunCompleted,
+        EnabledModules = EnabledModules is null ? null : new List<string>(EnabledModules),
+        ShowThemeShowcaseOnHome = ShowThemeShowcaseOnHome,
+        ShowRecentFilesOnHome = ShowRecentFilesOnHome,
+        AutoSaveIntervalSeconds = AutoSaveIntervalSeconds,
+        ConfirmUnsavedOnClose = ConfirmUnsavedOnClose,
+        StartupPage = StartupPage,
+        RememberWindowBounds = RememberWindowBounds,
+        SavedWindowWidth = SavedWindowWidth,
+        SavedWindowHeight = SavedWindowHeight,
+        CheckUpdatesOnStartup = CheckUpdatesOnStartup,
+        SkippedUpdateVersion = SkippedUpdateVersion
+    };
 }
 
 public static class AppSettingsStore
@@ -21,4 +54,11 @@ public static class AppSettingsStore
 
     public static void Save(AppSettings settings, string? dataDir = null) =>
         AppStoragePaths.WriteJsonAtomic(GetSettingsPath(dataDir), settings);
+
+    public static AppSettings ResetToDefaults(bool keepFirstRunCompleted = true, string? dataDir = null)
+    {
+        var fresh = new AppSettings { FirstRunCompleted = keepFirstRunCompleted };
+        Save(fresh, dataDir);
+        return fresh;
+    }
 }
