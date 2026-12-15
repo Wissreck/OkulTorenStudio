@@ -371,7 +371,8 @@ public static class OfficialDocumentPdfRenderer
             .Concat(sol.Placements.Select(p => p.ClassName))
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(s => s)
+            .OrderBy(s => ExamSeatingSolver.ExtractGradeLevel(s))
+            .ThenBy(s => s, StringComparer.Create(TrCulture, true))
             .ToList();
         return classes.Count > 0 ? classes : new List<string> { "Genel" };
     }
@@ -460,7 +461,11 @@ public static class OfficialDocumentPdfRenderer
             : $"SINIF HAFTALIK DERS PROGRAMI — {target.ToUpper(TrCulture)}";
 
         var tMap = ds.Teachers.ToDictionary(t => t.Id, t => t.Name);
-        float y = DrawOfficialHeader(canvas, pageW, profile, displayName, ds.Title);
+        var homeroom = !isTeacherMode ? ds.GetHomeroomTeacher(target) : string.Empty;
+        var subtitle = string.IsNullOrWhiteSpace(homeroom)
+            ? ds.Title
+            : (string.IsNullOrWhiteSpace(ds.Title) ? $"Sınıf Öğretmeni: {homeroom}" : $"{ds.Title} • Sınıf Öğretmeni: {homeroom}");
+        float y = DrawOfficialHeader(canvas, pageW, profile, displayName, subtitle);
 
         int days = Math.Clamp(ds.NumDays, 1, 7);
         int hours = Math.Clamp(ds.HoursPerDay, 1, 14);

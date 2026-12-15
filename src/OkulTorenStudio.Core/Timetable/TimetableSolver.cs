@@ -82,6 +82,7 @@ public class TimetableTeacher
 public class TimetableCourse
 {
     public string ClassName { get; set; } = string.Empty;
+    public string CourseCode { get; set; } = string.Empty;
     public string SubjectName { get; set; } = string.Empty;
     public string TeacherId { get; set; } = string.Empty;
     public string RoomName { get; set; } = string.Empty;
@@ -157,19 +158,20 @@ public class TimetableCourse
         }
 
         var lower = (subjectName ?? string.Empty).ToLower(CultureInfo.GetCultureInfo("tr-TR"));
-        if (lower.Contains("türkçe") || lower.Contains("türk dili") || lower.Contains("edebiyat") || lower.Contains("okuma"))
+        if (lower.Contains("türkçe") || lower.Contains("türk dili") || lower.Contains("edebiyat") || lower.Contains("okuma") || lower.Contains("osmanlı"))
             return ("#DBEAFE", "#1D4ED8");
         if (lower.Contains("mat"))
             return ("#FCE7F3", "#BE185D");
         if (lower.Contains("fen") || lower.Contains("fizik") || lower.Contains("kimya") || lower.Contains("biyoloji") || lower.Contains("bilim"))
             return ("#DCFCE7", "#15803D");
-        if (lower.Contains("sosyal") || lower.Contains("tarih") || lower.Contains("coğrafya") || lower.Contains("inkılap") || lower.Contains("felsefe") || lower.Contains("demokrasi"))
+        if (lower.Contains("sosyal") || lower.Contains("tarih") || lower.Contains("coğrafya") || lower.Contains("inkılap") || lower.Contains("felsefe") || lower.Contains("demokrasi")
+            || lower.Contains("psikoloji") || lower.Contains("sosyoloji") || lower.Contains("mantık") || lower.Contains("sanat tarihi"))
             return ("#FEF3C7", "#B45309");
-        if (lower.Contains("ingilizce") || lower.Contains("yabancı") || lower.Contains("almanca"))
+        if (lower.Contains("ingilizce") || lower.Contains("yabancı") || lower.Contains("almanca") || lower.Contains("main course") || lower.Contains("skill"))
             return ("#E0E7FF", "#4338CA");
         if (lower.Contains("din") || lower.Contains("siyer") || lower.Contains("peygamber") || lower.Contains("kur'an") || lower.Contains("kuran"))
             return ("#D1FAE5", "#047857");
-        if (lower.Contains("beden") || lower.Contains("spor") || lower.Contains("müzik") || lower.Contains("görsel") || lower.Contains("resim"))
+        if (lower.Contains("beden") || lower.Contains("spor") || lower.Contains("müzik") || lower.Contains("görsel") || lower.Contains("resim") || lower.Contains("sanat eğitimi"))
             return ("#FFEDD5", "#C2410C");
         if (lower.Contains("bilişim") || lower.Contains("teknoloji") || lower.Contains("tasarım"))
             return ("#CFFAFE", "#0E7490");
@@ -195,9 +197,44 @@ public class TimetableDataset
     public int NumDays { get; set; } = 5;
     public int HoursPerDay { get; set; } = 8;
     public List<string> Classes { get; set; } = new();
+    public Dictionary<string, string> ClassHomeroomTeachers { get; set; } = new();
     public List<string> Rooms { get; set; } = new();
     public List<TimetableTeacher> Teachers { get; set; } = new();
     public List<TimetableCourse> Courses { get; set; } = new();
+
+    public string GetHomeroomTeacher(string? className)
+    {
+        if (string.IsNullOrWhiteSpace(className) || ClassHomeroomTeachers.Count == 0)
+            return string.Empty;
+
+        var key = className.Trim();
+        if (ClassHomeroomTeachers.TryGetValue(key, out var exact))
+            return exact ?? string.Empty;
+
+        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+        foreach (var kv in ClassHomeroomTeachers)
+        {
+            if (trIgnore.Equals(kv.Key.Trim(), key))
+                return kv.Value ?? string.Empty;
+        }
+        return string.Empty;
+    }
+
+    public void SetHomeroomTeacher(string? className, string? teacherName)
+    {
+        if (string.IsNullOrWhiteSpace(className)) return;
+        var key = className.Trim();
+        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+        foreach (var existingKey in ClassHomeroomTeachers.Keys.Where(k => trIgnore.Equals(k.Trim(), key)).ToList())
+        {
+            ClassHomeroomTeachers.Remove(existingKey);
+        }
+
+        if (!string.IsNullOrWhiteSpace(teacherName))
+        {
+            ClassHomeroomTeachers[key] = teacherName.Trim();
+        }
+    }
 
     public static TimetableDataset CreateSample() => CreateMebMiddleSchoolSample();
 
@@ -408,6 +445,9 @@ public class TimetableDataset
             MaxDailyHours = r.NumericHint is >= 1 and <= 12 ? r.NumericHint.Value : 6
         }).ToList();
     }
+
+    public static IO.TimetableImportResult ImportTimetableFromRows(IReadOnlyList<string[]> rows, string? fileNameHint = null) =>
+        IO.TimetableImportParser.Parse(rows, fileNameHint);
 }
 
 public record TimetablePlacement(string ClassName, string SubjectName, string TeacherId, int Day, int Hour)

@@ -31,7 +31,7 @@ public static class ImportPreviewDialog
         var dlg = new Window
         {
             Title = title,
-            Width = 560,
+            Width = 580,
             Height = 480,
             MinWidth = 420,
             MinHeight = 360,
@@ -48,7 +48,7 @@ public static class ImportPreviewDialog
         };
 
         var previewStack = new StackPanel { Spacing = 4 };
-        foreach (var line in previewLines.Take(40))
+        foreach (var line in previewLines.Take(80))
         {
             previewStack.Children.Add(new TextBlock
             {
@@ -57,11 +57,11 @@ public static class ImportPreviewDialog
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
         }
-        if (previewLines.Count > 40)
+        if (previewLines.Count > 80)
         {
             previewStack.Children.Add(new TextBlock
             {
-                Text = $"... ve {previewLines.Count - 40} kayıt daha.",
+                Text = $"... ve {previewLines.Count - 80} kayıt daha.",
                 FontSize = 11.5,
                 Classes = { "muted" },
                 Margin = new Thickness(0, 4, 0, 0)

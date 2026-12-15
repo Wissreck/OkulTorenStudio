@@ -2066,4 +2066,188 @@ public class StudioCoreTests
         Assert.False(OkulTorenStudio.Core.Updates.AppUpdateService.ValidateArchiveEntryPaths(new[] { "/etc/passwd" }));
         Assert.False(OkulTorenStudio.Core.Updates.AppUpdateService.ValidateArchiveEntryPaths(new[] { "C:\\Windows\\System32\\x.dll" }));
     }
+
+    [Fact]
+    public void TimetableImportParser_ParsesSectionedSummaryPdf_WithWrappedHeadersAndPrepClasses()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_tt_pdf_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var pdfPath = Path.Combine(dir, "ders_programi_ozeti_test.pdf");
+
+        try
+        {
+            using (var doc = SKDocument.CreatePdf(pdfPath))
+            using (var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default)
+            using (var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13.5f, IsAntialias = true, Color = SKColors.Black })
+            using (var secPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black })
+            using (var cellPaint = new SKPaint { Typeface = typeface, TextSize = 9.5f, IsAntialias = true, Color = SKColors.Black })
+            {
+                void DrawHeaderBar(SKCanvas c, float y)
+                {
+                    c.DrawText("Haftalık", 345, y - 5, cellPaint);
+                    c.DrawText("Ders Kodu", 50, y, cellPaint);
+                    c.DrawText("Dersin Adı", 120, y, cellPaint);
+                    c.DrawText("Dersin Öğretmeni", 395, y, cellPaint);
+                    c.DrawText("Saat", 345, y + 8, cellPaint);
+                }
+
+                void DrawRow(SKCanvas c, float y, string code, string subj, string hrs, string teacher)
+                {
+                    c.DrawText(code, 50, y, cellPaint);
+                    c.DrawText(subj, 120, y, cellPaint);
+                    c.DrawText(hrs, 350, y, cellPaint);
+                    c.DrawText(teacher, 395, y, cellPaint);
+                }
+
+                // Page 1: Hazırlık A
+                using (var c1 = doc.BeginPage(595, 842))
+                {
+                    c1.DrawText("Atatürk Sosyal Bilimler Lisesi", 160, 48, titlePaint);
+                    c1.DrawText("Güncel Ders Programı Özeti — Sınıflar, Dersler, Haftalık Saatler ve Öğretmenler", 90, 68, cellPaint);
+                    c1.DrawText("Sınıf: HAZA (Hazırlık A)", 50, 102, secPaint);
+                    c1.DrawText("Sınıf Öğretmeni: Aslı AKOBA", 215, 102, secPaint);
+                    c1.DrawText("Toplam Ders Saati: 40", 430, 102, secPaint);
+
+                    DrawHeaderBar(c1, 134);
+                    DrawRow(c1, 162, "SEĞT", "Sanat Eğitimi 2", "2", "Funda YAŞAR");
+                    DrawRow(c1, 182, "SKıLL", "skills", "4", "Aslı AKOBA");
+                    DrawRow(c1, 202, "TDE4", "Türk Dili ve Edebiyatı", "4", "Süheyla KAYA");
+                    DrawRow(c1, 222, "MTMK", "Matematik", "6", "Kübra ERTAŞ");
+                    doc.EndPage();
+                }
+
+                // Page 2: 9A
+                using (var c2 = doc.BeginPage(595, 842))
+                {
+                    c2.DrawText("Sınıf: 9A", 50, 60, secPaint);
+                    c2.DrawText("Sınıf Öğretmeni: Sabri ŞAHİN", 215, 60, secPaint);
+                    c2.DrawText("Toplam Ders Saati: 12", 430, 60, secPaint);
+
+                    DrawHeaderBar(c2, 92);
+                    DrawRow(c2, 120, "ING 11", "İngilizce", "4", "Gamze ONAT");
+                    DrawRow(c2, 140, "BGM", "Beden Eğitimi ve Spor/Görsel Sanatlar/Müzik", "4", "Yunus Emre BİNİCİ");
+                    DrawRow(c2, 160, "REH", "Rehberlik ve Yönlendirme", "1", "Aslı AKOBA");
+                    DrawRow(c2, 180, "ALMN2", "Almanca", "3", "Sabri ŞAHİN");
+                    doc.EndPage();
+                }
+
+                // Page 3: 11-B with "Belirtilmemiş" homeroom
+                using (var c3 = doc.BeginPage(595, 842))
+                {
+                    c3.DrawText("Sınıf: 11-B", 50, 60, secPaint);
+                    c3.DrawText("Sınıf Öğretmeni: Belirtilmemiş", 215, 60, secPaint);
+                    c3.DrawText("Toplam Ders Saati: 10", 430, 60, secPaint);
+
+                    DrawHeaderBar(c3, 92);
+                    DrawRow(c3, 120, "TDE", "Türk Dili ve Edebiyatı", "5", "Süheyla KAYA");
+                    DrawRow(c3, 140, "MTMK6", "Matematik", "5", "Kübra ERTAŞ");
+                    doc.EndPage();
+                }
+
+                doc.Close();
+            }
+
+            var res = TimetableImportParser.ParseFile(pdfPath, out var err);
+            Assert.True(string.IsNullOrWhiteSpace(err), err);
+            Assert.Equal("Atatürk Sosyal Bilimler Lisesi", res.DetectedTitle);
+            Assert.Equal(new[] { "Hazırlık-A", "9-A", "11-B" }, res.Classes);
+            Assert.Equal(0, ExamSeatingSolver.ExtractGradeLevel("Hazırlık-A"));
+
+            Assert.Equal("Aslı AKOBA", res.ClassHomeroomTeachers["Hazırlık-A"]);
+            Assert.Equal("Sabri ŞAHİN", res.ClassHomeroomTeachers["9-A"]);
+            Assert.False(res.ClassHomeroomTeachers.ContainsKey("11-B"));
+
+            Assert.Equal(10, res.Courses.Count);
+            Assert.Equal(38, res.TotalHours);
+
+            var segt = res.Courses.Single(c => c.CourseCode == "SEĞT");
+            Assert.Equal("Hazırlık-A", segt.ClassName);
+            Assert.Equal("Sanat Eğitimi 2", segt.SubjectName);
+            Assert.Equal(2, segt.WeeklyHours);
+            Assert.Equal("Funda YAŞAR", segt.TeacherName);
+
+            var ing = res.Courses.Single(c => c.ClassName == "9-A" && c.SubjectName == "İngilizce");
+            Assert.Equal("ING 11", ing.CourseCode);
+
+            var asli = res.Teachers.Single(t => t.Name == "Aslı AKOBA");
+            Assert.Equal("skills", asli.InferredBranch);
+            Assert.Equal(5, asli.TotalWeeklyHours);
+
+            var yunus = res.Teachers.Single(t => t.Name == "Yunus Emre BİNİCİ");
+            Assert.Equal("Beden Eğitimi ve Spor", yunus.InferredBranch);
+
+            var suheyla = res.Teachers.Single(t => t.Name == "Süheyla KAYA");
+            Assert.Equal("Türk Dili ve Edebiyatı", suheyla.InferredBranch);
+            Assert.Equal(9, suheyla.TotalWeeklyHours);
+
+            var ds = res.ToDataset();
+            Assert.Equal("Aslı AKOBA", ds.GetHomeroomTeacher("hazırlık-a"));
+            var sol = TimetableSolver.Solve(ds, 42);
+            Assert.True(sol.Success, sol.Message);
+            Assert.Equal(sol.TotalRequestedHours, sol.PlacedHours);
+
+            using var bmp = OfficialDocumentPdfRenderer.RenderTimetablePreviewBitmap(new SchoolProfile(), ds, sol, "Hazırlık-A");
+            Assert.True(bmp.Width > 0 && bmp.Height > 0);
+
+            var rawRows = TabularImportHelper.ReadRowsFromFile(pdfPath);
+            var parsedTeachers = SchoolListImportParser.ParseTeachers(rawRows);
+            Assert.Equal(7, parsedTeachers.Count);
+            Assert.DoesNotContain(parsedTeachers, t => t.Name.Contains("Ders Kodu", StringComparison.OrdinalIgnoreCase) || t.Name.Contains("Lisesi", StringComparison.OrdinalIgnoreCase));
+
+            var parsedClasses = SchoolListImportParser.ParseClasses(rawRows, pdfPath);
+            Assert.Equal(new[] { "Hazırlık-A", "9-A", "11-B" }, parsedClasses);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void TimetableImportParser_ParsesFlatCsvAndTeacherGrouped_AndRejectsStudentOrTeacherRosters()
+    {
+        // A) Flat CSV timetable
+        var csvRows = TabularImportHelper.ParseDelimitedText(
+            "Sınıf ; Ders Kodu ; Dersin Adı ; Haftalık Saat ; Dersin Öğretmeni\n" +
+            "9A ; MAT6 ; Matematik ; 6 ; Kübra ERTAŞ\n" +
+            "10-B ; TRH2 ; Tarih ; 2 ; Gizem KARABAL\n");
+        Assert.True(TimetableImportParser.TryParse(csvRows, out var csvRes));
+        Assert.Equal(new[] { "9-A", "10-B" }, csvRes.Classes);
+        Assert.Equal(2, csvRes.Courses.Count);
+        Assert.Equal(8, csvRes.TotalHours);
+
+        // B) Teacher-grouped timetable
+        var tGroupRows = TabularImportHelper.ParseDelimitedText(
+            "Öğretmen: Dilek KAYA\n" +
+            "Sınıf ; Ders ; Haftalık Saat\n" +
+            "9-A ; Matematik ; 6\n" +
+            "10-A ; Fizik ; 2\n");
+        Assert.True(TimetableImportParser.TryParse(tGroupRows, out var tgRes));
+        Assert.Equal(new[] { "9-A", "10-A" }, tgRes.Classes);
+        Assert.Single(tgRes.Teachers);
+        Assert.Equal("Dilek KAYA", tgRes.Teachers[0].Name);
+        Assert.Equal("Matematik", tgRes.Teachers[0].InferredBranch);
+        Assert.Equal(8, tgRes.Teachers[0].TotalWeeklyHours);
+
+        // C) Student roster should NOT parse as timetable
+        var studentRows = TabularImportHelper.ParseDelimitedText(
+            "9 / A Sınıfı Öğrenci Listesi\n" +
+            "S.No ; Okul No ; Adı ; Soyadı ; Cinsiyeti\n" +
+            "1 ; 1045 ; Çağla ; Öztürk ; K\n" +
+            "2 ; 1046 ; İbrahim ; Güngör ; E\n");
+        Assert.False(TimetableImportParser.TryParse(studentRows, out var sRes));
+        Assert.False(sRes.HasTimetableData);
+
+        // D) Teacher roster should NOT parse as timetable and still works via ParseTeachers
+        var teacherRosterRows = TabularImportHelper.ParseDelimitedText(
+            "S.No ; T.C. Kimlik ; Adı Soyadı ; Branşı ; Günlük Maks\n" +
+            "1 ; 12345678901 ; Şule Aydın ; Türk Dili ve Edebiyatı ; 5\n");
+        Assert.False(TimetableImportParser.TryParse(teacherRosterRows, out var trRes));
+        Assert.False(trRes.HasTimetableData);
+        var teachers = SchoolListImportParser.ParseTeachers(teacherRosterRows);
+        Assert.Single(teachers);
+        Assert.Equal("Şule Aydın", teachers[0].Name);
+        Assert.Equal("Türk Dili ve Edebiyatı", teachers[0].Branch);
+        Assert.Equal(5, teachers[0].NumericHint);
+    }
 }

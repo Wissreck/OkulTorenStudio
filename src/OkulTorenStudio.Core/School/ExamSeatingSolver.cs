@@ -360,7 +360,23 @@ public static class ExamSeatingSolver
     public static int ExtractGradeLevel(string? className)
     {
         if (string.IsNullOrWhiteSpace(className)) return 9;
-        var digits = new string(className.Trim().TakeWhile(char.IsDigit).ToArray());
+        var s = className.Trim();
+        var upper = s.ToUpper(TrCulture);
+        if (upper.StartsWith("ANASINIF", StringComparison.Ordinal) ||
+            upper.StartsWith("ANA SINIF", StringComparison.Ordinal) ||
+            upper.StartsWith("HAZIRLIK", StringComparison.Ordinal) ||
+            upper.StartsWith("HAZ-", StringComparison.Ordinal) ||
+            upper.StartsWith("HAZ ", StringComparison.Ordinal) ||
+            upper.StartsWith("HAZ/", StringComparison.Ordinal) ||
+            upper.StartsWith("HZ-", StringComparison.Ordinal) ||
+            upper.StartsWith("HZ ", StringComparison.Ordinal) ||
+            upper.StartsWith("HZ/", StringComparison.Ordinal) ||
+            (upper.Length == 4 && upper.StartsWith("HAZ", StringComparison.Ordinal) && upper[3] is >= 'A' and <= 'H'))
+        {
+            return 0;
+        }
+
+        var digits = new string(s.TakeWhile(char.IsDigit).ToArray());
         if (int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out int g) && g is >= 1 and <= 12)
             return g;
         return 9;

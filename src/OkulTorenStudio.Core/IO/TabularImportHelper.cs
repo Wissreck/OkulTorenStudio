@@ -21,6 +21,8 @@ public static class TabularImportHelper
         "öğretmen", "öğretmen adı", "öğretmen adı soyadı", "ogretmen", "personel", "personel adı",
         "branş", "branşı", "brans", "alan", "alanı", "görevi", "unvan", "unvanı",
         "haftalık", "haftalık nöbet", "nöbet", "nöbet sayısı", "günlük maks", "ders saati",
+        "ders kodu", "dersin adı", "ders adı", "ders", "dersin öğretmeni", "ders öğretmeni",
+        "haftalık saat", "saat", "derslik", "oda", "sınıf öğretmeni",
         "class", "grade", "number", "name", "teacher", "branch"
     };
 

@@ -93,9 +93,18 @@ public static partial class SchoolListImportParser
     [GeneratedRegex(@"^(?<grade>1[0-2]|[1-9])\s*(?<sep>[-/.\s]?)\s*(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü]{1,4}(?:\s*[-/]\s*[A-Za-zÇĞİÖŞÜçğıöşü]{1,2})?)$", RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
     private static partial Regex ClassTokenRegex();
 
+    [GeneratedRegex(@"^(?:HAZIRLIK|HAZ|HZ)\s*[-/.\s]?\s*(?<sec>[A-Ha-h])$", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    private static partial Regex PrepClassTokenRegex();
+
+    [GeneratedRegex(@"^(?:ANASINIF[Iİ]?|ANA\s+SINIF[Iİ]?)\s*[-/.\s]?\s*(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü])$", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    private static partial Regex KindergartenClassTokenRegex();
+
     // Matches section headers like "9 / A Sınıfı Öğrenci Listesi", "10. Sınıf B Şubesi", "Şube: 7-A", "8A Sınıfı"
     [GeneratedRegex(@"(?:(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*[:\-]?\s*)?(?<grade>1[0-2]|[1-9])\s*(?:\.?\s*Sınıf\s*[/\-:\s]*|\s*[/\-\.]\s*|\s+)(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü]{1,4}(?:\s*[/\-]\s*[A-Za-zÇĞİÖŞÜçğıöşü]{1,2})?)\s*(?:Sınıf(?:ı)?|Şube(?:si)?|Sınıf\s*Listesi)?", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
     private static partial Regex SectionHeaderRegex();
+
+    [GeneratedRegex(@"(?:(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*[:\-]?\s*)?(?:HAZIRLIK|HAZ|HZ)\s*[-/.\s]?\s*(?<sec>[A-Ha-h])\s*(?:Sınıf(?:ı)?|Şube(?:si)?)", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    private static partial Regex PrepSectionHeaderRegex();
 
     [GeneratedRegex(@"^(\d{1,3}\s*[\.\)\-]|[\-\•\*])\s*", RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
     private static partial Regex LeadingListMarkerRegex();
@@ -109,10 +118,47 @@ public static partial class SchoolListImportParser
         if (string.IsNullOrWhiteSpace(raw)) return false;
 
         var trimmed = raw.Trim();
-        if (trimmed.Length > 14) return false;
+        if (trimmed.Length > 36) return false;
+
+        int openPar = trimmed.IndexOf('(');
+        int closePar = trimmed.LastIndexOf(')');
+        if (openPar >= 0 && closePar > openPar)
+        {
+            var inner = trimmed[(openPar + 1)..closePar].Trim();
+            if (TryNormalizeSingleClassToken(inner, out normalizedClass))
+                return true;
+            var outer = trimmed[..openPar].Trim();
+            if (TryNormalizeSingleClassToken(outer, out normalizedClass))
+                return true;
+            return false;
+        }
+
+        return TryNormalizeSingleClassToken(trimmed, out normalizedClass);
+    }
+
+    private static bool TryNormalizeSingleClassToken(string trimmed, out string normalizedClass)
+    {
+        normalizedClass = string.Empty;
+        if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length > 20) return false;
         try
         {
             if (DateOrTimeRegex().IsMatch(trimmed)) return false;
+
+            var prepMatch = PrepClassTokenRegex().Match(trimmed);
+            if (prepMatch.Success)
+            {
+                normalizedClass = "Hazırlık-" + prepMatch.Groups["sec"].Value.ToUpper(TrCulture);
+                return true;
+            }
+
+            var kgMatch = KindergartenClassTokenRegex().Match(trimmed);
+            if (kgMatch.Success)
+            {
+                normalizedClass = "Anasınıfı-" + kgMatch.Groups["sec"].Value.ToUpper(TrCulture);
+                return true;
+            }
+
+            if (trimmed.Length > 14) return false;
 
             var m = ClassTokenRegex().Match(trimmed);
             if (!m.Success) return false;
@@ -149,12 +195,30 @@ public static partial class SchoolListImportParser
         if (s.Length > 200) return false;
         if (TryNormalizeClassToken(s, out normalizedClass)) return true;
 
+        // Priority check for explicit "Sınıf: ..." / "Şube: ..." labels (e.g. "Sınıf: HAZA (Hazırlık A)")
+        var labelMatch = Regex.Match(
+            s,
+            @"^(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Sınıf\s*(?:Rehber\s*)?Öğretmen|Şube\s*(?:Rehber\s*)?Öğretmen|Danışman\s*Öğretmen|Toplam))",
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(200));
+        if (labelMatch.Success && TryNormalizeClassToken(labelMatch.Groups["val"].Value, out normalizedClass))
+        {
+            return true;
+        }
+
         var upper = s.ToUpper(TrCulture);
         bool hasContextWord = upper.Contains("SINIF") || upper.Contains("ŞUBE") || upper.Contains("SUBE") || upper.Contains("LİSTE") || upper.Contains("LISTE");
         if (!hasContextWord) return false;
 
         try
         {
+            var prepSec = PrepSectionHeaderRegex().Match(s);
+            if (prepSec.Success)
+            {
+                normalizedClass = "Hazırlık-" + prepSec.Groups["sec"].Value.ToUpper(TrCulture);
+                return true;
+            }
+
             // Pattern: "10. Sınıf / B Şubesi" or "9 / A Sınıfı Öğrenci Listesi" or "Şube: 7-A"
             var m = SectionHeaderRegex().Match(s);
             if (!m.Success) return false;
@@ -330,6 +394,23 @@ public static partial class SchoolListImportParser
         var list = new List<ImportedTeacherRecord>();
         if (rows.Count == 0) return list;
 
+        if (TimetableImportParser.TryParse(rows, out var tt) && tt.Teachers.Count > 0)
+        {
+            var seenNames = new HashSet<string>(TrIgnoreCase);
+            foreach (var t in tt.Teachers)
+            {
+                if (seenNames.Add(t.Name))
+                    list.Add(new ImportedTeacherRecord(t.Name, t.InferredBranch, t.SuggestedMaxDailyHours));
+            }
+            foreach (var ht in tt.ClassHomeroomTeachers.Values)
+            {
+                var clean = ht?.Trim() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(clean) && seenNames.Add(clean))
+                    list.Add(new ImportedTeacherRecord(clean, "Sınıf Öğretmeni", 6));
+            }
+            return list;
+        }
+
         var seen = new HashSet<string>(TrIgnoreCase);
         bool hasHeader = false;
         int colSeq = -1, colTc = -1, colFirst = -1, colLast = -1, colFull = -1, colBranch = -1, colNum = -1;
@@ -441,6 +522,11 @@ public static partial class SchoolListImportParser
 
     public static List<string> ParseClasses(IReadOnlyList<string[]> rows, string? fileNameHint = null)
     {
+        if (TimetableImportParser.TryParse(rows, out var tt, fileNameHint) && tt.Classes.Count > 0)
+        {
+            return tt.Classes;
+        }
+
         var found = new HashSet<string>(TrIgnoreCase);
 
         foreach (var row in rows)
@@ -612,7 +698,7 @@ public static partial class SchoolListImportParser
             else if (h.Contains("TC") || h.Contains("T.C.")) colTc = i;
             else if (h is "AD" or "ADI") colFirst = i;
             else if (h is "SOYAD" or "SOYADI") colLast = i;
-            else if (h is "AD SOYAD" or "ADI SOYADI" or "AD-SOYAD" or "ADI VE SOYADI" or "ÖĞRETMEN" or "ÖĞRETMEN ADI" or "ÖĞRETMEN ADI SOYADI" or "OGRETMEN" or "PERSONEL" or "PERSONEL ADI" or "NAME" or "TEACHER") colFull = i;
+            else if (h is "AD SOYAD" or "ADI SOYADI" or "AD-SOYAD" or "ADI VE SOYADI" or "ÖĞRETMEN" or "ÖĞRETMEN ADI" or "ÖĞRETMEN ADI SOYADI" or "DERSİN ÖĞRETMENİ" or "DERSIN ÖĞRETMENİ" or "DERS ÖĞRETMENİ" or "OGRETMEN" or "PERSONEL" or "PERSONEL ADI" or "NAME" or "TEACHER") colFull = i;
             else if (h is "BRANŞ" or "BRANŞI" or "BRANS" or "ALAN" or "ALANI" or "BRANCH") colBranch = i;
             else if (h.Contains("MAKS") || h.Contains("NÖBET") || h.Contains("SAAT")) colNum = i;
         }

@@ -56,6 +56,7 @@ public class TimetableView : UserControl, IDisposable
     private readonly ListBox _classListBox = new() { MinHeight = 0, ClipToBounds = true };
     private readonly TextBox _newClassBox = new() { Watermark = "Yeni Şube (örn. 9-B)", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock _selectedClassHeader = new() { Classes = { "sectionTitle" }, TextWrapping = TextWrapping.Wrap };
+    private readonly ComboBox _classHomeroomCombo = new() { MinWidth = 170 };
     private readonly TextBox _addSubjBox = new() { Watermark = "Ders Adı", Width = 148 };
     private readonly ComboBox _addCourseTeacherCombo = new() { MinWidth = 152 };
     private readonly ComboBox _addCourseRoomCombo = new() { MinWidth = 128 };
@@ -144,6 +145,9 @@ public class TimetableView : UserControl, IDisposable
         fileFlyout.Items.Add(MakeMenuItem("Proje Aç (.ttproj)...", () => _ = OpenProjectAsync()));
         fileFlyout.Items.Add(MakeMenuItem("Proje Kaydet (.ttproj)...", () => _ = SaveProjectAsync()));
 
+        var importProgramBtn = UiHelpers.MakeButton("📥 PDF / Program Al", null, () => _ = ImportFullTimetableFromFileAsync());
+        ToolTip.SetTip(importProgramBtn, "Ders programı özetinden (PDF, Excel, CSV) sınıfları, sınıf öğretmenlerini, öğretmenleri ve dersleri tek tıkla içe aktar");
+
         var topToolbar = new Border
         {
             Classes = { "toolbar" },
@@ -152,7 +156,8 @@ public class TimetableView : UserControl, IDisposable
                 UiHelpers.MakeWrapRow(6, 4,
                     new TextBlock { Text = "Haftalık Ders Programı", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
                     new Button { Content = "MEB Şablon ▾", Flyout = presetFlyout },
-                    new Button { Content = "Proje ▾", Flyout = fileFlyout }),
+                    new Button { Content = "Proje ▾", Flyout = fileFlyout },
+                    importProgramBtn),
                 UiHelpers.MakeWrapRow(6, 4,
                     UiHelpers.MakeButton("▶ Otomatik Dağıt", "primary", () => _ = RunSolveAsync(preserveLocks: true)),
                     UiHelpers.MakeButton("PDF İndir", null, () => _ = ExportPdfAsync()),
@@ -298,6 +303,28 @@ public class TimetableView : UserControl, IDisposable
         foreach (var pat in BlockPatternPresets) _addCoursePatternCombo.Items.Add(pat);
         _addCoursePatternCombo.SelectedIndex = 0;
 
+        _classHomeroomCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents || string.IsNullOrWhiteSpace(_selectedClass)) return;
+            var selectedName = (_classHomeroomCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+            _dataset.SetHomeroomTeacher(_selectedClass, selectedName);
+            RebuildClassList();
+            UpdateSelectedClassHeader();
+        };
+
+        _selectedClassHeader.VerticalAlignment = VerticalAlignment.Center;
+        var homeroomRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Sınıf Öğretmeni:", Classes = { "muted" }, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center },
+                _classHomeroomCombo
+            }
+        };
+
         var addCourseBar = new Border
         {
             Classes = { "card" },
@@ -307,7 +334,7 @@ public class TimetableView : UserControl, IDisposable
                 Spacing = 8,
                 Children =
                 {
-                    _selectedClassHeader,
+                    UiHelpers.MakeWrapRow(10, 4, _selectedClassHeader, homeroomRow),
                     new WrapPanel
                     {
                         Orientation = Orientation.Horizontal,
@@ -409,24 +436,40 @@ public class TimetableView : UserControl, IDisposable
         {
             if (_suppressEvents) return;
             if (SelectedTeacher is { } t && !string.IsNullOrWhiteSpace(_tNameBox.Text))
-                t.Name = _tNameBox.Text.Trim();
+            {
+                var nextName = _tNameBox.Text.Trim();
+                var prevName = t.Name;
+                if (!string.Equals(prevName, nextName, StringComparison.Ordinal))
+                {
+                    t.Name = nextName;
+                    RenameHomeroomTeacherReferences(prevName, nextName);
+                }
+            }
         };
         _tNameBox.LostFocus += (_, _) =>
         {
             if (SelectedTeacher is { } t && !string.IsNullOrWhiteSpace(_tNameBox.Text))
             {
-                t.Name = _tNameBox.Text.Trim();
+                var nextName = _tNameBox.Text.Trim();
+                RenameHomeroomTeacherReferences(t.Name, nextName);
+                t.Name = nextName;
                 RebuildTeacherList();
                 RefreshTeacherRoomCombos();
+                RebuildClassList();
+                UpdateSelectedClassHeader();
             }
         };
         _tNameBox.KeyDown += (_, e) =>
         {
             if (e.Key == Avalonia.Input.Key.Enter && SelectedTeacher is { } t && !string.IsNullOrWhiteSpace(_tNameBox.Text))
             {
-                t.Name = _tNameBox.Text.Trim();
+                var nextName = _tNameBox.Text.Trim();
+                RenameHomeroomTeacherReferences(t.Name, nextName);
+                t.Name = nextName;
                 RebuildTeacherList();
                 RefreshTeacherRoomCombos();
+                RebuildClassList();
+                UpdateSelectedClassHeader();
                 e.Handled = true;
             }
         };
@@ -746,6 +789,7 @@ public class TimetableView : UserControl, IDisposable
             {
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(8, 2),
+                VerticalAlignment = VerticalAlignment.Center,
                 Background = new SolidColorBrush(Color.Parse(badgeColor)),
                 Child = new TextBlock
                 {
@@ -756,12 +800,26 @@ public class TimetableView : UserControl, IDisposable
                 }
             };
 
+            var homeroom = _dataset.GetHomeroomTeacher(cls);
+            Control labelCtrl = string.IsNullOrWhiteSpace(homeroom)
+                ? new TextBlock { Text = cls, FontWeight = FontWeight.Bold, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center }
+                : new StackPanel
+                {
+                    Spacing = 1,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = cls, FontWeight = FontWeight.Bold, FontSize = 13.5 },
+                        new TextBlock { Text = "Sınıf Öğrt: " + homeroom, FontSize = 10.5, Classes = { "muted" }, TextTrimming = TextTrimming.CharacterEllipsis }
+                    }
+                };
+
             var row = new DockPanel
             {
                 Children =
                 {
                     badge.Also(b => DockPanel.SetDock(b, Dock.Right)),
-                    new TextBlock { Text = cls, FontWeight = FontWeight.Bold, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center }
+                    labelCtrl
                 }
             };
 
@@ -784,11 +842,40 @@ public class TimetableView : UserControl, IDisposable
         foreach (var r in _dataset.Rooms)
             _addCourseRoomCombo.Items.Add(new ComboBoxItem { Content = r, Tag = r });
         _addCourseRoomCombo.SelectedIndex = 0;
+
+        RefreshClassHomeroomCombo();
     }
 
-    private void RebuildCoursesForSelectedClass()
+    private void RefreshClassHomeroomCombo()
     {
-        _coursesHost.Children.Clear();
+        _suppressEvents = true;
+        _classHomeroomCombo.Items.Clear();
+        _classHomeroomCombo.Items.Add(new ComboBoxItem { Content = "(Belirtilmemiş)", Tag = string.Empty });
+
+        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+        var currentHomeroom = _dataset.GetHomeroomTeacher(_selectedClass);
+        int selIdx = 0;
+
+        foreach (var t in _dataset.Teachers)
+        {
+            _classHomeroomCombo.Items.Add(new ComboBoxItem { Content = t.Name, Tag = t.Name });
+            if (!string.IsNullOrWhiteSpace(currentHomeroom) && trIgnore.Equals(t.Name.Trim(), currentHomeroom.Trim()))
+                selIdx = _classHomeroomCombo.Items.Count - 1;
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentHomeroom) && selIdx == 0)
+        {
+            _classHomeroomCombo.Items.Add(new ComboBoxItem { Content = currentHomeroom, Tag = currentHomeroom });
+            selIdx = _classHomeroomCombo.Items.Count - 1;
+        }
+
+        _classHomeroomCombo.IsEnabled = !string.IsNullOrWhiteSpace(_selectedClass);
+        _classHomeroomCombo.SelectedIndex = selIdx;
+        _suppressEvents = false;
+    }
+
+    private void UpdateSelectedClassHeader()
+    {
         if (string.IsNullOrWhiteSpace(_selectedClass))
         {
             _selectedClassHeader.Text = "Soldan bir sınıf seçin veya yeni sınıf ekleyin";
@@ -796,10 +883,23 @@ public class TimetableView : UserControl, IDisposable
         }
 
         int targetHours = Math.Clamp(_dataset.NumDays, 1, 7) * Math.Clamp(_dataset.HoursPerDay, 1, 12);
-        var courses = _dataset.Courses.Where(c => c.ClassName == _selectedClass).ToList();
-        int sum = courses.Sum(c => c.WeeklyHours);
-        _selectedClassHeader.Text = $"{_selectedClass} Şubesi Ders Dağılımı  •  Toplam: {sum} / {targetHours} Saat";
+        int sum = _dataset.Courses.Where(c => c.ClassName == _selectedClass).Sum(c => c.WeeklyHours);
+        var homeroom = _dataset.GetHomeroomTeacher(_selectedClass);
+        _selectedClassHeader.Text = string.IsNullOrWhiteSpace(homeroom)
+            ? $"{_selectedClass} Şubesi Ders Dağılımı  •  Toplam: {sum} / {targetHours} Saat"
+            : $"{_selectedClass} Şubesi Ders Dağılımı  •  Toplam: {sum} / {targetHours} Saat  •  Sınıf Öğrt: {homeroom}";
+    }
 
+    private void RebuildCoursesForSelectedClass()
+    {
+        _coursesHost.Children.Clear();
+        RefreshClassHomeroomCombo();
+        UpdateSelectedClassHeader();
+
+        if (string.IsNullOrWhiteSpace(_selectedClass))
+            return;
+
+        var courses = _dataset.Courses.Where(c => c.ClassName == _selectedClass).ToList();
         if (courses.Count == 0)
         {
             _coursesHost.Children.Add(new TextBlock { Text = "Bu sınıfa henüz ders atanmamış.", Classes = { "muted" } });
@@ -811,11 +911,17 @@ public class TimetableView : UserControl, IDisposable
             var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(course.SubjectName, course.ColorHex);
             var tCombo = new ComboBox { Width = 155 };
             int tSel = 0;
+            bool hasAssignedTeacher = !string.IsNullOrWhiteSpace(course.TeacherId) &&
+                                      _dataset.Teachers.Any(t => t.Id == course.TeacherId);
+            if (!hasAssignedTeacher)
+                tCombo.Items.Add(new ComboBoxItem { Content = "(Öğretmen Seçin)", Tag = string.Empty });
+
             for (int ti = 0; ti < _dataset.Teachers.Count; ti++)
             {
                 var t = _dataset.Teachers[ti];
                 tCombo.Items.Add(new ComboBoxItem { Content = t.Name, Tag = t.Id });
-                if (t.Id == course.TeacherId) tSel = ti;
+                if (hasAssignedTeacher && t.Id == course.TeacherId)
+                    tSel = tCombo.Items.Count - 1;
             }
             if (tCombo.Items.Count > 0) tCombo.SelectedIndex = tSel;
             tCombo.SelectionChanged += (_, _) =>
@@ -855,7 +961,7 @@ public class TimetableView : UserControl, IDisposable
                 {
                     course.WeeklyHours = (int)hrsUpDown.Value.Value;
                     RebuildClassList();
-                    _selectedClassHeader.Text = $"{_selectedClass} Şubesi Ders Dağılımı  •  Toplam: {_dataset.Courses.Where(c => c.ClassName == _selectedClass).Sum(c => c.WeeklyHours)} / {targetHours} Saat";
+                    UpdateSelectedClassHeader();
                 }
             };
 
@@ -875,6 +981,8 @@ public class TimetableView : UserControl, IDisposable
                 Width = 148,
                 FontWeight = FontWeight.SemiBold
             };
+            if (!string.IsNullOrWhiteSpace(course.CourseCode))
+                ToolTip.SetTip(subjTb, $"Ders Kodu: {course.CourseCode}");
             subjTb.TextChanged += (_, _) =>
             {
                 if (!string.IsNullOrWhiteSpace(subjTb.Text)) course.SubjectName = subjTb.Text.Trim();
@@ -884,21 +992,45 @@ public class TimetableView : UserControl, IDisposable
                 if (!string.IsNullOrWhiteSpace(subjTb.Text)) course.SubjectName = subjTb.Text.Trim();
             };
 
-            var wrapControls = UiHelpers.MakeWrapRow(6, 4,
-                subjTb,
-                tCombo,
-                rCombo,
-                new TextBlock { Text = "Saat:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                hrsUpDown,
-                new TextBlock { Text = "Blok:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                patternBox,
-                UiHelpers.MakeButton("Sil", "danger", () =>
+            var rowItems = new List<Control>();
+            if (!string.IsNullOrWhiteSpace(course.CourseCode))
+            {
+                var codePill = new Border
                 {
-                    _dataset.Courses.Remove(course);
-                    RebuildClassList();
-                    RebuildCoursesForSelectedClass();
-                    RebuildTeacherList();
-                }));
+                    CornerRadius = new CornerRadius(5),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(6, 2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = course.CourseCode,
+                        FontSize = 10.5,
+                        FontWeight = FontWeight.SemiBold,
+                        Classes = { "muted" }
+                    }
+                };
+                codePill.Bind(Border.BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
+                codePill.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+                ToolTip.SetTip(codePill, "Ders Kodu");
+                rowItems.Add(codePill);
+            }
+
+            rowItems.Add(subjTb);
+            rowItems.Add(tCombo);
+            rowItems.Add(rCombo);
+            rowItems.Add(new TextBlock { Text = "Saat:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center });
+            rowItems.Add(hrsUpDown);
+            rowItems.Add(new TextBlock { Text = "Blok:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center });
+            rowItems.Add(patternBox);
+            rowItems.Add(UiHelpers.MakeButton("Sil", "danger", () =>
+            {
+                _dataset.Courses.Remove(course);
+                RebuildClassList();
+                RebuildCoursesForSelectedClass();
+                RebuildTeacherList();
+            }));
+
+            var wrapControls = UiHelpers.MakeWrapRow(6, 4, rowItems.ToArray());
 
             var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("8,8,*") };
             var colorBar = new Border
@@ -1523,11 +1655,16 @@ public class TimetableView : UserControl, IDisposable
         var next = await UiHelpers.PromptTextAsync(w, "Şube Yeniden Adlandır", "Yeni Şube Adı:", _selectedClass);
         if (string.IsNullOrWhiteSpace(next)) return;
         var old = _selectedClass;
+        var trimmed = next.Trim();
         int idx = _dataset.Classes.IndexOf(old);
-        if (idx >= 0) _dataset.Classes[idx] = next.Trim();
-        foreach (var c in _dataset.Courses.Where(c => c.ClassName == old)) c.ClassName = next.Trim();
+        if (idx >= 0) _dataset.Classes[idx] = trimmed;
+        var oldHomeroom = _dataset.GetHomeroomTeacher(old);
+        _dataset.SetHomeroomTeacher(old, null);
+        if (!string.IsNullOrWhiteSpace(oldHomeroom))
+            _dataset.SetHomeroomTeacher(trimmed, oldHomeroom);
+        foreach (var c in _dataset.Courses.Where(c => c.ClassName == old)) c.ClassName = trimmed;
         _solution.Placements.RemoveAll(p => p.ClassName == old);
-        _selectedClass = next.Trim();
+        _selectedClass = trimmed;
         SyncAllFromDataset();
     }
 
@@ -1536,10 +1673,24 @@ public class TimetableView : UserControl, IDisposable
         if (string.IsNullOrWhiteSpace(_selectedClass)) return;
         var cls = _selectedClass;
         _dataset.Classes.Remove(cls);
+        _dataset.SetHomeroomTeacher(cls, null);
         _dataset.Courses.RemoveAll(c => c.ClassName == cls);
         _solution.Placements.RemoveAll(p => p.ClassName == cls);
         _selectedClass = _dataset.Classes.FirstOrDefault() ?? string.Empty;
         SyncAllFromDataset();
+    }
+
+    private void RenameHomeroomTeacherReferences(string? oldName, string? newName)
+    {
+        if (string.IsNullOrWhiteSpace(oldName) || string.IsNullOrWhiteSpace(newName)) return;
+        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+        if (trIgnore.Equals(oldName.Trim(), newName.Trim())) return;
+
+        foreach (var cls in _dataset.ClassHomeroomTeachers.Keys.ToList())
+        {
+            if (trIgnore.Equals(_dataset.ClassHomeroomTeachers[cls]?.Trim(), oldName.Trim()))
+                _dataset.ClassHomeroomTeachers[cls] = newName.Trim();
+        }
     }
 
     private void AddCourseToSelectedClass()
@@ -1760,6 +1911,221 @@ public class TimetableView : UserControl, IDisposable
         SetStatusBanner($"{uniqueParsed.Count} öğretmen içe aktarıldı.", true);
     }
 
+    private async Task ImportFullTimetableFromFileAsync()
+    {
+        var paths = await UiHelpers.PickOpenFilesAsync(this, "Ders Programı Özeti İçe Aktar (PDF / Excel / CSV)",
+            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+        if (paths.Count == 0) return;
+
+        try
+        {
+            SetStatusBanner("Ders programı özeti okunuyor...", true);
+            var pathList = paths.ToList();
+            var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+
+            var (result, warnings, fallbackClassCount, fallbackTeacherCount) = await Task.Run(() =>
+            {
+                var res = TimetableImportParser.MergeFiles(pathList, out var warn);
+                int fbClasses = 0;
+                int fbTeachers = 0;
+                if (!res.HasTimetableData)
+                {
+                    var clsSet = new HashSet<string>(trIgnore);
+                    var tSet = new HashSet<string>(trIgnore);
+                    foreach (var p in pathList)
+                    {
+                        var rows = TabularImportHelper.ReadRowsFromFile(p, out _);
+                        foreach (var c in SchoolListImportParser.ParseClasses(rows, p)) clsSet.Add(c);
+                        foreach (var t in TimetableDataset.ParseTeachersFromRows(rows)) tSet.Add(t.Name);
+                    }
+                    fbClasses = clsSet.Count;
+                    fbTeachers = tSet.Count;
+                }
+                return (res, warn, fbClasses, fbTeachers);
+            });
+            if (_disposed) return;
+
+            if (!result.HasTimetableData)
+            {
+                if (TopLevel.GetTopLevel(this) is Window w)
+                {
+                    string msg;
+                    if (warnings.Count > 0)
+                    {
+                        msg = string.Join("\n", warnings);
+                    }
+                    else if (fallbackClassCount > 0 || fallbackTeacherCount > 0)
+                    {
+                        msg = $"Seçilen dosyada ders-saat-öğretmen dağılımı tablosu bulunamadı (yalnızca {fallbackClassCount} şube / {fallbackTeacherCount} öğretmen algılandı).\n\nSadece şube veya öğretmen eklemek için ilgili sekmedeki içe aktarma düğmelerini kullanabilirsiniz.";
+                    }
+                    else
+                    {
+                        msg = "Seçilen dosyadan ders programı özeti (sınıf, ders, saat ve öğretmen) algılanamadı.";
+                    }
+                    await UiHelpers.ShowInfoAsync(w, "Ders Programı Algılanamadı", msg);
+                }
+                SetStatusBanner("Ders programı özetinden tablo algılanamadı.", false);
+                return;
+            }
+
+            await ConfirmAndApplyImportedTimetableAsync(result, warnings);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && TopLevel.GetTopLevel(this) is Window w)
+                await UiHelpers.ShowInfoAsync(w, "İçe Aktarma Hatası", ex.Message);
+        }
+    }
+
+    private async Task ConfirmAndApplyImportedTimetableAsync(TimetableImportResult result, List<string> warnings)
+    {
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+
+        var summary = $"{result.Classes.Count} şube • {result.Teachers.Count} öğretmen • {result.Courses.Count} ders ({result.TotalHours} saat)";
+        if (result.ClassHomeroomTeachers.Count > 0)
+            summary += $" • {result.ClassHomeroomTeachers.Count} sınıf öğretmeni";
+        if (result.UnassignedTeacherCourseCount > 0)
+            summary += $"\nUyarı: {result.UnassignedTeacherCourseCount} derste öğretmen belirtilmemiş.";
+        if (warnings.Count > 0)
+            summary += $"\nNot: {warnings[0]}";
+
+        var previewLines = new List<string>();
+        foreach (var cls in result.Classes)
+        {
+            var clsCourses = result.Courses.Where(c => trIgnore.Equals(c.ClassName, cls)).ToList();
+            int hrs = clsCourses.Sum(c => c.WeeklyHours);
+            var hr = result.ClassHomeroomTeachers.TryGetValue(cls, out var hName) ? hName : string.Empty;
+            var sample = string.Join(", ", clsCourses.Take(4).Select(c => $"{c.SubjectName}({c.WeeklyHours}s)"));
+            if (clsCourses.Count > 4) sample += $" +{clsCourses.Count - 4} ders";
+            var hrText = string.IsNullOrWhiteSpace(hr) ? string.Empty : $", Sınıf Öğrt: {hr}";
+            previewLines.Add($"📚 {cls} ({hrs}s, {clsCourses.Count} ders{hrText}): {sample}");
+        }
+
+        if (result.Teachers.Count > 0)
+        {
+            previewLines.Add(string.Empty);
+            previewLines.Add($"─── Algılanan Öğretmenler ({result.Teachers.Count}) ───");
+            foreach (var t in result.Teachers)
+            {
+                var br = string.IsNullOrWhiteSpace(t.InferredBranch) ? "Branş yok" : t.InferredBranch;
+                previewLines.Add($"👨‍🏫 {t.Name} — {br} ({t.TotalWeeklyHours}s, Maks {t.SuggestedMaxDailyHours}s/gün)");
+            }
+        }
+
+        var action = ImportPreviewAction.Replace;
+        if (owner is not null)
+        {
+            var res = await ImportPreviewDialog.ShowAsync(
+                owner,
+                "Ders Programı Özeti İçe Aktarma Önizleme",
+                summary,
+                previewLines);
+            action = res.Action;
+        }
+        if (action == ImportPreviewAction.Cancel) return;
+
+        ApplyImportedTimetable(result, action);
+    }
+
+    private void ApplyImportedTimetable(TimetableImportResult result, ImportPreviewAction action)
+    {
+        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+
+        if (action == ImportPreviewAction.Replace)
+        {
+            _dataset = result.ToDataset(_dataset.Title);
+            _solution = new TimetableSolution();
+            _pendingSwapSlot = null;
+            _selectedClass = _dataset.Classes.FirstOrDefault() ?? string.Empty;
+            _selectedTeacherId = _dataset.Teachers.FirstOrDefault()?.Id ?? string.Empty;
+            SyncAllFromDataset();
+            SetStatusBanner($"{result.Classes.Count} şube, {result.Teachers.Count} öğretmen ve {result.Courses.Count} ders ({result.TotalHours} saat) içe aktarıldı. Program dağıtılıyor...", true);
+            _ = RunSolveAsync(preserveLocks: false);
+            return;
+        }
+
+        // Append into existing dataset
+        _dataset.HoursPerDay = Math.Clamp(Math.Max(_dataset.HoursPerDay, result.SuggestedHoursPerDay), 1, 12);
+        foreach (var cls in result.Classes)
+        {
+            if (!_dataset.Classes.Contains(cls, trIgnore))
+                _dataset.Classes.Add(cls);
+        }
+
+        foreach (var kv in result.ClassHomeroomTeachers)
+        {
+            if (string.IsNullOrWhiteSpace(_dataset.GetHomeroomTeacher(kv.Key)) && !string.IsNullOrWhiteSpace(kv.Value))
+                _dataset.SetHomeroomTeacher(kv.Key, kv.Value);
+        }
+
+        foreach (var room in result.Rooms)
+        {
+            if (!_dataset.Rooms.Contains(room, trIgnore))
+                _dataset.Rooms.Add(room);
+        }
+
+        var teacherIdByName = new Dictionary<string, string>(trIgnore);
+        foreach (var t in _dataset.Teachers)
+            teacherIdByName.TryAdd(t.Name.Trim(), t.Id);
+
+        foreach (var impT in result.Teachers)
+        {
+            var tName = impT.Name.Trim();
+            if (!teacherIdByName.ContainsKey(tName))
+            {
+                var nt = new TimetableTeacher
+                {
+                    Id = "t_" + Guid.NewGuid().ToString("N")[..6],
+                    Name = tName,
+                    Branch = impT.InferredBranch.Trim(),
+                    MaxDailyHours = Math.Clamp(impT.SuggestedMaxDailyHours, 1, Math.Max(6, _dataset.HoursPerDay))
+                };
+                _dataset.Teachers.Add(nt);
+                teacherIdByName[tName] = nt.Id;
+            }
+        }
+
+        int addedCourses = 0;
+        foreach (var c in result.Courses)
+        {
+            string tid = string.Empty;
+            if (!string.IsNullOrWhiteSpace(c.TeacherName))
+                teacherIdByName.TryGetValue(c.TeacherName.Trim(), out tid!);
+            tid ??= string.Empty;
+
+            bool exists = _dataset.Courses.Any(existing =>
+                trIgnore.Equals(existing.ClassName, c.ClassName) &&
+                trIgnore.Equals(existing.CourseCode, c.CourseCode) &&
+                trIgnore.Equals(existing.SubjectName, c.SubjectName) &&
+                string.Equals(existing.TeacherId, tid, StringComparison.OrdinalIgnoreCase));
+            if (!exists)
+            {
+                _dataset.Courses.Add(new TimetableCourse
+                {
+                    ClassName = c.ClassName.Trim(),
+                    CourseCode = c.CourseCode.Trim(),
+                    SubjectName = c.SubjectName.Trim(),
+                    TeacherId = tid,
+                    RoomName = c.RoomName.Trim(),
+                    WeeklyHours = Math.Clamp(c.WeeklyHours, 1, 20),
+                    BlockSize = c.WeeklyHours >= 2 ? 2 : 1,
+                    BlockPattern = string.Empty
+                });
+                addedCourses++;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(_selectedClass))
+            _selectedClass = _dataset.Classes.FirstOrDefault() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(_selectedTeacherId))
+            _selectedTeacherId = _dataset.Teachers.FirstOrDefault()?.Id ?? string.Empty;
+
+        SyncAllFromDataset();
+        SetStatusBanner($"Mevcut programa {addedCourses} yeni ders ve {result.Classes.Count} şube işlendi. Yeniden dağıtılıyor...", true);
+        _ = RunSolveAsync(preserveLocks: true);
+    }
+
     private async Task ImportClassesFromFileAsync()
     {
         var paths = await UiHelpers.PickOpenFilesAsync(this, "Sınıf / Şube Listesi İçe Aktar (PDF / Excel / CSV)",
@@ -1771,11 +2137,15 @@ public class TimetableView : UserControl, IDisposable
             SetStatusBanner("Şube listesi okunuyor...", true);
             var pathList = paths.ToList();
             var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
-            var (sorted, warnings) = await Task.Run(() =>
+            var (fullResult, sorted, warnings) = await Task.Run(() =>
             {
-                var discovered = new HashSet<string>(trIgnore);
-                var warn = new List<string>();
+                var ttResult = TimetableImportParser.MergeFiles(pathList, out var warn);
+                if (ttResult.HasTimetableData)
+                {
+                    return (ttResult, ttResult.Classes, warn);
+                }
 
+                var discovered = new HashSet<string>(trIgnore);
                 foreach (var path in pathList)
                 {
                     var rows = TabularImportHelper.ReadRowsFromFile(path, out var err);
@@ -1788,9 +2158,15 @@ public class TimetableView : UserControl, IDisposable
                     .OrderBy(c => OkulTorenStudio.Core.School.ExamSeatingSolver.ExtractGradeLevel(c))
                     .ThenBy(c => c, trIgnore)
                     .ToList();
-                return (ordered, warn);
+                return (ttResult, ordered, warn);
             });
             if (_disposed) return;
+
+            if (fullResult.HasTimetableData)
+            {
+                await ConfirmAndApplyImportedTimetableAsync(fullResult, warnings);
+                return;
+            }
 
             var owner = TopLevel.GetTopLevel(this) as Window;
             if (sorted.Count == 0)
