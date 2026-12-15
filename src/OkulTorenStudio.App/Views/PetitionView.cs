@@ -22,7 +22,8 @@ public class PetitionView : UserControl, IDisposable
 
     // Left column
     private readonly TextBox _searchBox = new() { Watermark = "Dilekçe veya yazı ara..." };
-    private readonly ListBox _templateListBox = new() { MinHeight = 320 };
+    private readonly ListBox _templateListBox = new() { MinHeight = 0, ClipToBounds = true };
+    private bool _autoFitZoom = true;
 
     // Middle Tab 1: Form Fill
     private readonly CheckBox _showLogoCheck = new() { Content = "Makam üstünde okul logosu göster", IsChecked = true };
@@ -46,6 +47,7 @@ public class PetitionView : UserControl, IDisposable
 
     public PetitionView()
     {
+        _zoom = 0.78;
         if (_templates.Count > 0) _active = _templates[0];
 
         // ─── Left Column: Templates ───
@@ -65,43 +67,56 @@ public class PetitionView : UserControl, IDisposable
             }
         };
 
-        var leftCard = UiHelpers.CreateCard(new DockPanel
+        var leftHeader = new StackPanel
         {
+            Spacing = 6,
+            Margin = new Thickness(0, 0, 0, 6),
             Children =
             {
-                new StackPanel
-                {
-                    Spacing = 8,
-                    Margin = new Thickness(0, 0, 0, 8),
-                    Children =
-                    {
-                        new TextBlock { Text = "Resmi Yazı & Dilekçe Şablonları", Classes = { "sectionTitle" } },
-                        _searchBox
-                    }
-                }.Also(s => DockPanel.SetDock(s, Dock.Top)),
-                new StackPanel
-                {
-                    Spacing = 6,
-                    Margin = new Thickness(0, 8, 0, 0),
-                    Children =
-                    {
-                        new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            Spacing = 6,
-                            Children =
-                            {
-                                UiHelpers.MakeButton("+ Yeni", "primary", AddNewTemplate),
-                                UiHelpers.MakeButton("Çoğalt", null, DuplicateTemplate),
-                                UiHelpers.MakeButton("Sil", "danger", DeleteTemplate)
-                            }
-                        },
-                        UiHelpers.MakeButton("Hazır Şablonları Tamamla (10 Adet)", null, MergeBuiltIns)
-                    }
-                }.Also(s => DockPanel.SetDock(s, Dock.Bottom)),
-                _templateListBox
+                new TextBlock { Text = "Resmi Yazı & Dilekçe Şablonları", Classes = { "sectionTitle" }, TextWrapping = TextWrapping.Wrap },
+                _searchBox
             }
-        });
+        };
+
+        var crudRow = new UniformGrid { Columns = 3 };
+        var btnNew = UiHelpers.MakeButton("+ Yeni", "primary", AddNewTemplate);
+        btnNew.Margin = new Thickness(0, 0, 3, 0);
+        btnNew.FontSize = 11.5;
+        btnNew.Padding = new Thickness(6, 5);
+        var btnDup = UiHelpers.MakeButton("Çoğalt", null, DuplicateTemplate);
+        btnDup.Margin = new Thickness(1, 0, 1, 0);
+        btnDup.FontSize = 11.5;
+        btnDup.Padding = new Thickness(6, 5);
+        var btnDel = UiHelpers.MakeButton("Sil", "danger", DeleteTemplate);
+        btnDel.Margin = new Thickness(3, 0, 0, 0);
+        btnDel.FontSize = 11.5;
+        btnDel.Padding = new Thickness(6, 5);
+        crudRow.Children.Add(btnNew);
+        crudRow.Children.Add(btnDup);
+        crudRow.Children.Add(btnDel);
+
+        var btnMerge = UiHelpers.MakeButton("Hazır Şablonları Tamamla (10)", null, MergeBuiltIns);
+        btnMerge.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btnMerge.FontSize = 11.5;
+        btnMerge.Padding = new Thickness(8, 6);
+
+        var leftFooter = new StackPanel
+        {
+            Spacing = 6,
+            Margin = new Thickness(0, 6, 0, 0),
+            Children = { crudRow, btnMerge }
+        };
+
+        var leftLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), ClipToBounds = true };
+        Grid.SetRow(leftHeader, 0);
+        Grid.SetRow(_templateListBox, 1);
+        Grid.SetRow(leftFooter, 2);
+        leftLayout.Children.Add(leftHeader);
+        leftLayout.Children.Add(_templateListBox);
+        leftLayout.Children.Add(leftFooter);
+
+        var leftCard = UiHelpers.CreateCard(leftLayout, 10);
+        leftCard.ClipToBounds = true;
 
         // ─── Middle Column: 2-Tab Form + Structure Editor ───
         _showLogoCheck.IsCheckedChanged += (_, _) =>
@@ -165,53 +180,17 @@ public class PetitionView : UserControl, IDisposable
         }
 
         var middleTabs = new TabControl();
-        middleTabs.Items.Add(new TabItem { Header = "✍ Formu Doldur", Content = formTab });
-        middleTabs.Items.Add(new TabItem { Header = "⚙ Şablon Yapısını Düzenle", Content = structTab });
-        var middleCard = UiHelpers.CreateCard(middleTabs);
+        middleTabs.Items.Add(new TabItem { Header = "✍ Formu Doldur", Padding = new Thickness(9, 5), Content = formTab });
+        middleTabs.Items.Add(new TabItem { Header = "⚙ Şablon Düzeni", Padding = new Thickness(9, 5), Content = structTab });
+        var middleCard = UiHelpers.CreateCard(middleTabs, 12);
 
         // ─── Right Column: WYSIWYG Shadowed A4 Paper Desk ───
-        var previewToolbar = new Border
-        {
-            Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 6,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("📋 Metni Kopyala", null, () => _ = CopyTextAsync()),
-                            UiHelpers.MakeButton("PDF İndir", "primary", () => _ = ExportPdfAsync()),
-                            UiHelpers.MakeButton("Word (.docx) İndir", "success", () => _ = ExportDocxAsync())
-                        }
-                    }.Also(s => DockPanel.SetDock(s, Dock.Right)),
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 6,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Children =
-                        {
-                            new TextBlock { Text = "A4 Kağıt Önizleme", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
-                            UiHelpers.MakeButton("−", null, () => SetZoom(_zoom - 0.12)),
-                            _zoomLabel,
-                            UiHelpers.MakeButton("+", null, () => SetZoom(_zoom + 0.12)),
-                            UiHelpers.MakeButton("%100", null, () => SetZoom(1.0))
-                        }
-                    }
-                }
-            }
-        };
-
         var a4PaperCard = new Border
         {
             Background = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(24),
+            Margin = new Thickness(16),
             Padding = new Thickness(2),
             CornerRadius = new CornerRadius(2),
             BoxShadow = new BoxShadows(new BoxShadow
@@ -226,12 +205,62 @@ public class PetitionView : UserControl, IDisposable
 
         var a4DeskScroll = new ScrollViewer
         {
-            Margin = new Thickness(0, 10, 0, 0),
+            Margin = new Thickness(0, 8, 0, 0),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = a4PaperCard
         };
         a4DeskScroll.Bind(BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
+
+        void FitPreviewToWidth()
+        {
+            double avail = a4DeskScroll.Bounds.Width - 52;
+            if (avail > 200)
+            {
+                double next = Math.Clamp(avail / 660.0, 0.48, 1.10);
+                if (Math.Abs(next - _zoom) > 0.03)
+                {
+                    _zoom = next;
+                    RefreshA4Preview();
+                }
+            }
+        }
+        a4DeskScroll.SizeChanged += (_, _) => { if (_autoFitZoom) FitPreviewToWidth(); };
+
+        var previewZoomGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "A4 Önizleme", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) },
+                UiHelpers.MakeButton("−", null, () => { _autoFitZoom = false; SetZoom(_zoom - 0.12); }),
+                _zoomLabel,
+                UiHelpers.MakeButton("+", null, () => { _autoFitZoom = false; SetZoom(_zoom + 0.12); }),
+                UiHelpers.MakeButton("Sığdır", null, () => { _autoFitZoom = true; FitPreviewToWidth(); })
+            }
+        };
+
+        var previewExportGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                UiHelpers.MakeButton("📋 Kopyala", null, () => _ = CopyTextAsync()),
+                UiHelpers.MakeButton("PDF İndir", "primary", () => _ = ExportPdfAsync()),
+                UiHelpers.MakeButton("Word (.docx)", "success", () => _ = ExportDocxAsync())
+            }
+        };
+
+        var previewToolbar = new Border
+        {
+            Classes = { "toolbar" },
+            Padding = new Thickness(10, 7),
+            Child = UiHelpers.MakeWrapRow(12, 6, previewZoomGroup, previewExportGroup)
+        };
 
         var rightPane = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         Grid.SetRow(previewToolbar, 0);
@@ -242,8 +271,8 @@ public class PetitionView : UserControl, IDisposable
         // Assemble 3 columns
         var mainGrid = new Grid
         {
-            Margin = new Thickness(14, 10, 14, 14),
-            ColumnDefinitions = new ColumnDefinitions("270,12,355,12,*")
+            Margin = new Thickness(14, 8, 14, 14),
+            ColumnDefinitions = new ColumnDefinitions("248,10,312,10,*")
         };
         Grid.SetColumn(leftCard, 0);
         Grid.SetColumn(middleCard, 2);

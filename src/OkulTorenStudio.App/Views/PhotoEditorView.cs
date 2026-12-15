@@ -52,25 +52,21 @@ public class PhotoEditorView : UserControl, IDisposable
     {
         var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
 
-        var topDock = new DockPanel();
-        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        rightBtns.Children.Add(UiHelpers.MakeButton("Aktif Tasarıma Ekle", "success", () =>
-        {
-            if (_source is null) return;
-            using var full = ImageProcessor.ApplyAdjustments(_source, _adj);
-            SendPhotoToActiveDesign?.Invoke(ImageProcessor.EncodePng(full), _fileName);
-        }));
-        rightBtns.Children.Add(UiHelpers.MakeButton("PNG Kaydet", "primary", () => _ = SavePngAsync()));
-        DockPanel.SetDock(rightBtns, Dock.Right);
+        var rightBtns = UiHelpers.MakeWrapRow(6, 4,
+            UiHelpers.MakeButton("Aktif Tasarıma Ekle", "success", () =>
+            {
+                if (_source is null) return;
+                using var full = ImageProcessor.ApplyAdjustments(_source, _adj);
+                SendPhotoToActiveDesign?.Invoke(ImageProcessor.EncodePng(full), _fileName);
+            }),
+            UiHelpers.MakeButton("PNG Kaydet", "primary", () => _ = SavePngAsync()));
 
-        var leftBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        leftBtns.Children.Add(new TextBlock { Text = "Fotoğraf Editörü", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center });
-        leftBtns.Children.Add(UiHelpers.MakeButton("Fotoğraf Aç...", "primary", () => _ = OpenPhotoAsync()));
-        leftBtns.Children.Add(UiHelpers.MakeButton("Sıfırla", null, ResetAll));
+        var leftBtns = UiHelpers.MakeWrapRow(8, 4,
+            new TextBlock { Text = "Fotoğraf Editörü", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center },
+            UiHelpers.MakeButton("Fotoğraf Aç...", "primary", () => _ = OpenPhotoAsync()),
+            UiHelpers.MakeButton("Sıfırla", null, ResetAll));
 
-        topDock.Children.Add(rightBtns);
-        topDock.Children.Add(leftBtns);
-        var topBar = UiHelpers.CreateToolbar(topDock);
+        var topBar = UiHelpers.CreateToolbar(UiHelpers.CreateResponsiveBar(leftBtns, rightBtns));
         topBar.Margin = new Thickness(0, 0, 0, 10);
         DockPanel.SetDock(topBar, Dock.Top);
         root.Children.Add(topBar);

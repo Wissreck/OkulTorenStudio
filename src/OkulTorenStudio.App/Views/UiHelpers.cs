@@ -78,7 +78,8 @@ public static class UiHelpers
         var dlg = new Window
         {
             Title = title,
-            Width = 440,
+            Width = 460,
+            MaxHeight = 460,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = owner is not null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
             CanResize = false
@@ -93,7 +94,11 @@ public static class UiHelpers
             Spacing = 14,
             Children =
             {
-                new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 },
+                new ScrollViewer
+                {
+                    MaxHeight = 320,
+                    Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 }
+                },
                 ok
             }
         };
@@ -173,6 +178,32 @@ public static class UiHelpers
         return result;
     }
 
+    public static WrapPanel MakeWrapRow(double hGap = 6, double vGap = 6, params Control[] children)
+    {
+        var wp = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var child in children)
+        {
+            var m = child.Margin;
+            child.Margin = new Thickness(m.Left, m.Top, m.Right + hGap, m.Bottom + vGap);
+            wp.Children.Add(child);
+        }
+        return wp;
+    }
+
+    public static Grid CreateResponsiveBar(Control left, Control right)
+    {
+        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        left.Margin = new Thickness(left.Margin.Left, left.Margin.Top, left.Margin.Right + 8, left.Margin.Bottom);
+        if (left.VerticalAlignment == VerticalAlignment.Stretch)
+            left.VerticalAlignment = VerticalAlignment.Center;
+        right.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(left, 0);
+        Grid.SetColumn(right, 1);
+        g.Children.Add(left);
+        g.Children.Add(right);
+        return g;
+    }
+
     public static async Task<string?> PickOpenFileAsync(Control anchor, string title, params (string Name, string[] Patterns)[] filters)
     {
         var top = TopLevel.GetTopLevel(anchor);
@@ -184,6 +215,23 @@ public static class UiHelpers
             FileTypeFilter = filters.Select(f => new FilePickerFileType(f.Name) { Patterns = f.Patterns }).ToList()
         });
         return files.FirstOrDefault()?.TryGetLocalPath();
+    }
+
+    public static async Task<IReadOnlyList<string>> PickOpenFilesAsync(Control anchor, string title, params (string Name, string[] Patterns)[] filters)
+    {
+        var top = TopLevel.GetTopLevel(anchor);
+        if (top is null) return Array.Empty<string>();
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = true,
+            FileTypeFilter = filters.Select(f => new FilePickerFileType(f.Name) { Patterns = f.Patterns }).ToList()
+        });
+        return files
+            .Select(f => f.TryGetLocalPath())
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Cast<string>()
+            .ToList();
     }
 
     public static async Task<string?> PickSaveFileAsync(Control anchor, string title, string suggestedFileName, string defaultExt, string filterName, params string[] patterns)

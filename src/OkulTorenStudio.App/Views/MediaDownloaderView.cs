@@ -44,8 +44,7 @@ public class MediaDownloaderView : UserControl, IDisposable
         var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
 
         // Top Bar
-        var topDock = new DockPanel();
-        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var rightBtns = UiHelpers.MakeWrapRow(8, 4);
         _btnInstallFf = UiHelpers.MakeButton("FFmpeg Kur (1080p / MP3)", null, () =>
         {
             SetBusy(true);
@@ -60,28 +59,20 @@ public class MediaDownloaderView : UserControl, IDisposable
             _progressLabel.Text = "yt-dlp ve Deno JS motoru indiriliyor...";
             _engine.InstallOrUpdateYtDlpAndDeno();
         });
+        _btnInstallFf.Margin = new Thickness(0, 0, 8, 4);
+        _btnInstallYt.Margin = new Thickness(0, 0, 0, 4);
         rightBtns.Children.Add(_btnInstallFf);
         rightBtns.Children.Add(_btnInstallYt);
-        DockPanel.SetDock(rightBtns, Dock.Right);
 
         _lblYt = new TextBlock { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
         _lblJs = new TextBlock { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
         _lblFf = new TextBlock { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
 
-        var leftTop = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 12,
-            Children =
-            {
-                new TextBlock { Text = "Video ve Ses İndirici", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center },
-                _lblYt, _lblJs, _lblFf
-            }
-        };
-        topDock.Children.Add(rightBtns);
-        topDock.Children.Add(leftTop);
+        var leftTop = UiHelpers.MakeWrapRow(10, 4,
+            new TextBlock { Text = "Video ve Ses İndirici", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center },
+            _lblYt, _lblJs, _lblFf);
 
-        var topBar = UiHelpers.CreateToolbar(topDock);
+        var topBar = UiHelpers.CreateToolbar(UiHelpers.CreateResponsiveBar(leftTop, rightBtns));
         topBar.Margin = new Thickness(0, 0, 0, 10);
         DockPanel.SetDock(topBar, Dock.Top);
         root.Children.Add(topBar);

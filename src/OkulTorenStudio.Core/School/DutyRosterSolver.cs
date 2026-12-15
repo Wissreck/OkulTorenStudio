@@ -85,30 +85,14 @@ public class DutyRosterDataset
 
     public static List<DutyTeacherSpec> ParseTeachersFromRows(IReadOnlyList<string[]> rows)
     {
-        var list = new List<DutyTeacherSpec>();
-        if (rows.Count == 0) return list;
-
-        int start = TabularImportHelper.LooksLikeHeaderRow(rows[0]) ? 1 : 0;
-        for (int i = start; i < rows.Count; i++)
+        var records = SchoolListImportParser.ParseTeachers(rows);
+        return records.Select(r => new DutyTeacherSpec
         {
-            var r = rows[i];
-            var name = r.ElementAtOrDefault(0)?.Trim() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(name)) continue;
-
-            var branch = r.ElementAtOrDefault(1)?.Trim() ?? string.Empty;
-            int weekly = 1;
-            if (int.TryParse(r.ElementAtOrDefault(2)?.Trim(), out int parsedWeekly) && parsedWeekly is >= 1 and <= 6)
-                weekly = parsedWeekly;
-
-            list.Add(new DutyTeacherSpec
-            {
-                Id = "d_" + Guid.NewGuid().ToString("N")[..6],
-                Name = name,
-                Branch = branch,
-                WeeklyDuties = weekly
-            });
-        }
-        return list;
+            Id = "d_" + Guid.NewGuid().ToString("N")[..6],
+            Name = r.Name,
+            Branch = r.Branch,
+            WeeklyDuties = r.NumericHint is >= 1 and <= 6 ? r.NumericHint.Value : 1
+        }).ToList();
     }
 }
 

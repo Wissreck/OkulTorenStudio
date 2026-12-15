@@ -42,13 +42,13 @@ public class DutyRosterView : UserControl, IDisposable
     private readonly TextBlock _statusText = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
 
     // Tab 1: Teachers & Availability
-    private readonly TextBox _teacherSearchBox = new() { Watermark = "Öğretmen veya branş ara...", Width = 220 };
+    private readonly TextBox _teacherSearchBox = new() { Watermark = "Öğretmen veya branş ara...", Width = 200 };
     private readonly StackPanel _teachersHost = new() { Spacing = 8 };
 
     // Tab 2: Locations & Settings
-    private readonly TextBox _titleBox = new() { MinWidth = 280 };
+    private readonly TextBox _titleBox = new() { MinWidth = 260 };
     private readonly TextBox _dateBox = new() { Width = 130 };
-    private readonly NumericUpDown _daysUpDown = new() { Minimum = 1, Maximum = 7, Value = 5, Width = 84 };
+    private readonly NumericUpDown _daysUpDown = new() { Minimum = 1, Maximum = 7, Value = 5, Width = 108, FormatString = "0" };
     private readonly TextBox _newLocBox = new() { Watermark = "Nöbet bölgesi adı (ör. Kütüphane)", Width = 220 };
     private readonly StackPanel _locationsHost = new() { Spacing = 6 };
 
@@ -56,7 +56,7 @@ public class DutyRosterView : UserControl, IDisposable
     private readonly Grid _matrixGrid = new();
 
     // Tab 4: Live A4 Preview
-    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold };
+    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 44 };
     private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
     private Bitmap? _previewBitmap;
 
@@ -93,7 +93,7 @@ public class DutyRosterView : UserControl, IDisposable
 
         var root = new Grid
         {
-            Margin = new Thickness(14, 10, 14, 14),
+            Margin = new Thickness(14, 8, 14, 14),
             RowDefinitions = new RowDefinitions("Auto,Auto,*")
         };
 
@@ -111,43 +111,24 @@ public class DutyRosterView : UserControl, IDisposable
         var topBar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            new TextBlock { Text = "Öğretmen Nöbet Dağıtımı", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
-                            new Button { Content = "Dosya (.nobetproj) ▾", Flyout = fileFlyout }
-                        }
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("⚖ Adaletli Nöbet Dağıt", "primary", () => _ = RunSolveAsync()),
-                            UiHelpers.MakeButton("PDF İndir", null, () => _ = ExportPdfAsync()),
-                            UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
-                        }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
-                }
-            }
+            Child = UiHelpers.CreateResponsiveBar(
+                UiHelpers.MakeWrapRow(8, 4,
+                    new TextBlock { Text = "Öğretmen Nöbet Dağıtımı", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
+                    new Button { Content = "Dosya (.nobetproj) ▾", Flyout = fileFlyout }),
+                UiHelpers.MakeWrapRow(6, 4,
+                    UiHelpers.MakeButton("⚖ Adaletli Nöbet Dağıt", "primary", () => _ = RunSolveAsync()),
+                    UiHelpers.MakeButton("PDF İndir", null, () => _ = ExportPdfAsync()),
+                    UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())))
         };
         Grid.SetRow(topBar, 0);
         root.Children.Add(topBar);
 
-        _statusBanner.Margin = new Thickness(0, 8, 0, 0);
+        _statusBanner.Margin = new Thickness(0, 6, 0, 0);
         _statusBanner.Child = _statusText;
         Grid.SetRow(_statusBanner, 1);
         root.Children.Add(_statusBanner);
 
-        var tabs = new TabControl { Margin = new Thickness(0, 10, 0, 0) };
+        var tabs = new TabControl { Margin = new Thickness(0, 8, 0, 0) };
         tabs.Items.Add(new TabItem { Header = "👨‍🏫 Öğretmenler, Kapalı Günler & Yük", Content = BuildTeachersTab() });
         tabs.Items.Add(new TabItem { Header = "📅 Haftalık Nöbet Matrisi", Content = BuildMatrixTab() });
         tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
@@ -182,34 +163,15 @@ public class DutyRosterView : UserControl, IDisposable
         var toolbar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("📥 Excel / CSV İçe Aktar", null, () => _ = ImportTeachersFromFileAsync()),
-                            UiHelpers.MakeButton("Tüm Günleri Aç (Herkes)", null, OpenAllTeacherDays),
-                            UiHelpers.MakeButton("+ Yeni Öğretmen", "primary", AddNewTeacher)
-                        }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 10,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Children =
-                        {
-                            _teacherSearchBox,
-                            new TextBlock { Text = "Kırmızı = Nöbete Kapalı Gün • Sağdaki çubuk haftalık hedef doluluk oranını gösterir.", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center }
-                        }
-                    }
-                }
-            }
+            Child = UiHelpers.CreateResponsiveBar(
+                UiHelpers.MakeWrapRow(8, 4,
+                    _teacherSearchBox,
+                    new TextBlock { Text = "Kırmızı = Nöbete Kapalı Gün", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center }),
+                UiHelpers.MakeWrapRow(6, 4,
+                    UiHelpers.MakeButton("📄 PDF / Excel Al", null, () => _ = ImportTeachersFromFileAsync()),
+                    UiHelpers.MakeButton("📋 Liste Yapıştır", null, () => _ = BulkPasteTeachersAsync()),
+                    UiHelpers.MakeButton("Tüm Günleri Aç", null, OpenAllTeacherDays),
+                    UiHelpers.MakeButton("+ Yeni Öğretmen", "primary", AddNewTeacher)))
         };
 
         var scroll = new ScrollViewer
@@ -233,17 +195,12 @@ public class DutyRosterView : UserControl, IDisposable
         var bar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
+            Child = new TextBlock
             {
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "İki nöbet kutusuna sırayla tıklayarak öğretmenlerin gün/yer görevlerini değiştirebilirsiniz (Kapalı günler korunur).",
-                        Classes = { "muted" },
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
-                }
+                Text = "İki nöbet kutusuna sırayla tıklayarak öğretmenlerin gün/yer görevlerini değiştirebilirsiniz (Kapalı günler korunur).",
+                Classes = { "muted" },
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center
             }
         };
 
@@ -270,26 +227,14 @@ public class DutyRosterView : UserControl, IDisposable
         var topBar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new TextBlock { Text = "Nöbet Çizelgesi A4 Önizleme", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 6,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                            _previewZoomLabel,
-                            UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                            UiHelpers.MakeButton("PDF Kaydet", "primary", () => _ = ExportPdfAsync()),
-                            UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
-                        }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
-                }
-            }
+            Child = UiHelpers.CreateResponsiveBar(
+                new TextBlock { Text = "Nöbet Çizelgesi A4 Önizleme", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
+                UiHelpers.MakeWrapRow(6, 4,
+                    UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
+                    _previewZoomLabel,
+                    UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
+                    UiHelpers.MakeButton("PDF Kaydet", "primary", () => _ = ExportPdfAsync()),
+                    UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())))
         };
 
         var paperFrame = new Border
@@ -331,6 +276,7 @@ public class DutyRosterView : UserControl, IDisposable
 
     private Control BuildLocationsSettingsTab()
     {
+        _titleBox.TextChanged += (_, _) => { if (!_suppressUiEvents && _titleBox.Text is not null) _dataset.Title = _titleBox.Text.Trim(); };
         _titleBox.LostFocus += (_, _) => _dataset.Title = _titleBox.Text?.Trim() ?? _dataset.Title;
         _dateBox.LostFocus += (_, _) => _dataset.EffectiveDate = _dateBox.Text?.Trim() ?? _dataset.EffectiveDate;
         _daysUpDown.ValueChanged += (_, _) =>
@@ -339,6 +285,14 @@ public class DutyRosterView : UserControl, IDisposable
             _dataset.NumDays = (int)_daysUpDown.Value.Value;
             RebuildTeachersList();
             RebuildMatrixGrid();
+        };
+        _newLocBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter)
+            {
+                AddNewLocation();
+                e.Handled = true;
+            }
         };
 
         return new ScrollViewer
@@ -423,16 +377,15 @@ public class DutyRosterView : UserControl, IDisposable
             int assignedCount = _result.Assignments.Count(a => a.TeacherId == t.Id);
             int targetCount = Math.Max(1, t.WeeklyDuties);
 
-            var nameTb = new TextBox { Text = t.Name, Width = 175, FontWeight = FontWeight.SemiBold };
-            nameTb.LostFocus += (_, _) =>
-            {
-                if (!string.IsNullOrWhiteSpace(nameTb.Text)) captured.Name = nameTb.Text.Trim();
-            };
+            var nameTb = new TextBox { Text = t.Name, Width = 165, FontWeight = FontWeight.SemiBold };
+            nameTb.TextChanged += (_, _) => { if (!string.IsNullOrWhiteSpace(nameTb.Text)) captured.Name = nameTb.Text.Trim(); };
+            nameTb.LostFocus += (_, _) => { if (!string.IsNullOrWhiteSpace(nameTb.Text)) captured.Name = nameTb.Text.Trim(); };
 
-            var branchTb = new TextBox { Text = t.Branch, Width = 130, Watermark = "Branş" };
+            var branchTb = new TextBox { Text = t.Branch, Width = 122, Watermark = "Branş" };
+            branchTb.TextChanged += (_, _) => captured.Branch = branchTb.Text?.Trim() ?? string.Empty;
             branchTb.LostFocus += (_, _) => captured.Branch = branchTb.Text?.Trim() ?? string.Empty;
 
-            var maxUp = new NumericUpDown { Minimum = 1, Maximum = 6, Value = Math.Clamp(t.WeeklyDuties, 1, 6), Width = 78 };
+            var maxUp = new NumericUpDown { Minimum = 1, Maximum = 6, Value = Math.Clamp(t.WeeklyDuties, 1, 6), Width = 104, FormatString = "0" };
             maxUp.ValueChanged += (_, _) =>
             {
                 if (maxUp.Value.HasValue)
@@ -442,7 +395,7 @@ public class DutyRosterView : UserControl, IDisposable
                 }
             };
 
-            var dayButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            var dayButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
             for (int d = 0; d < days; d++)
             {
                 int dayIdx = d;
@@ -475,13 +428,12 @@ public class DutyRosterView : UserControl, IDisposable
             toggleAllBtn.Padding = new Thickness(8, 4);
 
             // Visual fairness bar
-            double pct = Math.Clamp((double)assignedCount / targetCount, 0.0, 1.0);
             var bar = new ProgressBar
             {
                 Minimum = 0,
                 Maximum = targetCount,
                 Value = assignedCount,
-                Width = 86,
+                Width = 82,
                 Height = 10,
                 Foreground = new SolidColorBrush(Color.Parse(assignedCount == targetCount ? "#16A34A" : (assignedCount == 0 ? "#94A3B8" : "#D97706")))
             };
@@ -497,27 +449,19 @@ public class DutyRosterView : UserControl, IDisposable
                 }
             };
 
-            var row = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
+            var row = UiHelpers.MakeWrapRow(8, 4,
+                nameTb,
+                branchTb,
+                new TextBlock { Text = "Haftalık:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                maxUp,
+                dayButtons,
+                toggleAllBtn,
+                fairnessStack,
+                UiHelpers.MakeButton("Sil", "danger", () =>
                 {
-                    nameTb,
-                    branchTb,
-                    new TextBlock { Text = "Haftalık:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                    maxUp,
-                    dayButtons,
-                    toggleAllBtn,
-                    fairnessStack,
-                    UiHelpers.MakeButton("Sil", "danger", () =>
-                    {
-                        _dataset.Teachers.Remove(captured);
-                        RebuildTeachersList();
-                    })
-                }
-            };
+                    _dataset.Teachers.Remove(captured);
+                    RebuildTeachersList();
+                }));
 
             _teachersHost.Children.Add(new Border
             {
@@ -805,15 +749,111 @@ public class DutyRosterView : UserControl, IDisposable
 
     private async Task ImportTeachersFromFileAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Nöbet Öğretmeni İçe Aktar", ("Excel / CSV / TXT", new[] { "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
-        if (string.IsNullOrEmpty(path)) return;
-        var rows = TabularImportHelper.ReadRowsFromFile(path);
-        var parsed = DutyRosterDataset.ParseTeachersFromRows(rows);
-        if (parsed.Count > 0)
+        var paths = await UiHelpers.PickOpenFilesAsync(this, "Nöbet Öğretmeni İçe Aktar (PDF / Excel / CSV)",
+            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+        if (paths.Count == 0) return;
+
+        try
         {
-            _dataset.Teachers.AddRange(parsed);
-            RebuildTeachersList();
+            SetStatusBanner("Öğretmen listesi okunuyor...", true);
+            var pathList = paths.ToList();
+            var (imported, warnings) = await Task.Run(() =>
+            {
+                var list = new List<DutyTeacherSpec>();
+                var warn = new List<string>();
+                foreach (var path in pathList)
+                {
+                    var rows = TabularImportHelper.ReadRowsFromFile(path, out var err);
+                    if (!string.IsNullOrWhiteSpace(err)) warn.Add($"{Path.GetFileName(path)}: {err}");
+                    list.AddRange(DutyRosterDataset.ParseTeachersFromRows(rows));
+                }
+                return (list, warn);
+            });
+            if (_disposed) return;
+
+            await ConfirmAndApplyImportedTeachersAsync(imported, warnings);
         }
+        catch (Exception ex)
+        {
+            if (!_disposed && TopLevel.GetTopLevel(this) is Window w)
+                await UiHelpers.ShowInfoAsync(w, "İçe Aktarma Hatası", ex.Message);
+        }
+    }
+
+    private async Task BulkPasteTeachersAsync()
+    {
+        if (TopLevel.GetTopLevel(this) is not Window w) return;
+        try
+        {
+            var raw = await UiHelpers.PromptTextAsync(w, "Toplu Öğretmen Listesi Yapıştır",
+                "Her satıra: Ad Soyad - Branş  veya  Ad Soyad ; Branş ; Haftalık Nöbet biçiminde yapıştırın:",
+                "", multiline: true);
+            if (string.IsNullOrWhiteSpace(raw) || _disposed) return;
+            var rows = TabularImportHelper.ParseDelimitedText(raw);
+            var imported = DutyRosterDataset.ParseTeachersFromRows(rows);
+            await ConfirmAndApplyImportedTeachersAsync(imported, new List<string>());
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && TopLevel.GetTopLevel(this) is Window w2)
+                await UiHelpers.ShowInfoAsync(w2, "İçe Aktarma Hatası", ex.Message);
+        }
+    }
+
+    private async Task ConfirmAndApplyImportedTeachersAsync(List<DutyTeacherSpec> parsed, List<string> warnings)
+    {
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (parsed.Count == 0)
+        {
+            if (owner is not null)
+            {
+                string msg = warnings.Count > 0
+                    ? string.Join("\n", warnings)
+                    : "Dosyadan veya metinden geçerli öğretmen satırı algılanamadı.";
+                await UiHelpers.ShowInfoAsync(owner, "Öğretmen Algılanamadı", msg);
+            }
+            return;
+        }
+
+        var trIgnore = StringComparer.Create(System.Globalization.CultureInfo.GetCultureInfo("tr-TR"), true);
+        var uniqueParsed = parsed
+            .GroupBy(t => t.Name.Trim(), trIgnore)
+            .Select(g => g.First())
+            .ToList();
+
+        var previewLines = uniqueParsed
+            .Select(t => $"{t.Name} — {(string.IsNullOrWhiteSpace(t.Branch) ? "Branş yok" : t.Branch)} ({t.WeeklyDuties} nöbet)")
+            .ToList();
+
+        ImportPreviewAction action = ImportPreviewAction.Append;
+        if (owner is not null)
+        {
+            var res = await ImportPreviewDialog.ShowAsync(
+                owner,
+                "Nöbet Öğretmeni İçe Aktarma Önizleme",
+                $"{uniqueParsed.Count} öğretmen algılandı.",
+                previewLines);
+            action = res.Action;
+        }
+        if (action == ImportPreviewAction.Cancel) return;
+
+        if (action == ImportPreviewAction.Replace)
+        {
+            _dataset.Teachers.Clear();
+            _dataset.Teachers.AddRange(uniqueParsed);
+        }
+        else
+        {
+            var existingNames = _dataset.Teachers.Select(t => t.Name.Trim()).ToHashSet(trIgnore);
+            foreach (var t in uniqueParsed)
+            {
+                if (existingNames.Add(t.Name.Trim()))
+                    _dataset.Teachers.Add(t);
+            }
+        }
+
+        RebuildTeachersList();
+        SetStatusBanner($"{uniqueParsed.Count} öğretmen nöbet listesine aktarıldı.", true);
     }
 
     private async Task OpenProjectAsync()

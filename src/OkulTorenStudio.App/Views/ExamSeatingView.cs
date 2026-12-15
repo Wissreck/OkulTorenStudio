@@ -50,14 +50,14 @@ public class ExamSeatingView : UserControl, IDisposable
     private readonly TextBox _timeBox = new() { Width = 90 };
     private readonly TextBox _subjectBox = new() { Width = 160, Watermark = "Ders (isteğe bağlı)" };
     private readonly TextBox _bulkPrefixBox = new() { Text = "Salon", Width = 110 };
-    private readonly NumericUpDown _bulkCountUp = new() { Minimum = 1, Maximum = 30, Value = 4, Width = 80 };
-    private readonly NumericUpDown _bulkRowsUp = new() { Minimum = 1, Maximum = 15, Value = 5, Width = 80 };
-    private readonly NumericUpDown _bulkColsUp = new() { Minimum = 1, Maximum = 10, Value = 4, Width = 80 };
+    private readonly NumericUpDown _bulkCountUp = new() { Minimum = 1, Maximum = 30, Value = 4, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _bulkRowsUp = new() { Minimum = 1, Maximum = 15, Value = 5, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _bulkColsUp = new() { Minimum = 1, Maximum = 10, Value = 4, Width = 108, FormatString = "0" };
     private readonly StackPanel _hallsHost = new() { Spacing = 6 };
 
     // Tab 2: Students Filter & List
-    private readonly ComboBox _studentClassCombo = new() { MinWidth = 150 };
-    private readonly TextBox _studentSearchBox = new() { Watermark = "Ad, numara veya sınıf ara...", Width = 220 };
+    private readonly ComboBox _studentClassCombo = new() { MinWidth = 145 };
+    private readonly TextBox _studentSearchBox = new() { Watermark = "Ad, numara veya sınıf ara...", Width = 200 };
     private readonly TextBox _addNoBox = new() { Watermark = "Okul No", Width = 88 };
     private readonly TextBox _addNameBox = new() { Watermark = "Adı Soyadı", Width = 180 };
     private readonly TextBox _addClsBox = new() { Watermark = "Sınıf (9-A)", Width = 96 };
@@ -65,13 +65,13 @@ public class ExamSeatingView : UserControl, IDisposable
     private readonly TextBlock _studentListCountLbl = new() { FontSize = 12 };
 
     // Tab 3: Interactive Butterfly Grid
-    private readonly ComboBox _hallCombo = new() { MinWidth = 210 };
+    private readonly ComboBox _hallCombo = new() { MinWidth = 200 };
     private readonly Grid _seatGrid = new();
 
     // Tab 4: Live A4 Preview
-    private readonly ComboBox _previewHallCombo = new() { MinWidth = 200 };
-    private readonly ComboBox _previewModeCombo = new() { MinWidth = 220 };
-    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold };
+    private readonly ComboBox _previewHallCombo = new() { MinWidth = 185 };
+    private readonly ComboBox _previewModeCombo = new() { MinWidth = 210 };
+    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 44 };
     private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
     private Bitmap? _previewBitmap;
 
@@ -108,7 +108,7 @@ public class ExamSeatingView : UserControl, IDisposable
 
         var root = new Grid
         {
-            Margin = new Thickness(14, 10, 14, 14),
+            Margin = new Thickness(14, 8, 14, 14),
             RowDefinitions = new RowDefinitions("Auto,Auto,*")
         };
 
@@ -126,50 +126,26 @@ public class ExamSeatingView : UserControl, IDisposable
         var topBar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            new TextBlock { Text = "Kelebek Ortak Sınav Sistemi", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
-                            new Button { Content = "Dosya (.sinavproj) ▾", Flyout = fileFlyout }
-                        }
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("🦋 Kelebek Dağıtımı Yap", "primary", () => _ = RunSolveAsync()),
-                            UiHelpers.MakeButton("PDF İndir (Kroki + Kapı)", null, () => _ = ExportPdfAsync()),
-                            UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())
-                        }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
-                }
-            }
+            Child = UiHelpers.CreateResponsiveBar(
+                UiHelpers.MakeWrapRow(8, 4,
+                    new TextBlock { Text = "Kelebek Ortak Sınav Sistemi", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
+                    new Button { Content = "Dosya (.sinavproj) ▾", Flyout = fileFlyout }),
+                UiHelpers.MakeWrapRow(6, 4,
+                    UiHelpers.MakeButton("🦋 Kelebek Dağıtımı Yap", "primary", () => _ = RunSolveAsync()),
+                    UiHelpers.MakeButton("PDF İndir (Kroki + Kapı)", null, () => _ = ExportPdfAsync()),
+                    UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())))
         };
         Grid.SetRow(topBar, 0);
         root.Children.Add(topBar);
 
-        _statusBanner.Margin = new Thickness(0, 8, 0, 0);
-        _statusBanner.Child = new DockPanel
-        {
-            Children =
-            {
-                _capacityBadge.Also(b => { b.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(b, Dock.Right); }),
-                _statusText
-            }
-        };
+        _statusBanner.Margin = new Thickness(0, 6, 0, 0);
+        _statusBanner.Child = UiHelpers.CreateResponsiveBar(
+            _statusText,
+            _capacityBadge.Also(b => b.VerticalAlignment = VerticalAlignment.Center));
         Grid.SetRow(_statusBanner, 1);
         root.Children.Add(_statusBanner);
 
-        var tabs = new TabControl { Margin = new Thickness(0, 10, 0, 0) };
+        var tabs = new TabControl { Margin = new Thickness(0, 8, 0, 0) };
         tabs.Items.Add(new TabItem { Header = "🏫 Salonlar & Hızlı Oluşturucu", Content = BuildHallsMetaTab() });
         tabs.Items.Add(new TabItem { Header = "🎓 Öğrenci Listesi & Filtre", Content = BuildStudentsTab() });
         tabs.Items.Add(new TabItem { Header = "🦋 Kelebek Yerleşim Krokisi", Content = BuildInteractiveMapTab() });
@@ -195,6 +171,7 @@ public class ExamSeatingView : UserControl, IDisposable
 
     private Control BuildHallsMetaTab()
     {
+        _titleBox.TextChanged += (_, _) => { if (!_suppressUiEvents && _titleBox.Text is not null) _dataset.ExamTitle = _titleBox.Text.Trim(); };
         _titleBox.LostFocus += (_, _) => _dataset.ExamTitle = _titleBox.Text?.Trim() ?? _dataset.ExamTitle;
         _dateBox.LostFocus += (_, _) => _dataset.ExamDate = _dateBox.Text?.Trim() ?? _dataset.ExamDate;
         _timeBox.LostFocus += (_, _) => _dataset.SessionTime = _timeBox.Text?.Trim() ?? _dataset.SessionTime;
@@ -226,7 +203,7 @@ public class ExamSeatingView : UserControl, IDisposable
             Children =
             {
                 new TextBlock { Text = "⚡ Hızlı Toplu Salon Oluşturucu", Classes = { "sectionTitle" } },
-                new TextBlock { Text = "Bir kerede birden fazla sınav salonu (örneğin Salon 1..6) üretin veya aşağıdaki listeden tek tek düzenleyin.", Classes = { "muted" } },
+                new TextBlock { Text = "Bir kerede birden fazla sınav salonu (örneğin Salon 1..6) üretin veya aşağıdaki listeden tek tek düzenleyin.", Classes = { "muted" }, TextWrapping = TextWrapping.Wrap },
                 new WrapPanel
                 {
                     Orientation = Orientation.Horizontal,
@@ -284,43 +261,35 @@ public class ExamSeatingView : UserControl, IDisposable
             RebuildStudentList();
         };
 
+        void OnAddKeyDown(object? sender, Avalonia.Input.KeyEventArgs e)
+        {
+            if (e.Key == Avalonia.Input.Key.Enter)
+            {
+                AddSingleStudent();
+                e.Handled = true;
+            }
+        }
+        _addNoBox.KeyDown += OnAddKeyDown;
+        _addNameBox.KeyDown += OnAddKeyDown;
+        _addClsBox.KeyDown += OnAddKeyDown;
+
         var importBar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new StackPanel
+            Child = UiHelpers.CreateResponsiveBar(
+                UiHelpers.MakeWrapRow(8, 4,
+                    new TextBlock { Text = "Sınıf:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    _studentClassCombo,
+                    _studentSearchBox,
+                    _studentListCountLbl.Also(tb => { tb.Classes.Add("muted"); tb.VerticalAlignment = VerticalAlignment.Center; })),
+                UiHelpers.MakeWrapRow(6, 4,
+                    UiHelpers.MakeButton("📄 PDF / Excel / CSV Al", "primary", () => _ = ImportStudentsFromFileAsync()),
+                    UiHelpers.MakeButton("📋 Liste Yapıştır", null, () => _ = BulkPasteStudentsAsync()),
+                    UiHelpers.MakeButton("Listeyi Temizle", "danger", () =>
                     {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("📥 Excel / CSV / TXT İçe Aktar", "primary", () => _ = ImportStudentsFromFileAsync()),
-                            UiHelpers.MakeButton("📋 Toplu Liste Yapıştır", null, () => _ = BulkPasteStudentsAsync()),
-                            UiHelpers.MakeButton("Listeyi Temizle", "danger", () =>
-                            {
-                                _dataset.Students.Clear();
-                                SyncAllFromDataset();
-                            })
-                        }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Children =
-                        {
-                            new TextBlock { Text = "Sınıf:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                            _studentClassCombo,
-                            _studentSearchBox,
-                            _studentListCountLbl.Also(tb => tb.Classes.Add("muted"))
-                        }
-                    }
-                }
-            }
+                        _dataset.Students.Clear();
+                        SyncAllFromDataset();
+                    })))
         };
 
         var manualBar = new Border
@@ -328,19 +297,12 @@ public class ExamSeatingView : UserControl, IDisposable
             Classes = { "card" },
             Padding = new Thickness(12, 8),
             Margin = new Thickness(0, 8, 0, 0),
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "Hızlı Öğrenci Ekle:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
-                    _addNoBox,
-                    _addNameBox,
-                    _addClsBox,
-                    UiHelpers.MakeButton("+ Ekle", "primary", AddSingleStudent)
-                }
-            }
+            Child = UiHelpers.MakeWrapRow(8, 4,
+                new TextBlock { Text = "Hızlı Öğrenci Ekle:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                _addNoBox,
+                _addNameBox,
+                _addClsBox,
+                UiHelpers.MakeButton("+ Ekle", "primary", AddSingleStudent))
         };
 
         var scroll = new ScrollViewer
@@ -374,28 +336,17 @@ public class ExamSeatingView : UserControl, IDisposable
         var bar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
+            Child = UiHelpers.CreateResponsiveBar(
+                UiHelpers.MakeWrapRow(8, 4,
+                    new TextBlock { Text = "Görüntülenen Salon:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                    _hallCombo),
+                new TextBlock
                 {
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            new TextBlock { Text = "Görüntülenen Salon:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
-                            _hallCombo
-                        }
-                    },
-                    new TextBlock
-                    {
-                        Text = "İki sıraya tıklayarak öğrencilerin koltuklarını değiştirebilirsiniz.",
-                        Classes = { "muted" },
-                        VerticalAlignment = VerticalAlignment.Center
-                    }.Also(t => DockPanel.SetDock(t, Dock.Right))
-                }
-            }
+                    Text = "İki sıraya tıklayarak öğrencilerin koltuklarını değiştirebilirsiniz.",
+                    Classes = { "muted" },
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = 340
+                })
         };
 
         var frontBoard = new Border
@@ -457,35 +408,16 @@ public class ExamSeatingView : UserControl, IDisposable
         var topBar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children =
-                        {
-                            new TextBlock { Text = "Salon:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                            _previewHallCombo,
-                            _previewModeCombo
-                        }
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 6,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                            _previewZoomLabel,
-                            UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                            UiHelpers.MakeButton("PDF İndir (Tümü)", "primary", () => _ = ExportPdfAsync())
-                        }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
-                }
-            }
+            Child = UiHelpers.CreateResponsiveBar(
+                UiHelpers.MakeWrapRow(8, 4,
+                    new TextBlock { Text = "Salon:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    _previewHallCombo,
+                    _previewModeCombo),
+                UiHelpers.MakeWrapRow(6, 4,
+                    UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
+                    _previewZoomLabel,
+                    UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
+                    UiHelpers.MakeButton("PDF İndir (Tümü)", "primary", () => _ = ExportPdfAsync())))
         };
 
         var paperFrame = new Border
@@ -549,7 +481,7 @@ public class ExamSeatingView : UserControl, IDisposable
             var hall = _dataset.Halls[i];
             int idx = i;
 
-            var nameTb = new TextBox { Text = hall.Name, Width = 180 };
+            var nameTb = new TextBox { Text = hall.Name, Width = 175 };
             nameTb.LostFocus += (_, _) =>
             {
                 if (!string.IsNullOrWhiteSpace(nameTb.Text))
@@ -559,8 +491,8 @@ public class ExamSeatingView : UserControl, IDisposable
                 }
             };
 
-            var rowsUp = new NumericUpDown { Minimum = 1, Maximum = 20, Value = Math.Clamp(hall.Rows, 1, 20), Width = 80 };
-            var colsUp = new NumericUpDown { Minimum = 1, Maximum = 12, Value = Math.Clamp(hall.Cols, 1, 12), Width = 80 };
+            var rowsUp = new NumericUpDown { Minimum = 1, Maximum = 20, Value = Math.Clamp(hall.Rows, 1, 20), Width = 108, FormatString = "0" };
+            var colsUp = new NumericUpDown { Minimum = 1, Maximum = 12, Value = Math.Clamp(hall.Cols, 1, 12), Width = 108, FormatString = "0" };
             var capChip = new TextBlock { FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Text = $"{hall.Capacity} koltuk" };
 
             void OnDimChanged()
@@ -577,27 +509,19 @@ public class ExamSeatingView : UserControl, IDisposable
             {
                 Classes = { "card" },
                 Padding = new Thickness(12, 8),
-                Child = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 10,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children =
+                Child = UiHelpers.MakeWrapRow(8, 4,
+                    new TextBlock { Text = $"{i + 1}.", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center },
+                    nameTb,
+                    new TextBlock { Text = "Sıra:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    rowsUp,
+                    new TextBlock { Text = "Sütun:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                    colsUp,
+                    capChip,
+                    UiHelpers.MakeButton("Sil", "danger", () =>
                     {
-                        new TextBlock { Text = $"{i + 1}.", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center },
-                        nameTb,
-                        new TextBlock { Text = "Sıra:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                        rowsUp,
-                        new TextBlock { Text = "Sütun:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                        colsUp,
-                        capChip,
-                        UiHelpers.MakeButton("Sil", "danger", () =>
-                        {
-                            _dataset.Halls.RemoveAt(idx);
-                            SyncAllFromDataset();
-                        })
-                    }
-                }
+                        _dataset.Halls.RemoveAt(idx);
+                        SyncAllFromDataset();
+                    }))
             };
             _hallsHost.Children.Add(card);
         }
@@ -959,7 +883,12 @@ public class ExamSeatingView : UserControl, IDisposable
     private void AddSingleStudent()
     {
         var name = _addNameBox.Text?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(name)) return;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            SetStatusBanner("Lütfen eklenecek öğrencinin adını soyadını yazın.", false);
+            _addNameBox.Focus();
+            return;
+        }
         var cls = string.IsNullOrWhiteSpace(_addClsBox.Text) ? "9-A" : _addClsBox.Text.Trim().ToUpper(CultureInfo.GetCultureInfo("tr-TR"));
         _dataset.Students.Add(new ExamStudent
         {
@@ -975,28 +904,136 @@ public class ExamSeatingView : UserControl, IDisposable
 
     private async Task ImportStudentsFromFileAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Öğrenci Listesi İçe Aktar", ("Excel / CSV / TXT", new[] { "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
-        if (string.IsNullOrEmpty(path)) return;
-        var rows = TabularImportHelper.ReadRowsFromFile(path);
-        var parsed = ExamSeatingSolver.ParseStudentsFromRows(rows);
-        if (parsed.Count > 0)
+        var paths = await UiHelpers.PickOpenFilesAsync(this, "Öğrenci Listesi İçe Aktar (PDF / Excel / CSV / TXT)",
+            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+        if (paths.Count == 0) return;
+
+        try
         {
-            _dataset.Students.AddRange(parsed);
-            SyncAllFromDataset();
+            SetStatusBanner("Dosyalar okunuyor...", true);
+            var pathList = paths.ToList();
+            var (imported, warnings) = await Task.Run(() =>
+            {
+                var list = new List<ExamStudent>();
+                var warn = new List<string>();
+                foreach (var path in pathList)
+                {
+                    var rows = TabularImportHelper.ReadRowsFromFile(path, out var err);
+                    if (!string.IsNullOrWhiteSpace(err)) warn.Add($"{Path.GetFileName(path)}: {err}");
+                    SchoolListImportParser.TryExtractClassFromFileName(path, out var fnClass);
+                    var parsed = SchoolListImportParser.ParseStudents(rows, string.IsNullOrWhiteSpace(fnClass) ? null : fnClass);
+                    list.AddRange(parsed);
+                }
+                return (list, warn);
+            });
+            if (_disposed) return;
+
+            await ConfirmAndApplyImportedStudentsAsync(imported, warnings);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && TopLevel.GetTopLevel(this) is Window w)
+                await UiHelpers.ShowInfoAsync(w, "İçe Aktarma Hatası", ex.Message);
         }
     }
 
     private async Task BulkPasteStudentsAsync()
     {
         if (TopLevel.GetTopLevel(this) is not Window w) return;
-        var raw = await UiHelpers.PromptTextAsync(w, "Toplu Öğrenci Yapıştır", "Her satırda: Sınıf ; No ; Ad Soyad biçiminde yapıştırın:", "", multiline: true);
-        if (string.IsNullOrWhiteSpace(raw)) return;
-        var parsed = ExamSeatingSolver.ParseStudentsFromBulkText(raw);
-        if (parsed.Count > 0)
+        try
         {
-            _dataset.Students.AddRange(parsed);
-            SyncAllFromDataset();
+            var raw = await UiHelpers.PromptTextAsync(w, "Toplu Öğrenci Yapıştır",
+                "Her satırda: Sınıf ; No ; Ad Soyad  (veya e-Okul metni) biçiminde yapıştırın:", "", multiline: true);
+            if (string.IsNullOrWhiteSpace(raw) || _disposed) return;
+            var parsed = ExamSeatingSolver.ParseStudentsFromBulkText(raw);
+            await ConfirmAndApplyImportedStudentsAsync(parsed, new List<string>());
         }
+        catch (Exception ex)
+        {
+            if (!_disposed && TopLevel.GetTopLevel(this) is Window w2)
+                await UiHelpers.ShowInfoAsync(w2, "İçe Aktarma Hatası", ex.Message);
+        }
+    }
+
+    private async Task ConfirmAndApplyImportedStudentsAsync(List<ExamStudent> parsed, List<string> warnings)
+    {
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (parsed.Count == 0)
+        {
+            if (owner is not null)
+            {
+                string msg = warnings.Count > 0
+                    ? string.Join("\n", warnings)
+                    : "Dosyadan veya metinden geçerli öğrenci satırı algılanamadı.";
+                await UiHelpers.ShowInfoAsync(owner, "Öğrenci Algılanamadı", msg);
+            }
+            return;
+        }
+
+        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
+        var classSummary = parsed
+            .GroupBy(s => s.ClassName, trIgnore)
+            .OrderBy(g => g.Key, trIgnore)
+            .Select(g => $"{g.Key} ({g.Count()})")
+            .ToList();
+        bool hasGenericClass = parsed.Any(s => trIgnore.Equals(s.ClassName, "Genel"));
+
+        var previewLines = parsed
+            .Select(s => $"{s.ClassName} • No: {s.Number} • {s.Name}")
+            .ToList();
+
+        var summary = $"{parsed.Count} öğrenci algılandı ({classSummary.Count} şube: {string.Join(", ", classSummary.Take(10))}{(classSummary.Count > 10 ? "..." : "")}).";
+
+        ImportPreviewAction action = ImportPreviewAction.Append;
+        string? defaultClsOverride = null;
+        if (owner is not null)
+        {
+            var res = await ImportPreviewDialog.ShowAsync(
+                owner,
+                "Öğrenci Listesi İçe Aktarma Önizleme",
+                summary,
+                previewLines,
+                showDefaultClassInput: hasGenericClass,
+                defaultClassInitial: "9-A");
+            action = res.Action;
+            defaultClsOverride = res.DefaultClassOverride;
+        }
+        if (action == ImportPreviewAction.Cancel) return;
+
+        if (!string.IsNullOrWhiteSpace(defaultClsOverride))
+        {
+            var norm = SchoolListImportParser.TryNormalizeClassToken(defaultClsOverride, out var nc)
+                ? nc
+                : defaultClsOverride.Trim().ToUpper(CultureInfo.GetCultureInfo("tr-TR"));
+            foreach (var st in parsed)
+            {
+                if (trIgnore.Equals(st.ClassName, "Genel"))
+                {
+                    st.ClassName = norm;
+                    st.GradeLevel = ExamSeatingSolver.ExtractGradeLevel(norm);
+                }
+            }
+        }
+
+        if (action == ImportPreviewAction.Replace)
+        {
+            _dataset.Students.Clear();
+            _dataset.Students.AddRange(parsed);
+        }
+        else
+        {
+            var existing = _dataset.Students
+                .Select(s => $"{s.ClassName}|{s.Number}|{s.Name}")
+                .ToHashSet(trIgnore);
+            foreach (var st in parsed)
+            {
+                if (existing.Add($"{st.ClassName}|{st.Number}|{st.Name}"))
+                    _dataset.Students.Add(st);
+            }
+        }
+
+        SyncAllFromDataset();
+        SetStatusBanner($"{parsed.Count} öğrenci içe aktarıldı. Kelebek dağıtımını başlatabilirsiniz.", true);
     }
 
     private async Task OpenProjectAsync()

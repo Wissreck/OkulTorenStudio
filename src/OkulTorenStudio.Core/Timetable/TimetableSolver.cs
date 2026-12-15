@@ -399,30 +399,14 @@ public class TimetableDataset
 
     public static List<TimetableTeacher> ParseTeachersFromRows(IReadOnlyList<string[]> rows)
     {
-        var list = new List<TimetableTeacher>();
-        if (rows.Count == 0) return list;
-
-        int start = IO.TabularImportHelper.LooksLikeHeaderRow(rows[0]) ? 1 : 0;
-        for (int i = start; i < rows.Count; i++)
+        var records = IO.SchoolListImportParser.ParseTeachers(rows);
+        return records.Select(r => new TimetableTeacher
         {
-            var r = rows[i];
-            var name = r.ElementAtOrDefault(0)?.Trim() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(name)) continue;
-
-            var branch = r.ElementAtOrDefault(1)?.Trim() ?? string.Empty;
-            int maxDaily = 6;
-            if (int.TryParse(r.ElementAtOrDefault(2)?.Trim(), out int parsedMax) && parsedMax is >= 1 and <= 12)
-                maxDaily = parsedMax;
-
-            list.Add(new TimetableTeacher
-            {
-                Id = "t_" + Guid.NewGuid().ToString("N")[..6],
-                Name = name,
-                Branch = branch,
-                MaxDailyHours = maxDaily
-            });
-        }
-        return list;
+            Id = "t_" + Guid.NewGuid().ToString("N")[..6],
+            Name = r.Name,
+            Branch = r.Branch,
+            MaxDailyHours = r.NumericHint is >= 1 and <= 12 ? r.NumericHint.Value : 6
+        }).ToList();
     }
 }
 

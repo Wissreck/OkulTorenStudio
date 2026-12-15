@@ -1731,4 +1731,250 @@ public class StudioCoreTests
         var customBeads = HarmonicLoaderMath.ComputeBeads(0.4, dots, radius, cycle, customPal);
         Assert.Equal(dots, customBeads.Length);
     }
+
+    [Fact]
+    public void PdfTableExtractor_And_SchoolListImportParser_ExtractEokulStudentsAndClasses()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_pdf_test_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var pdfPath = Path.Combine(dir, "Ogrenci_Listesi.pdf");
+
+        try
+        {
+            using (var doc = SKDocument.CreatePdf(pdfPath))
+            using (var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default)
+            using (var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13, IsAntialias = true, Color = SKColors.Black })
+            using (var cellPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black })
+            {
+                // Page 1: 9-A
+                using (var c1 = doc.BeginPage(595, 842))
+                {
+                    c1.DrawText("T.C. MİLLÎ EĞİTİM BAKANLIĞI", 180, 50, titlePaint);
+                    c1.DrawText("9 / A Sınıfı Öğrenci Listesi", 185, 74, titlePaint);
+
+                    c1.DrawText("S.No", 40, 110, cellPaint);
+                    c1.DrawText("Okul No", 95, 110, cellPaint);
+                    c1.DrawText("Adı", 180, 110, cellPaint);
+                    c1.DrawText("Soyadı", 310, 110, cellPaint);
+                    c1.DrawText("Cinsiyeti", 440, 110, cellPaint);
+
+                    c1.DrawText("1", 40, 134, cellPaint);
+                    c1.DrawText("1045", 95, 134, cellPaint);
+                    c1.DrawText("Çağla Şahin", 180, 134, cellPaint);
+                    c1.DrawText("Öztürk", 310, 134, cellPaint);
+                    c1.DrawText("K", 440, 134, cellPaint);
+
+                    c1.DrawText("2", 40, 156, cellPaint);
+                    c1.DrawText("1046", 95, 156, cellPaint);
+                    c1.DrawText("İbrahim", 180, 156, cellPaint);
+                    c1.DrawText("Güngör", 310, 156, cellPaint);
+                    c1.DrawText("E", 440, 156, cellPaint);
+
+                    c1.DrawText("Sayfa 1/2", 480, 800, cellPaint);
+                    doc.EndPage();
+                }
+
+                // Page 2: 10-B
+                using (var c2 = doc.BeginPage(595, 842))
+                {
+                    c2.DrawText("10. Sınıf / B Şubesi", 200, 70, titlePaint);
+
+                    c2.DrawText("S.No", 40, 110, cellPaint);
+                    c2.DrawText("Okul No", 95, 110, cellPaint);
+                    c2.DrawText("Adı Soyadı", 180, 110, cellPaint);
+                    c2.DrawText("Cinsiyeti", 440, 110, cellPaint);
+
+                    c2.DrawText("1", 40, 134, cellPaint);
+                    c2.DrawText("2088", 95, 134, cellPaint);
+                    c2.DrawText("Yağmur İpek Çelik", 180, 134, cellPaint);
+                    c2.DrawText("Kız", 440, 134, cellPaint);
+
+                    c2.DrawText("TOPLAM ÖĞRENCİ: 3", 40, 790, cellPaint);
+                    doc.EndPage();
+                }
+
+                doc.Close();
+            }
+
+            var rows = TabularImportHelper.ReadRowsFromFile(pdfPath, out var err);
+            Assert.True(string.IsNullOrWhiteSpace(err), err);
+            Assert.NotEmpty(rows);
+
+            var students = SchoolListImportParser.ParseStudents(rows);
+            Assert.Equal(3, students.Count);
+            Assert.Equal("9-A", students[0].ClassName);
+            Assert.Equal("1045", students[0].Number);
+            Assert.Equal("Çağla Şahin Öztürk", students[0].Name);
+
+            Assert.Equal("9-A", students[1].ClassName);
+            Assert.Equal("1046", students[1].Number);
+            Assert.Equal("İbrahim Güngör", students[1].Name);
+
+            Assert.Equal("10-B", students[2].ClassName);
+            Assert.Equal("2088", students[2].Number);
+            Assert.Equal("Yağmur İpek Çelik", students[2].Name);
+            Assert.Equal(10, students[2].GradeLevel);
+
+            var classes = SchoolListImportParser.ParseClasses(rows);
+            Assert.Equal(new[] { "9-A", "10-B" }, classes);
+
+            Assert.True(SchoolListImportParser.TryExtractClassFromFileName("11-C_OgrenciListesi.pdf", out var fnClass));
+            Assert.Equal("11-C", fnClass);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void PdfTableExtractor_And_SchoolListImportParser_ExtractTeachers_AndDetectScannedPdf()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_tpdf_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var teacherPdf = Path.Combine(dir, "OgretmenListesi.pdf");
+        var scannedPdf = Path.Combine(dir, "Taranmis.pdf");
+
+        try
+        {
+            using (var doc = SKDocument.CreatePdf(teacherPdf))
+            using (var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default)
+            using (var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13, IsAntialias = true, Color = SKColors.Black })
+            using (var cellPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black })
+            using (var c = doc.BeginPage(595, 842))
+            {
+                c.DrawText("ATATÜRK ANADOLU LİSESİ ÖĞRETMEN LİSTESİ", 130, 50, titlePaint);
+                c.DrawText("S.No", 40, 90, cellPaint);
+                c.DrawText("T.C. Kimlik", 90, 90, cellPaint);
+                c.DrawText("Adı Soyadı", 200, 90, cellPaint);
+                c.DrawText("Branşı", 360, 90, cellPaint);
+                c.DrawText("Günlük Maks", 490, 90, cellPaint);
+
+                c.DrawText("1", 40, 114, cellPaint);
+                c.DrawText("12345678901", 90, 114, cellPaint);
+                c.DrawText("Şule Aydın", 200, 114, cellPaint);
+                c.DrawText("Türk Dili ve Edebiyatı", 360, 114, cellPaint);
+                c.DrawText("5", 490, 114, cellPaint);
+
+                c.DrawText("2", 40, 138, cellPaint);
+                c.DrawText("98765432109", 90, 138, cellPaint);
+                c.DrawText("Ömer Faruk Kaya", 200, 138, cellPaint);
+                c.DrawText("Matematik", 360, 138, cellPaint);
+                c.DrawText("6", 490, 138, cellPaint);
+
+                doc.EndPage();
+                doc.Close();
+            }
+
+            var tRows = TabularImportHelper.ReadRowsFromFile(teacherPdf, out var tErr);
+            Assert.True(string.IsNullOrWhiteSpace(tErr), tErr);
+            var parsedTeachers = TimetableDataset.ParseTeachersFromRows(tRows);
+            Assert.Equal(2, parsedTeachers.Count);
+            Assert.Equal("Şule Aydın", parsedTeachers[0].Name);
+            Assert.Equal("Türk Dili ve Edebiyatı", parsedTeachers[0].Branch);
+            Assert.Equal(5, parsedTeachers[0].MaxDailyHours);
+            Assert.Equal("Ömer Faruk Kaya", parsedTeachers[1].Name);
+            Assert.Equal("Matematik", parsedTeachers[1].Branch);
+
+            // Bulk paste formats including merged MEB branches and delimiters
+            var pasteRows = TabularImportHelper.ParseDelimitedText(
+                "1. Ahmet Yılmaz - Matematik\n" +
+                "Ayşe Kaya (Din Kültürü ve Ahlak Bilgisi)\n" +
+                "Mehmet Demir / Fizik\n" +
+                "Fatma Şahin Bilişim Teknolojileri\n");
+            var pasted = DutyRosterDataset.ParseTeachersFromRows(pasteRows);
+            Assert.Equal(4, pasted.Count);
+            Assert.Equal("Ahmet Yılmaz", pasted[0].Name);
+            Assert.Equal("Matematik", pasted[0].Branch);
+            Assert.Equal("Ayşe Kaya", pasted[1].Name);
+            Assert.Equal("Din Kültürü ve Ahlak Bilgisi", pasted[1].Branch);
+            Assert.Equal("Mehmet Demir", pasted[2].Name);
+            Assert.Equal("Fizik", pasted[2].Branch);
+            Assert.Equal("Fatma Şahin", pasted[3].Name);
+            Assert.Equal("Bilişim Teknolojileri", pasted[3].Branch);
+
+            // Image-only / scanned PDF detection
+            using (var doc = SKDocument.CreatePdf(scannedPdf))
+            using (var c = doc.BeginPage(400, 400))
+            using (var fill = new SKPaint { Color = SKColors.Navy })
+            {
+                c.DrawRect(20, 20, 200, 100, fill);
+                doc.EndPage();
+                doc.Close();
+            }
+            var imgRows = PdfTableExtractor.ExtractRows(scannedPdf, out bool hasText, out var scanErr);
+            Assert.False(hasText);
+            Assert.Empty(imgRows);
+            Assert.Contains("seçilebilir metin", scanErr, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void TabularImportHelper_HandlesSharedOpenLocksAndCorruptXlsxSafely()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "okul_safeio_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var xlsxPath = Path.Combine(dir, "AcikListe.xlsx");
+        var pdfPath = Path.Combine(dir, "AcikPdf.pdf");
+        var corruptXlsxPath = Path.Combine(dir, "Bozuk.xlsx");
+
+        try
+        {
+            // Minimal valid XLSX archive
+            using (var fs = new FileStream(xlsxPath, FileMode.Create, FileAccess.ReadWrite))
+            using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var e = zip.CreateEntry("xl/worksheets/sheet1.xml");
+                using var w = new StreamWriter(e.Open(), System.Text.Encoding.UTF8);
+                w.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" +
+                        "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>10-A</t></is></c><c r=\"B1\"><v>301</v></c><c r=\"C1\" t=\"inlineStr\"><is><t>Deniz Kaya</t></is></c></row>" +
+                        "</sheetData></worksheet>");
+            }
+
+            // Valid PDF
+            using (var doc = SKDocument.CreatePdf(pdfPath))
+            using (var tf = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.Default)
+            using (var paint = new SKPaint { Typeface = tf, TextSize = 11, Color = SKColors.Black })
+            using (var c = doc.BeginPage(595, 842))
+            {
+                c.DrawText("11-B ; 505 ; Zeynep Arslan", 40, 80, paint);
+                doc.EndPage();
+                doc.Close();
+            }
+
+            // Hold both files open simultaneously with FileShare.ReadWrite (simulates Excel/Adobe open handles)
+            using (var lockXlsx = new FileStream(xlsxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var lockPdf = new FileStream(pdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                var xlsxRows = TabularImportHelper.ReadRowsFromFile(xlsxPath, out var xErr);
+                Assert.True(string.IsNullOrWhiteSpace(xErr), xErr);
+                var xStudents = SchoolListImportParser.ParseStudents(xlsxRows);
+                Assert.Single(xStudents);
+                Assert.Equal("10-A", xStudents[0].ClassName);
+                Assert.Equal("Deniz Kaya", xStudents[0].Name);
+
+                var pdfRows = TabularImportHelper.ReadRowsFromFile(pdfPath, out var pErr);
+                Assert.True(string.IsNullOrWhiteSpace(pErr), pErr);
+                var pStudents = SchoolListImportParser.ParseStudents(pdfRows);
+                Assert.Single(pStudents);
+                Assert.Equal("11-B", pStudents[0].ClassName);
+            }
+
+            // Corrupt .xlsx should never throw and must emit Turkish warning
+            File.WriteAllBytes(corruptXlsxPath, new byte[] { 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11 });
+            var corruptRows = TabularImportHelper.ReadRowsFromFile(corruptXlsxPath, out var cErr);
+            Assert.Empty(corruptRows);
+            Assert.False(string.IsNullOrWhiteSpace(cErr));
+            Assert.Contains("Excel", cErr, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
 }

@@ -159,19 +159,9 @@ public class HomeView : UserControl
         _btnRoleAdmin = UiHelpers.MakeButton("Okul İdaresi", null, () => SetRoleFilter("Admin", raiseEvent: true));
         var btnProfileShortcut = UiHelpers.MakeButton("Okul Profili & Yedek", null, () => OpenSchoolProfileRequested?.Invoke());
 
-        var statusRight = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin, btnProfileShortcut }
-        };
-
-        var statusDock = new DockPanel();
-        DockPanel.SetDock(statusRight, Dock.Right);
-        statusDock.Children.Add(statusRight);
-        statusDock.Children.Add(statusLeft);
-        rootCol.Children.Add(UiHelpers.CreateCard(statusDock, 14));
+        var statusRight = UiHelpers.MakeWrapRow(6, 4, _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin, btnProfileShortcut);
+        var statusBar = UiHelpers.CreateResponsiveBar(statusLeft, statusRight);
+        rootCol.Children.Add(UiHelpers.CreateCard(statusBar, 14));
 
         // 2b. Textured Gradient Themes & Harmonic Loader Showcase
         rootCol.Children.Add(BuildTexturedThemeAndLoaderCard());

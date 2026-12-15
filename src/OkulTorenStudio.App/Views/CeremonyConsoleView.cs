@@ -86,7 +86,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
 
     private readonly TextBox _defSilenceBox = new() { Watermark = "Saygı duruşu / siren sesi..." };
     private readonly TextBox _defAnthemBox = new() { Watermark = "İstiklal Marşı ses dosyası..." };
-    private readonly NumericUpDown _defSilenceSecSpin = new() { Minimum = 5, Maximum = 600, Value = 60, Width = 96 };
+    private readonly NumericUpDown _defSilenceSecSpin = new() { Minimum = 5, Maximum = 600, Value = 60, Width = 112, FormatString = "0" };
 
     public CeremonyConsoleView(Func<List<SlideData>>? activeDesignSlidesProvider = null)
     {
@@ -97,21 +97,23 @@ public class CeremonyConsoleView : UserControl, IDisposable
         var root = new DockPanel { Margin = new Thickness(12, 8, 12, 12) };
 
         // 1. TOP TOOLBAR
-        var topDock = new DockPanel();
-        var leftTop = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var leftTop = UiHelpers.MakeWrapRow(8, 4);
         leftTop.Children.Add(new TextBlock
         {
             Text = "Tören & Sahne Masası",
-            FontSize = 16,
+            FontSize = 15,
             FontWeight = FontWeight.ExtraBold,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 4)
         });
 
         _rundownTitleBox.Text = _rundown.Title;
         _rundownTitleBox.TextChanged += (_, _) => { if (!_syncing) _rundown.Title = _rundownTitleBox.Text ?? "Tören Akışı"; };
+        _rundownTitleBox.Margin = new Thickness(0, 0, 8, 4);
         leftTop.Children.Add(_rundownTitleBox);
 
         var btnPreset = UiHelpers.MakeButton("Şablon ▾");
+        btnPreset.Margin = new Thickness(0, 0, 6, 4);
         var presetMenu = new ContextMenu();
         presetMenu.ItemsSource = new Control[]
         {
@@ -122,29 +124,28 @@ public class CeremonyConsoleView : UserControl, IDisposable
         };
         btnPreset.Click += (_, _) => presetMenu.Open(btnPreset);
         leftTop.Children.Add(btnPreset);
-        leftTop.Children.Add(UiHelpers.MakeButton("Paket Aç (.torenpak)", null, () => _ = OpenPackageAsync()));
-        leftTop.Children.Add(UiHelpers.MakeButton("Paket Kaydet (.torenpak)", "primary", () => _ = SavePackageAsync()));
+        var btnOpenPkg = UiHelpers.MakeButton("Paket Aç (.torenpak)", null, () => _ = OpenPackageAsync());
+        btnOpenPkg.Margin = new Thickness(0, 0, 6, 4);
+        leftTop.Children.Add(btnOpenPkg);
+        var btnSavePkg = UiHelpers.MakeButton("Paket Kaydet (.torenpak)", "primary", () => _ = SavePackageAsync());
+        btnSavePkg.Margin = new Thickness(0, 0, 6, 4);
+        leftTop.Children.Add(btnSavePkg);
 
-        var rightTop = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        rightTop.Children.Add(_screenCombo);
-        rightTop.Children.Add(UiHelpers.MakeButton("🔄", null, RefreshScreens));
-        _btnStageToggle = UiHelpers.MakeButton("▶ Sahne Ekranını Başlat", "success", ToggleStageWindow);
-        rightTop.Children.Add(_btnStageToggle);
-        DockPanel.SetDock(rightTop, Dock.Right);
+        var rightTop = UiHelpers.MakeWrapRow(6, 4,
+            _screenCombo,
+            UiHelpers.MakeButton("🔄", null, RefreshScreens),
+            _btnStageToggle = UiHelpers.MakeButton("▶ Sahne Ekranını Başlat", "success", ToggleStageWindow));
 
-        topDock.Children.Add(rightTop);
-        topDock.Children.Add(leftTop);
-
-        var topBar = UiHelpers.CreateToolbar(topDock);
+        var topBar = UiHelpers.CreateToolbar(UiHelpers.CreateResponsiveBar(leftTop, rightTop));
         topBar.Margin = new Thickness(0, 0, 0, 8);
         DockPanel.SetDock(topBar, Dock.Top);
         root.Children.Add(topBar);
 
         // 2. THREE-COLUMN WORKSPACE
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("310,*,350") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("268,*,310") };
 
         // 2A. LEFT: CUE LIST
-        var leftDock = new DockPanel();
+        var leftDock = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
 
         var cueHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
         var btnAddCue = UiHelpers.MakeButton("+ Öğe Ekle ▾", "primary");
@@ -163,7 +164,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
         DockPanel.SetDock(btnAddCue, Dock.Right);
         cueHeader.Children.Add(btnAddCue);
         cueHeader.Children.Add(UiHelpers.SectionTitle("SIRALI TÖREN AKIŞI"));
-        DockPanel.SetDock(cueHeader, Dock.Top);
+        Grid.SetRow(cueHeader, 0);
         leftDock.Children.Add(cueHeader);
 
         // Bottom controls in Left Column
@@ -216,14 +217,16 @@ public class CeremonyConsoleView : UserControl, IDisposable
         goRow.Children.Add(btnNextCue);
         leftBottom.Children.Add(goRow);
 
-        DockPanel.SetDock(leftBottom, Dock.Bottom);
+        Grid.SetRow(leftBottom, 2);
         leftDock.Children.Add(leftBottom);
 
+        _cueListBox.ClipToBounds = true;
         _cueListBox.SelectionChanged += (_, _) => OnCueSelectionChanged();
         _cueListBox.DoubleTapped += (_, _) =>
         {
             if (_cueListBox.SelectedIndex >= 0) ActivateCueLive(_cueListBox.SelectedIndex);
         };
+        Grid.SetRow(_cueListBox, 1);
         leftDock.Children.Add(_cueListBox);
 
         var leftCard = UiHelpers.CreateCard(leftDock, 12);

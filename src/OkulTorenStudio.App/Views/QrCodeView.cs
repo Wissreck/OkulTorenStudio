@@ -37,27 +37,25 @@ public class QrCodeView : UserControl, IDisposable
     {
         var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
 
-        var topDock = new DockPanel();
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        btns.Children.Add(UiHelpers.MakeButton("Aktif Tasarıma Ekle", "success", () =>
-        {
-            if (!_currentQr.IsValid) return;
-            var (bytes, ratio) = GetActiveLogo();
-            using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 640, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text, bytes, ratio);
-            SendQrToActiveDesign?.Invoke(ImageProcessor.EncodePng(bmp), string.IsNullOrWhiteSpace(_captionBox.Text) ? "QR Kod" : _captionBox.Text);
-        }));
-        btns.Children.Add(UiHelpers.MakeButton("PNG İndir", "primary", () => _ = SavePngAsync()));
-        btns.Children.Add(UiHelpers.MakeButton("SVG İndir", null, () => _ = SaveSvgAsync()));
-        DockPanel.SetDock(btns, Dock.Right);
-        topDock.Children.Add(btns);
-        topDock.Children.Add(new TextBlock { Text = "Hızlı QR Kod Oluşturucu", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center });
+        var btns = UiHelpers.MakeWrapRow(6, 4,
+            UiHelpers.MakeButton("Aktif Tasarıma Ekle", "success", () =>
+            {
+                if (!_currentQr.IsValid) return;
+                var (bytes, ratio) = GetActiveLogo();
+                using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 640, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text, bytes, ratio);
+                SendQrToActiveDesign?.Invoke(ImageProcessor.EncodePng(bmp), string.IsNullOrWhiteSpace(_captionBox.Text) ? "QR Kod" : _captionBox.Text);
+            }),
+            UiHelpers.MakeButton("PNG İndir", "primary", () => _ = SavePngAsync()),
+            UiHelpers.MakeButton("SVG İndir", null, () => _ = SaveSvgAsync()));
 
-        var topBar = UiHelpers.CreateToolbar(topDock);
+        var topBar = UiHelpers.CreateToolbar(UiHelpers.CreateResponsiveBar(
+            new TextBlock { Text = "Hızlı QR Kod Oluşturucu", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center },
+            btns));
         topBar.Margin = new Thickness(0, 0, 0, 10);
         DockPanel.SetDock(topBar, Dock.Top);
         root.Children.Add(topBar);
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("390,*") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("370,*") };
 
         var left = new StackPanel { Spacing = 10 };
         left.Children.Add(UiHelpers.SectionTitle("QR KOD TÜRÜ VE İÇERİĞİ"));
@@ -95,17 +93,10 @@ public class QrCodeView : UserControl, IDisposable
         _chkUseLogo.IsCheckedChanged += (_, _) => Regenerate();
         left.Children.Add(_chkUseLogo);
 
-        var logoBtns = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children =
-            {
-                UiHelpers.MakeButton("Okul Profilinden Al", "primary", () => _ = LoadSchoolLogoAsync()),
-                UiHelpers.MakeButton("Dosyadan Seç...", null, () => _ = PickCustomLogoAsync()),
-                UiHelpers.MakeButton("Temizle", "danger", ClearLogo)
-            }
-        };
+        var logoBtns = UiHelpers.MakeWrapRow(6, 4,
+            UiHelpers.MakeButton("Okul Profilinden Al", "primary", () => _ = LoadSchoolLogoAsync()),
+            UiHelpers.MakeButton("Dosyadan Seç...", null, () => _ = PickCustomLogoAsync()),
+            UiHelpers.MakeButton("Temizle", "danger", ClearLogo));
         left.Children.Add(logoBtns);
 
         var scaleRow = new DockPanel();

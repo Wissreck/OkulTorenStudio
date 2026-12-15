@@ -10,7 +10,7 @@ using OkulTorenStudio.Core.Config;
 
 namespace OkulTorenStudio.App.Views;
 
-public class BellScheduleView : UserControl
+public class BellScheduleView : UserControl, IDisposable
 {
     private static readonly string[] DayShorts = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
     private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
@@ -21,40 +21,41 @@ public class BellScheduleView : UserControl
     private BellPlan _plan = new();
     private string _selectedProfileId = string.Empty;
     private bool _suppressUiEvents;
+    private bool _disposed;
 
     // Hero controls
-    private readonly TextBlock _clockText = new() { FontSize = 32, FontWeight = FontWeight.ExtraBold };
-    private readonly TextBlock _dateProfileText = new() { FontSize = 12 };
+    private readonly TextBlock _clockText = new() { FontSize = 28, FontWeight = FontWeight.ExtraBold };
+    private readonly TextBlock _dateProfileText = new() { FontSize = 11.5 };
     private readonly ToggleSwitch _activeSwitch = new() { OnContent = "Otomatik Zil AKTİF", OffContent = "Otomatik Zil KAPALI" };
-    private readonly TextBlock _nextTitleText = new() { FontSize = 15, FontWeight = FontWeight.Bold };
-    private readonly TextBlock _nextSubText = new() { FontSize = 12 };
-    private readonly TextBlock _countdownText = new() { FontSize = 24, FontWeight = FontWeight.ExtraBold };
-    private readonly Slider _volumeSlider = new() { Minimum = 5, Maximum = 100, Width = 120 };
+    private readonly TextBlock _nextTitleText = new() { FontSize = 14, FontWeight = FontWeight.Bold };
+    private readonly TextBlock _nextSubText = new() { FontSize = 11.5 };
+    private readonly TextBlock _countdownText = new() { FontSize = 22, FontWeight = FontWeight.ExtraBold };
+    private readonly Slider _volumeSlider = new() { Minimum = 5, Maximum = 100, Width = 115 };
     private readonly TextBlock _volumeLabel = new() { FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, MinWidth = 40 };
-    private readonly NumericUpDown _maxDurUpDown = new() { Minimum = 5, Maximum = 180, Increment = 5, Width = 86, FormatString = "0 sn" };
+    private readonly NumericUpDown _maxDurUpDown = new() { Minimum = 5, Maximum = 180, Increment = 5, Width = 120, FormatString = "0 sn" };
     private readonly TextBlock _audioStatusText = new() { FontSize = 12 };
-    private readonly Grid _timelineTrack = new() { Height = 26 };
-    private readonly Grid _timelineNeedleGrid = new() { Height = 30, IsHitTestVisible = false };
+    private readonly Grid _timelineTrack = new() { Height = 22 };
+    private readonly Grid _timelineNeedleGrid = new() { Height = 26, IsHitTestVisible = false };
     private readonly TextBlock _timelineSpanLabel = new() { FontSize = 11 };
 
     // Tab 1: Daily periods
-    private readonly ComboBox _dailyProfileCombo = new() { MinWidth = 190 };
+    private readonly ComboBox _dailyProfileCombo = new() { MinWidth = 185 };
     private readonly StackPanel _periodsPanel = new() { Spacing = 6 };
     private readonly TextBlock _dailySummaryLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
 
     // Tab 2: Profiles & Wizard
-    private readonly ListBox _profileListBox = new() { MinHeight = 200 };
+    private readonly ListBox _profileListBox = new() { MinHeight = 0, ClipToBounds = true };
     private readonly CheckBox _autoSwitchCheck = new() { Content = "Haftanın gününe göre aktif profili otomatik seç" };
     private readonly TextBox _profileNameBox = new() { Watermark = "Profil Adı" };
     private readonly ToggleButton[] _profileDayChips = new ToggleButton[7];
     private readonly CheckBox _useTeacherBellCheck = new() { Content = "Öğretmen Zili (öğrenciden önce/sonra)" };
-    private readonly NumericUpDown _teacherOffsetUpDown = new() { Minimum = 1, Maximum = 15, Width = 82 };
+    private readonly NumericUpDown _teacherOffsetUpDown = new() { Minimum = 1, Maximum = 15, Width = 108, FormatString = "0" };
     private readonly TextBox _wizStartBox = new() { Text = "08:30", Width = 84 };
-    private readonly NumericUpDown _wizCountUpDown = new() { Minimum = 1, Maximum = 16, Value = 8, Width = 84 };
-    private readonly NumericUpDown _wizLessonMinUpDown = new() { Minimum = 10, Maximum = 120, Value = 40, Width = 84 };
-    private readonly NumericUpDown _wizBreakMinUpDown = new() { Minimum = 1, Maximum = 60, Value = 10, Width = 84 };
-    private readonly NumericUpDown _wizLunchAfterUpDown = new() { Minimum = 0, Maximum = 12, Value = 4, Width = 84 };
-    private readonly NumericUpDown _wizLunchMinUpDown = new() { Minimum = 10, Maximum = 180, Value = 45, Width = 84 };
+    private readonly NumericUpDown _wizCountUpDown = new() { Minimum = 1, Maximum = 16, Value = 8, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _wizLessonMinUpDown = new() { Minimum = 10, Maximum = 120, Value = 40, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _wizBreakMinUpDown = new() { Minimum = 1, Maximum = 60, Value = 10, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _wizLunchAfterUpDown = new() { Minimum = 0, Maximum = 12, Value = 4, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _wizLunchMinUpDown = new() { Minimum = 10, Maximum = 180, Value = 45, Width = 108, FormatString = "0" };
 
     // Tab 3: Sounds & Special bells
     private readonly StackPanel _soundAssignHost = new() { Spacing = 10 };
@@ -67,7 +68,7 @@ public class BellScheduleView : UserControl
 
         var root = new Grid
         {
-            Margin = new Thickness(14, 10, 14, 14),
+            Margin = new Thickness(14, 6, 14, 10),
             RowDefinitions = new RowDefinitions("Auto,*")
         };
 
@@ -75,10 +76,10 @@ public class BellScheduleView : UserControl
         Grid.SetRow(heroCard, 0);
         root.Children.Add(heroCard);
 
-        var tabs = new TabControl { Margin = new Thickness(0, 12, 0, 0) };
+        var tabs = new TabControl { Margin = new Thickness(0, 6, 0, 0) };
         tabs.Items.Add(new TabItem { Header = "📅 Günlük Ders Saatleri", Content = BuildDailyPeriodsTab() });
-        tabs.Items.Add(new TabItem { Header = "🗓 Haftalık Profiller & Hızlı Sihirbaz", Content = BuildProfilesWizardTab() });
-        tabs.Items.Add(new TabItem { Header = "🔊 Zil Sesleri, Pad & Özel Anonslar", Content = BuildSoundsAndSpecialTab() });
+        tabs.Items.Add(new TabItem { Header = "🗓 Haftalık Profiller & Sihirbaz", Content = BuildProfilesWizardTab() });
+        tabs.Items.Add(new TabItem { Header = "🔊 Sesler & Özel Anonslar", Content = BuildSoundsAndSpecialTab() });
         Grid.SetRow(tabs, 1);
         root.Children.Add(tabs);
 
@@ -215,13 +216,26 @@ public class BellScheduleView : UserControl
         var nextBox = new Border
         {
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(16, 10),
+            Padding = new Thickness(12, 8),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(16, 0),
-            Child = new DockPanel
+            Margin = new Thickness(10, 0),
+            ClipToBounds = true,
+            Child = new Grid
             {
+                ColumnDefinitions = new ColumnDefinitions("*,12,Auto"),
                 Children =
                 {
+                    new StackPanel
+                    {
+                        Spacing = 2,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            new TextBlock { Text = "SIRADAKİ ZİL", FontSize = 10, FontWeight = FontWeight.Bold, Classes = { "muted" } },
+                            _nextTitleText.Also(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.FontSize = 14; }),
+                            _nextSubText.Also(t => t.TextTrimming = TextTrimming.CharacterEllipsis)
+                        }
+                    }.Also(sp => Grid.SetColumn(sp, 0)),
                     new StackPanel
                     {
                         VerticalAlignment = VerticalAlignment.Center,
@@ -229,20 +243,9 @@ public class BellScheduleView : UserControl
                         Children =
                         {
                             new TextBlock { Text = "KALAN SÜRE", FontSize = 10, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Right, Classes = { "muted" } },
-                            _countdownText
+                            _countdownText.Also(t => t.FontSize = 22)
                         }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
-                    new StackPanel
-                    {
-                        Spacing = 3,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Children =
-                        {
-                            new TextBlock { Text = "SIRADAKİ ZİL", FontSize = 10.5, FontWeight = FontWeight.Bold, Classes = { "muted" } },
-                            _nextTitleText,
-                            _nextSubText
-                        }
-                    }
+                    }.Also(sp => Grid.SetColumn(sp, 2))
                 }
             }
         };
@@ -341,38 +344,18 @@ public class BellScheduleView : UserControl
         var shiftToolbar = new Border
         {
             Classes = { "toolbar" },
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 6,
-                        Children =
-                        {
-                            UiHelpers.MakeButton("−5 dk Kaydır", null, () => ShiftAllPeriods(-5)),
-                            UiHelpers.MakeButton("+5 dk Kaydır", null, () => ShiftAllPeriods(5)),
-                            UiHelpers.MakeButton("+10 dk Kaydır", null, () => ShiftAllPeriods(10)),
-                            UiHelpers.MakeButton("+ Ders Ekle", "primary", AddNewPeriod),
-                            UiHelpers.MakeButton("Tümünü Aç", null, () => SetAllPeriodsEnabled(true)),
-                            UiHelpers.MakeButton("Tümünü Kapat", null, () => SetAllPeriodsEnabled(false))
-                        }
-                    }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Children =
-                        {
-                            new TextBlock { Text = "Düzenlenen Profil:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
-                            _dailyProfileCombo,
-                            _dailySummaryLabel
-                        }
-                    }
-                }
-            }
+            Child = UiHelpers.CreateResponsiveBar(
+                UiHelpers.MakeWrapRow(8, 4,
+                    new TextBlock { Text = "Düzenlenen Profil:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                    _dailyProfileCombo,
+                    _dailySummaryLabel),
+                UiHelpers.MakeWrapRow(6, 4,
+                    UiHelpers.MakeButton("−5 dk Kaydır", null, () => ShiftAllPeriods(-5)),
+                    UiHelpers.MakeButton("+5 dk Kaydır", null, () => ShiftAllPeriods(5)),
+                    UiHelpers.MakeButton("+10 dk Kaydır", null, () => ShiftAllPeriods(10)),
+                    UiHelpers.MakeButton("+ Ders Ekle", "primary", AddNewPeriod),
+                    UiHelpers.MakeButton("Tümünü Aç", null, () => SetAllPeriodsEnabled(true)),
+                    UiHelpers.MakeButton("Tümünü Kapat", null, () => SetAllPeriodsEnabled(false))))
         };
 
         var scroll = new ScrollViewer
@@ -414,15 +397,15 @@ public class BellScheduleView : UserControl
                 UpdateLiveClockAndTimeline();
             };
 
-            var titleTb = new TextBox { Text = period.Title, Width = 160, Watermark = "Ders Adı" };
+            var titleTb = new TextBox { Text = period.Title, Width = 152, Watermark = "Ders Adı" };
             titleTb.LostFocus += (_, _) =>
             {
                 if (!string.IsNullOrWhiteSpace(titleTb.Text)) period.Title = titleTb.Text.Trim();
             };
 
-            var entryTb = new TextBox { Text = period.EntryTime, Width = 84, HorizontalContentAlignment = HorizontalAlignment.Center };
-            var teacherTb = new TextBox { Text = period.TeacherEntryTime, Width = 84, HorizontalContentAlignment = HorizontalAlignment.Center, IsEnabled = prof.UseTeacherBell };
-            var exitTb = new TextBox { Text = period.ExitTime, Width = 84, HorizontalContentAlignment = HorizontalAlignment.Center };
+            var entryTb = new TextBox { Text = period.EntryTime, Width = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
+            var teacherTb = new TextBox { Text = period.TeacherEntryTime, Width = 80, HorizontalContentAlignment = HorizontalAlignment.Center, IsEnabled = prof.UseTeacherBell };
+            var exitTb = new TextBox { Text = period.ExitTime, Width = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
             var durBadge = MakeDurationChip(period);
 
             void SyncTimes()
@@ -459,33 +442,25 @@ public class BellScheduleView : UserControl
             });
             delBtn.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
 
-            var row = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 10,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
+            var row = UiHelpers.MakeWrapRow(8, 4,
+                enabledCb,
+                new Border
                 {
-                    enabledCb,
-                    new Border
-                    {
-                        Width = 30,
-                        Height = 30,
-                        CornerRadius = new CornerRadius(15),
-                        Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
-                        Child = new TextBlock { Text = $"{period.Number}", Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-                    },
-                    titleTb,
-                    new TextBlock { Text = "Öğrenci:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                    entryTb,
-                    new TextBlock { Text = "Öğretmen:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = prof.UseTeacherBell },
-                    teacherTb.Also(tb => tb.IsVisible = prof.UseTeacherBell),
-                    new TextBlock { Text = "Çıkış:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                    exitTb,
-                    durBadge,
-                    delBtn
-                }
-            };
+                    Width = 30,
+                    Height = 30,
+                    CornerRadius = new CornerRadius(15),
+                    Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
+                    Child = new TextBlock { Text = $"{period.Number}", Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                },
+                titleTb,
+                new TextBlock { Text = "Öğrenci:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                entryTb,
+                new TextBlock { Text = "Öğretmen:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = prof.UseTeacherBell },
+                teacherTb.Also(tb => tb.IsVisible = prof.UseTeacherBell),
+                new TextBlock { Text = "Çıkış:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                exitTb,
+                durBadge,
+                delBtn);
 
             var rowCard = new Border
             {
@@ -564,32 +539,38 @@ public class BellScheduleView : UserControl
             }
         };
 
-        var leftCol = UiHelpers.CreateCard(new DockPanel
+        var leftHeader = new TextBlock { Text = "Haftalık Zil Profilleri", Classes = { "sectionTitle" }, Margin = new Thickness(0, 0, 0, 6) };
+        var leftBtns = new UniformGrid { Columns = 2 };
+        var bNewP = UiHelpers.MakeButton("+ Yeni Profil", "primary", AddNewProfile);
+        bNewP.Margin = new Thickness(0, 0, 3, 0);
+        var bDelP = UiHelpers.MakeButton("Sil", "danger", DeleteSelectedProfile);
+        bDelP.Margin = new Thickness(3, 0, 0, 0);
+        leftBtns.Children.Add(bNewP);
+        leftBtns.Children.Add(bDelP);
+
+        var leftFooter = new StackPanel
         {
-            Children =
-            {
-                new TextBlock { Text = "Haftalık Zil Profilleri", Classes = { "sectionTitle" }, Margin = new Thickness(0, 0, 0, 8) }.Also(t => DockPanel.SetDock(t, Dock.Top)),
-                _autoSwitchCheck.Also(c => { c.Margin = new Thickness(0, 8, 0, 8); DockPanel.SetDock(c, Dock.Bottom); }),
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 6,
-                    Children =
-                    {
-                        UiHelpers.MakeButton("+ Yeni Profil", "primary", AddNewProfile),
-                        UiHelpers.MakeButton("Sil", "danger", DeleteSelectedProfile)
-                    }
-                }.Also(sp => DockPanel.SetDock(sp, Dock.Bottom)),
-                _profileListBox
-            }
-        });
+            Spacing = 6,
+            Margin = new Thickness(0, 6, 0, 0),
+            Children = { _autoSwitchCheck, leftBtns }
+        };
+
+        var leftLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        Grid.SetRow(leftHeader, 0);
+        Grid.SetRow(_profileListBox, 1);
+        Grid.SetRow(leftFooter, 2);
+        leftLayout.Children.Add(leftHeader);
+        leftLayout.Children.Add(_profileListBox);
+        leftLayout.Children.Add(leftFooter);
+
+        var leftCol = UiHelpers.CreateCard(leftLayout, 12);
 
         // Right card: Active profile days + teacher bell + Fast Wizard
-        var daysPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var daysPanel = UiHelpers.MakeWrapRow(6, 4);
         for (int d = 0; d < 7; d++)
         {
             int dayIdx = d;
-            var chip = new ToggleButton { Content = DayShorts[d], Padding = new Thickness(12, 6) };
+            var chip = new ToggleButton { Content = DayShorts[d], Padding = new Thickness(12, 6), Margin = new Thickness(0, 0, 6, 4) };
             chip.IsCheckedChanged += (_, _) =>
             {
                 if (_suppressUiEvents || SelectedProfile is not { } prof) return;
@@ -625,95 +606,79 @@ public class BellScheduleView : UserControl
             prof.TeacherBellOffsetMinutes = (int)_teacherOffsetUpDown.Value.Value;
         };
 
-        var wizGrid = new Grid
+        StackPanel MakeWizField(string lbl, Control input) => new()
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,Auto,Auto"),
-            RowDefinitions = new RowDefinitions("Auto,Auto"),
-            Margin = new Thickness(0, 8)
+            Spacing = 3,
+            Margin = new Thickness(0, 0, 12, 6),
+            Children =
+            {
+                new TextBlock { Text = lbl, Classes = { "muted" }, FontSize = 11.5 },
+                input
+            }
         };
-        void AddWizField(int col, string lbl, Control input)
-        {
-            var tb = new TextBlock { Text = lbl, Classes = { "muted" }, Margin = new Thickness(0, 0, 12, 4) };
-            Grid.SetColumn(tb, col);
-            Grid.SetRow(tb, 0);
-            input.Margin = new Thickness(0, 0, 12, 0);
-            Grid.SetColumn(input, col);
-            Grid.SetRow(input, 1);
-            wizGrid.Children.Add(tb);
-            wizGrid.Children.Add(input);
-        }
-        AddWizField(0, "İlk Ders (SS:dd)", _wizStartBox);
-        AddWizField(1, "Ders Sayısı", _wizCountUpDown);
-        AddWizField(2, "Ders Süresi (dk)", _wizLessonMinUpDown);
-        AddWizField(3, "Teneffüs (dk)", _wizBreakMinUpDown);
-        AddWizField(4, "Öğle Arası (Ders)", _wizLunchAfterUpDown);
-        AddWizField(5, "Öğle Süresi (dk)", _wizLunchMinUpDown);
+
+        var wizGrid = UiHelpers.MakeWrapRow(4, 4,
+            MakeWizField("İlk Ders (SS:dd)", _wizStartBox),
+            MakeWizField("Ders Sayısı", _wizCountUpDown),
+            MakeWizField("Ders Süresi (dk)", _wizLessonMinUpDown),
+            MakeWizField("Teneffüs (dk)", _wizBreakMinUpDown),
+            MakeWizField("Öğle Arası (Ders)", _wizLunchAfterUpDown),
+            MakeWizField("Öğle Süresi (dk)", _wizLunchMinUpDown));
 
         var runWizBtn = UiHelpers.MakeButton("⚡ Saatleri Otomatik Hesapla ve Oluştur", "primary", RunWizardForProfile);
-        var presetsRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children =
-            {
-                new TextBlock { Text = "Hızlı Hazır Şablon:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
-                UiHelpers.MakeButton("Normal 8 Ders", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateNormalDay(8))),
-                UiHelpers.MakeButton("Cuma (75 dk Öğle)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateFridaySchedule(8))),
-                UiHelpers.MakeButton("Sınav Günü (4 Oturum)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateExamDay(4))),
-                UiHelpers.MakeButton("İkili Öğretim (Sabah+Öğle)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateDoubleShift()))
-            }
-        };
+        var presetsRow = UiHelpers.MakeWrapRow(6, 4,
+            new TextBlock { Text = "Hızlı Hazır Şablon:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+            UiHelpers.MakeButton("Normal 8 Ders", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateNormalDay(8))),
+            UiHelpers.MakeButton("Cuma (75 dk Öğle)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateFridaySchedule(8))),
+            UiHelpers.MakeButton("Sınav Günü (4 Oturum)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateExamDay(4))),
+            UiHelpers.MakeButton("İkili Öğretim (Sabah+Öğle)", null, () => LoadPresetIntoSelectedProfile(BellProfile.CreateDoubleShift())));
 
-        var rightCol = new StackPanel
+        var rightCol = new ScrollViewer
         {
-            Spacing = 12,
-            Children =
+            Content = new StackPanel
             {
-                UiHelpers.CreateCard(new StackPanel
+                Spacing = 12,
+                Children =
                 {
-                    Spacing = 10,
-                    Children =
+                    UiHelpers.CreateCard(new StackPanel
                     {
-                        new TextBlock { Text = "Profil Ayarları ve Aktif Günler", Classes = { "sectionTitle" } },
-                        new DockPanel
+                        Spacing = 10,
+                        Children =
                         {
-                            Children =
+                            new TextBlock { Text = "Profil Ayarları ve Aktif Günler", Classes = { "sectionTitle" } },
+                            new DockPanel
                             {
-                                new TextBlock { Text = "Profil Adı:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) },
-                                _profileNameBox
-                            }
-                        },
-                        new TextBlock { Text = "Uygulandığı Günler:", Classes = { "muted" } },
-                        daysPanel,
-                        new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            Spacing = 10,
-                            Children =
-                            {
+                                Children =
+                                {
+                                    new TextBlock { Text = "Profil Adı:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) },
+                                    _profileNameBox
+                                }
+                            },
+                            new TextBlock { Text = "Uygulandığı Günler:", Classes = { "muted" } },
+                            daysPanel,
+                            UiHelpers.MakeWrapRow(8, 4,
                                 _useTeacherBellCheck,
                                 new TextBlock { Text = "Gecikme/Fark (dk):", VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } },
-                                _teacherOffsetUpDown
-                            }
+                                _teacherOffsetUpDown)
                         }
-                    }
-                }),
-                UiHelpers.CreateCard(new StackPanel
-                {
-                    Spacing = 10,
-                    Children =
+                    }),
+                    UiHelpers.CreateCard(new StackPanel
                     {
-                        new TextBlock { Text = "⚡ Hızlı Saat Sihirbazı", Classes = { "sectionTitle" } },
-                        new TextBlock { Text = "Başlangıç saatini ve süreleri girin; tüm giriş, öğretmen ve çıkış zilleri otomatik hesaplansın.", Classes = { "muted" }, TextWrapping = TextWrapping.Wrap },
-                        wizGrid,
-                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { runWizBtn } },
-                        presetsRow
-                    }
-                })
+                        Spacing = 10,
+                        Children =
+                        {
+                            new TextBlock { Text = "⚡ Hızlı Saat Sihirbazı", Classes = { "sectionTitle" } },
+                            new TextBlock { Text = "Başlangıç saatini ve süreleri girin; tüm giriş, öğretmen ve çıkış zilleri otomatik hesaplansın.", Classes = { "muted" }, TextWrapping = TextWrapping.Wrap },
+                            wizGrid,
+                            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { runWizBtn } },
+                            presetsRow
+                        }
+                    })
+                }
             }
         };
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("290,14,*") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("274,12,*") };
         Grid.SetColumn(leftCol, 0);
         Grid.SetColumn(rightCol, 2);
         grid.Children.Add(leftCol);
@@ -1318,6 +1283,14 @@ public class BellScheduleView : UserControl
             Enabled = sb.Enabled
         }).ToList()
     };
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _clockTimer.Stop();
+        _audio.StatusChanged -= OnAudioStatusChanged;
+    }
 }
 
 internal static class BellControlExtensions

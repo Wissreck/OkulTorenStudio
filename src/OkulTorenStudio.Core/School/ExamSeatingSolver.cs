@@ -333,11 +333,14 @@ public static class ExamSeatingSolver
                 errorMessage = "Dosya bulunamadı: " + filePath;
                 return false;
             }
-            var rows = TabularImportHelper.ReadRowsFromFile(filePath);
-            students = ParseStudentsFromRows(rows);
+            var rows = TabularImportHelper.ReadRowsFromFile(filePath, out var readErr);
+            SchoolListImportParser.TryExtractClassFromFileName(filePath, out var fallbackClass);
+            students = SchoolListImportParser.ParseStudents(rows, string.IsNullOrWhiteSpace(fallbackClass) ? null : fallbackClass);
             if (students.Count == 0)
             {
-                errorMessage = "Dosyada geçerli öğrenci satırı bulunamadı.";
+                errorMessage = !string.IsNullOrWhiteSpace(readErr)
+                    ? readErr
+                    : "Dosyada geçerli öğrenci satırı bulunamadı.";
                 return false;
             }
             return true;
@@ -349,105 +352,9 @@ public static class ExamSeatingSolver
         }
     }
 
-    public static List<ExamStudent> ParseStudentsFromRows(IReadOnlyList<string[]> rows)
+    public static List<ExamStudent> ParseStudentsFromRows(IReadOnlyList<string[]> rows, string? fallbackClassName = null)
     {
-        var list = new List<ExamStudent>();
-        if (rows.Count == 0) return list;
-
-        int start = TabularImportHelper.LooksLikeHeaderRow(rows[0]) ? 1 : 0;
-        int autoNo = 100;
-
-        for (int i = start; i < rows.Count; i++)
-        {
-            var cells = rows[i].Select(c => (c ?? string.Empty).Trim()).Where(c => c.Length > 0).ToArray();
-            if (cells.Length == 0) continue;
-
-            string cls = "Genel";
-            string num = (++autoNo).ToString(CultureInfo.InvariantCulture);
-            string name = string.Empty;
-
-            if (cells.Length >= 4)
-            {
-                if (LooksLikeClassName(cells[0]))
-                {
-                    cls = cells[0];
-                    num = cells[1];
-                    name = string.Join(" ", cells.Skip(2));
-                }
-                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[^1]))
-                {
-                    num = cells[0];
-                    cls = cells[^1];
-                    name = string.Join(" ", cells[1..^1]);
-                }
-                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[1]))
-                {
-                    num = cells[0];
-                    cls = cells[1];
-                    name = string.Join(" ", cells.Skip(2));
-                }
-                else
-                {
-                    cls = cells[0];
-                    num = cells[1];
-                    name = string.Join(" ", cells.Skip(2));
-                }
-            }
-            else if (cells.Length == 3)
-            {
-                if (LooksLikeClassName(cells[0]) && IsAllDigits(cells[1]))
-                {
-                    cls = cells[0]; num = cells[1]; name = cells[2];
-                }
-                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[2]))
-                {
-                    num = cells[0]; name = cells[1]; cls = cells[2];
-                }
-                else if (IsAllDigits(cells[0]) && LooksLikeClassName(cells[1]))
-                {
-                    num = cells[0]; cls = cells[1]; name = cells[2];
-                }
-                else
-                {
-                    cls = cells[0]; num = cells[1]; name = cells[2];
-                }
-            }
-            else if (cells.Length == 2)
-            {
-                if (LooksLikeClassName(cells[0]))
-                {
-                    cls = cells[0]; name = cells[1];
-                }
-                else if (IsAllDigits(cells[0]))
-                {
-                    num = cells[0]; name = cells[1];
-                }
-                else if (LooksLikeClassName(cells[1]))
-                {
-                    name = cells[0]; cls = cells[1];
-                }
-                else
-                {
-                    cls = cells[0]; name = cells[1];
-                }
-            }
-            else
-            {
-                name = cells[0];
-            }
-
-            if (string.IsNullOrWhiteSpace(name)) continue;
-
-            list.Add(new ExamStudent
-            {
-                Number = num,
-                Name = name.Trim(),
-                ClassName = string.IsNullOrWhiteSpace(cls) ? "Genel" : cls.Trim().ToUpper(TrCulture),
-                GradeLevel = ExtractGradeLevel(cls)
-            });
-        }
-
-        return list;
+        return SchoolListImportParser.ParseStudents(rows, fallbackClassName);
     }
 
     public static int ExtractGradeLevel(string? className)
@@ -457,16 +364,5 @@ public static class ExamSeatingSolver
         if (int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out int g) && g is >= 1 and <= 12)
             return g;
         return 9;
-    }
-
-    private static bool IsAllDigits(string s) => s.Length > 0 && s.All(char.IsDigit);
-
-    private static bool LooksLikeClassName(string s)
-    {
-        if (string.IsNullOrWhiteSpace(s) || s.Length > 14) return false;
-        bool startsWithDigit = char.IsDigit(s[0]);
-        bool hasLetter = s.Any(char.IsLetter);
-        bool hasSep = s.Contains('-') || s.Contains('/');
-        return startsWithDigit && (hasLetter || hasSep);
     }
 }

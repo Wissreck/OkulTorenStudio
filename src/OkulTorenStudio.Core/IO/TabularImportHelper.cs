@@ -12,13 +12,15 @@ public static class TabularImportHelper
 
     private static readonly HashSet<string> HeaderKeywords = new(StringComparer.Create(TrCulture, true))
     {
-        "sınıf", "sınıfı", "sinif", "şube", "şubesi", "sube",
-        "no", "okul no", "numara", "numarası", "öğrenci no", "ogrenci no", "sıra", "sıra no",
-        "ad", "adı", "soyad", "soyadı", "ad soyad", "adı soyadı", "ad-soyad",
+        "sınıf", "sınıfı", "sinif", "şube", "şubesi", "sube", "sınıf/şube", "sınıf / şube",
+        "no", "okul no", "numara", "numarası", "öğrenci no", "ogrenci no", "sıra", "sıra no", "s.no", "s no", "sıra nu",
+        "tc", "t.c.", "t.c. kimlik", "tc kimlik", "t.c. kimlik no", "kimlik no",
+        "cinsiyet", "cinsiyeti",
+        "ad", "adı", "soyad", "soyadı", "ad soyad", "adı soyadı", "ad-soyad", "adı ve soyadı",
         "öğrenci", "öğrenci adı", "öğrenci adı soyadı", "ogrenci",
-        "öğretmen", "öğretmen adı", "öğretmen adı soyadı", "ogretmen",
-        "branş", "branşı", "brans", "alan", "alanı",
-        "haftalık", "haftalık nöbet", "nöbet", "nöbet sayısı", "günlük maks",
+        "öğretmen", "öğretmen adı", "öğretmen adı soyadı", "ogretmen", "personel", "personel adı",
+        "branş", "branşı", "brans", "alan", "alanı", "görevi", "unvan", "unvanı",
+        "haftalık", "haftalık nöbet", "nöbet", "nöbet sayısı", "günlük maks", "ders saati",
         "class", "grade", "number", "name", "teacher", "branch"
     };
 
@@ -53,29 +55,84 @@ public static class TabularImportHelper
         return new string(chars);
     }
 
+    private const long MaxTabularFileBytes = 32L * 1024 * 1024;
+
     public static List<string[]> ReadRowsFromFile(string filePath)
     {
+        return ReadRowsFromFile(filePath, out _);
+    }
+
+    public static List<string[]> ReadRowsFromFile(string filePath, out string? errorOrWarning)
+    {
+        errorOrWarning = null;
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            errorOrWarning = "Dosya bulunamadı.";
             return new List<string[]>();
+        }
 
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
-        if (ext == ".xlsx")
+        if (ext == ".pdf")
         {
-            return ReadXlsxRows(filePath);
+            var pdfRows = PdfTableExtractor.ExtractRows(filePath, out _, out var pdfErr);
+            if (!string.IsNullOrWhiteSpace(pdfErr)) errorOrWarning = pdfErr;
+            return pdfRows;
         }
 
-        var bytes = File.ReadAllBytes(filePath);
-        string text;
         try
         {
-            text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
+            if (new FileInfo(filePath).Length > MaxTabularFileBytes)
+            {
+                errorOrWarning = "Dosya boyutu çok büyük (32 MB üstü).";
+                return new List<string[]>();
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            text = DecodeWindows1254(bytes);
+            errorOrWarning = "Dosya bilgileri okunamadı: " + ex.Message;
+            return new List<string[]>();
         }
-        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
-        return ParseDelimitedText(text);
+
+        if (ext == ".xlsx")
+        {
+            try
+            {
+                return ReadXlsxRows(filePath);
+            }
+            catch (Exception ex)
+            {
+                errorOrWarning = "Excel (.xlsx) dosyası okunamadı (bozuk, şifreli veya eski .xls biçiminde olabilir): " + ex.Message;
+                return new List<string[]>();
+            }
+        }
+
+        try
+        {
+            byte[] bytes;
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var ms = new MemoryStream())
+            {
+                fs.CopyTo(ms);
+                bytes = ms.ToArray();
+            }
+
+            string text;
+            try
+            {
+                text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
+            }
+            catch
+            {
+                text = DecodeWindows1254(bytes);
+            }
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
+            return ParseDelimitedText(text);
+        }
+        catch (Exception ex)
+        {
+            errorOrWarning = "Dosya okunamadı: " + ex.Message;
+            return new List<string[]>();
+        }
     }
 
     public static List<string[]> ParseDelimitedText(string? text)
@@ -193,7 +250,8 @@ public static class TabularImportHelper
     private static List<string[]> ReadXlsxRows(string filePath)
     {
         var rows = new List<string[]>();
-        using var zip = ZipFile.OpenRead(filePath);
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
 
         var sharedStrings = new List<string>();
         var ssEntry = zip.Entries.FirstOrDefault(e =>

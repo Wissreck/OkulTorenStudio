@@ -52,9 +52,11 @@ public class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "OkulTorenStudio v2.8.0 (.NET 8)";
-        Width = 1520;
-        Height = 910;
+        Title = "OkulTorenStudio v2.9.0 (.NET 8)";
+        Width = Program.WindowWidth ?? 1520;
+        Height = Program.WindowHeight ?? 910;
+        MinWidth = 960;
+        MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         this[!BackgroundProperty] = this.GetResourceObservable("WindowBgBrush").ToBinding();
 
@@ -117,7 +119,7 @@ public class MainWindow : Window
         root.Children.Add(menu);
 
         // 2. SUB-HEADER: "+ Yeni Sekme ▾" & Theme Switcher
-        var headerBar = new DockPanel { LastChildFill = false, Margin = new Thickness(10, 6, 10, 4) };
+        var headerBar = new DockPanel { LastChildFill = false, Margin = new Thickness(10, 4, 10, 2) };
 
         var btnNewTab = UiHelpers.MakeButton("+ Yeni Sekme ▾", "primary");
         var newTabMenu = new ContextMenu();
@@ -247,32 +249,54 @@ public class MainWindow : Window
 
         Opened += async (_, _) =>
         {
-            if (Program.IsDuplicateInstance)
+            try
             {
-                await UiHelpers.ShowInfoAsync(this, "Uygulama Zaten Açık",
-                    "OkulTorenStudio zaten çalışıyor (sistem tepsisini veya açık pencereyi kontrol edin).\nİkinci zil motorunu önlemek için bu pencere kapatılacaktır.");
-                _forceQuit = true;
-                _closingConfirmed = true;
-                Close();
-                return;
+                if (Program.WindowWidth is null && Program.WindowHeight is null)
+                {
+                    var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+                    if (screen is not null && screen.WorkingArea.Width > 0 && screen.WorkingArea.Height > 0)
+                    {
+                        double scale = screen.Scaling > 0 ? screen.Scaling : 1.0;
+                        double maxW = Math.Max(640, screen.WorkingArea.Width / scale - 24);
+                        double maxH = Math.Max(480, screen.WorkingArea.Height / scale - 24);
+                        if (MinWidth > maxW) MinWidth = maxW;
+                        if (MinHeight > maxH) MinHeight = maxH;
+                        if (Width > maxW) Width = maxW;
+                        if (Height > maxH) Height = maxH;
+                    }
+                }
+
+                if (Program.IsDuplicateInstance)
+                {
+                    await UiHelpers.ShowInfoAsync(this, "Uygulama Zaten Açık",
+                        "OkulTorenStudio zaten çalışıyor (sistem tepsisini veya açık pencereyi kontrol edin).\nİkinci zil motorunu önlemek için bu pencere kapatılacaktır.");
+                    _forceQuit = true;
+                    _closingConfirmed = true;
+                    Close();
+                    return;
+                }
+
+                if (!string.IsNullOrEmpty(Program.ScreenshotOutDir))
+                {
+                    await CaptureScreenshotsAsync(Program.ScreenshotOutDir);
+                    return;
+                }
+
+                await CheckAutoSaveRecoveryAsync();
+
+                if (!string.IsNullOrEmpty(Program.StartupFilePath))
+                {
+                    await OpenFileByPathAsync(Program.StartupFilePath);
+                }
+
+                if (Program.StartMinimizedToTray && _trayRegistered && _bell.Plan.Active)
+                {
+                    Hide();
+                }
             }
-
-            if (!string.IsNullOrEmpty(Program.ScreenshotOutDir))
+            catch (Exception ex)
             {
-                await CaptureScreenshotsAsync(Program.ScreenshotOutDir);
-                return;
-            }
-
-            await CheckAutoSaveRecoveryAsync();
-
-            if (!string.IsNullOrEmpty(Program.StartupFilePath))
-            {
-                await OpenFileByPathAsync(Program.StartupFilePath);
-            }
-
-            if (Program.StartMinimizedToTray && _trayRegistered && _bell.Plan.Active)
-            {
-                Hide();
+                _statusText.Text = "Başlatma uyarısı: " + ex.Message;
             }
         };
 
@@ -349,7 +373,11 @@ public class MainWindow : Window
         };
         var header = new StackPanel { Orientation = Orientation.Horizontal, Children = { titleBlock, closeBtn } };
         var tab = new TabItem { Header = header, Content = content, Tag = titleBlock };
-        closeBtn.Click += async (_, _) => await CloseTabAsync(tab);
+        closeBtn.Click += async (_, _) =>
+        {
+            try { await CloseTabAsync(tab); }
+            catch (Exception ex) { _statusText.Text = "Sekme kapatma hatası: " + ex.Message; }
+        };
 
         _tabs.Items.Add(tab);
         _tabs.SelectedItem = tab;
@@ -926,16 +954,38 @@ public class MainWindow : Window
     private async Task CaptureScreenshotsAsync(string outDir)
     {
         Directory.CreateDirectory(outDir);
+        _themeCombo.SelectedIndex = (int)AppTheme.DarkStudio;
         await Task.Delay(500);
         SaveWindowPng(Path.Combine(outDir, "00_ana_menu.png"));
 
-        OpenNewDesignTab(PagePreset.Presentation_16_9, "Okul Sunumu");
-        await Task.Delay(350);
-        SaveWindowPng(Path.Combine(outDir, "01_tasarim_studyosu.png"));
+        var ed = OpenNewDesignTab(PagePreset.Presentation_16_9, "Tasarım 2");
+        await Task.Delay(450);
+        SaveWindowPng(Path.Combine(outDir, "01_sunum_sade.png"));
 
-        OpenNewMediaDownloaderTab();
-        await Task.Delay(350);
-        SaveWindowPng(Path.Combine(outDir, "02_video_indirici.png"));
+        OpenNewTimetableTab();
+        await Task.Delay(550);
+        SaveWindowPng(Path.Combine(outDir, "03_ders_programi.png"));
+
+        OpenNewPetitionTab();
+        await Task.Delay(450);
+        SaveWindowPng(Path.Combine(outDir, "04_dilekce.png"));
+
+        OpenNewExamSeatingTab();
+        await Task.Delay(450);
+        SaveWindowPng(Path.Combine(outDir, "05_kelebek.png"));
+
+        OpenNewDutyRosterTab();
+        await Task.Delay(450);
+        SaveWindowPng(Path.Combine(outDir, "06_nobet.png"));
+
+        OpenNewBellScheduleTab();
+        await Task.Delay(450);
+        SaveWindowPng(Path.Combine(outDir, "07_zil.png"));
+
+        _themeCombo.SelectedIndex = (int)AppTheme.AuroraField;
+        SelectTabFor(ed);
+        await Task.Delay(450);
+        SaveWindowPng(Path.Combine(outDir, "02_sunum_aurora.png"));
 
         _forceQuit = true;
         _closingConfirmed = true;
