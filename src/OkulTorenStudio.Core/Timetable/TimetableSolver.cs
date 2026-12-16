@@ -77,6 +77,30 @@ public class TimetableTeacher
     public HashSet<(int Day, int Hour)> ClosedSlots { get; set; } = new();
 
     public int MaxDailyHours { get; set; } = 8;
+
+    /// <summary>
+    /// Minimum number of completely empty days per week (algorithm chooses which day(s) when not explicitly closed).
+    /// </summary>
+    public int MinEmptyDays { get; set; } = 0;
+
+    public bool IsDayClosed(int day, int hoursPerDay)
+    {
+        if (hoursPerDay <= 0) return false;
+        for (int h = 0; h < hoursPerDay; h++)
+        {
+            if (!ClosedSlots.Contains((day, h))) return false;
+        }
+        return true;
+    }
+
+    public void SetDayClosed(int day, int hoursPerDay, bool closed)
+    {
+        for (int h = 0; h < hoursPerDay; h++)
+        {
+            if (closed) ClosedSlots.Add((day, h));
+            else ClosedSlots.Remove((day, h));
+        }
+    }
 }
 
 public class TimetableCourse
@@ -90,6 +114,9 @@ public class TimetableCourse
     public int BlockSize { get; set; } = 2;
     public string BlockPattern { get; set; } = string.Empty;
     public string ColorHex { get; set; } = string.Empty;
+
+    [JsonConverter(typeof(SlotSetJsonConverter))]
+    public HashSet<(int Day, int Hour)> PinnedSlots { get; set; } = new();
 
     public List<int> ResolveBlockLengths(int maxHoursPerDay)
     {
@@ -191,6 +218,34 @@ public class TimetableCourse
     }
 }
 
+public class TimetableGuidanceRule
+{
+    public bool Enabled { get; set; } = true;
+    public string SubjectKeyword { get; set; } = "Rehberlik";
+    public int Day { get; set; } = 1; // 0=Pzt, 1=Salı
+    public int Hour { get; set; } = 5; // 0-tabanlı (6. Ders)
+    public List<int> ExcludedGrades { get; set; } = new() { 11 };
+
+    public bool MatchesCourse(TimetableCourse course)
+    {
+        if (!Enabled || string.IsNullOrWhiteSpace(SubjectKeyword)) return false;
+        var tr = CultureInfo.GetCultureInfo("tr-TR");
+        var keyword = SubjectKeyword.Trim();
+        var subj = (course.SubjectName ?? string.Empty).Trim();
+        if (subj.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0 &&
+            !subj.ToLower(tr).Contains(keyword.ToLower(tr)))
+        {
+            return false;
+        }
+
+        int grade = School.ExamSeatingSolver.ExtractGradeLevel(course.ClassName);
+        if (ExcludedGrades is not null && ExcludedGrades.Contains(grade))
+            return false;
+
+        return true;
+    }
+}
+
 public class TimetableDataset
 {
     public string Title { get; set; } = "Haftalık Ders Programı";
@@ -201,6 +256,8 @@ public class TimetableDataset
     public List<string> Rooms { get; set; } = new();
     public List<TimetableTeacher> Teachers { get; set; } = new();
     public List<TimetableCourse> Courses { get; set; } = new();
+    public TimetableGuidanceRule GuidanceRule { get; set; } = new();
+    public List<TimetablePlacement> PinnedPlacements { get; set; } = new();
 
     public string GetHomeroomTeacher(string? className)
     {
@@ -280,7 +337,7 @@ public class TimetableDataset
                 new() { ClassName = "5-A", SubjectName = "Seçmeli İngilizce", TeacherId = "t7", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new() { ClassName = "5-A", SubjectName = "Peygamberimizin Hayatı", TeacherId = "t8", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new() { ClassName = "5-A", SubjectName = "Kur'an-ı Kerim", TeacherId = "t12", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
-                new() { ClassName = "5-A", SubjectName = "Rehberlik", TeacherId = "t4", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" },
+                new() { ClassName = "5-A", SubjectName = "Rehberlik", TeacherId = "t1", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" },
 
                 // 6-A (Total: 40h)
                 new() { ClassName = "6-A", SubjectName = "Türkçe", TeacherId = "t1", WeeklyHours = 6, BlockSize = 2, BlockPattern = "2+2+2" },
@@ -316,7 +373,7 @@ public class TimetableDataset
                 new() { ClassName = "7-A", SubjectName = "Matematik Uygulamaları", TeacherId = "t4", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new() { ClassName = "7-A", SubjectName = "Peygamberimizin Hayatı", TeacherId = "t12", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new() { ClassName = "7-A", SubjectName = "Seçmeli İngilizce", TeacherId = "t7", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
-                new() { ClassName = "7-A", SubjectName = "Rehberlik", TeacherId = "t4", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" },
+                new() { ClassName = "7-A", SubjectName = "Rehberlik", TeacherId = "t2", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" },
 
                 // 8-A (Total: 40h)
                 new() { ClassName = "8-A", SubjectName = "Türkçe", TeacherId = "t2", WeeklyHours = 5, BlockSize = 2, BlockPattern = "2+2+1" },
@@ -335,7 +392,7 @@ public class TimetableDataset
                 new() { ClassName = "8-A", SubjectName = "Peygamberimizin Hayatı", TeacherId = "t12", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new() { ClassName = "8-A", SubjectName = "Kur'an-ı Kerim", TeacherId = "t12", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new() { ClassName = "8-A", SubjectName = "Medya Okuryazarlığı", TeacherId = "t6", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" },
-                new() { ClassName = "8-A", SubjectName = "Rehberlik", TeacherId = "t4", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" }
+                new() { ClassName = "8-A", SubjectName = "Rehberlik", TeacherId = "t12", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" }
             }
         };
         return ds;
@@ -367,8 +424,10 @@ public class TimetableDataset
             }
         };
 
-        foreach (var cls in ds.Classes)
+        string[] guidanceTeachers = { "h1", "h4", "h3", "h5" };
+        for (int ci = 0; ci < ds.Classes.Count; ci++)
         {
+            var cls = ds.Classes[ci];
             ds.Courses.AddRange(new[]
             {
                 new TimetableCourse { ClassName = cls, SubjectName = "Türk Dili ve Edebiyatı", TeacherId = "h1", WeeklyHours = 5, BlockSize = 2, BlockPattern = "2+2+1" },
@@ -385,7 +444,7 @@ public class TimetableDataset
                 new TimetableCourse { ClassName = cls, SubjectName = "Görsel / Müzik", TeacherId = "h11", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new TimetableCourse { ClassName = cls, SubjectName = "Bilişim Teknolojileri", TeacherId = "h12", RoomName = "BT Sınıfı", WeeklyHours = 2, BlockSize = 2, BlockPattern = "2" },
                 new TimetableCourse { ClassName = cls, SubjectName = "Seçmeli Matematik", TeacherId = "h3", WeeklyHours = 4, BlockSize = 2, BlockPattern = "2+2" },
-                new TimetableCourse { ClassName = cls, SubjectName = "Rehberlik", TeacherId = "h3", WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" }
+                new TimetableCourse { ClassName = cls, SubjectName = "Rehberlik", TeacherId = guidanceTeachers[ci % guidanceTeachers.Length], WeeklyHours = 1, BlockSize = 1, BlockPattern = "1" }
             });
         }
 
@@ -470,12 +529,15 @@ public class TimetableSolution
     public int ClassGapCount { get; set; }
     public int SameDayViolations { get; set; }
     public int SoftScore { get; set; }
+    public List<string> Warnings { get; set; } = new();
     public List<string> UnplacedCourses { get; set; } = new();
     public List<TimetablePlacement> Placements { get; set; } = new();
 }
 
 public static class TimetableSolver
 {
+    private static readonly string[] DayNamesTr = { "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar" };
+
     private sealed class BlockTask
     {
         public int Index;
@@ -508,13 +570,15 @@ public static class TimetableSolver
         public readonly int[,] TeacherDayLoad;
         public readonly bool[,,] TeacherClosed;
         public readonly int[] TeacherMaxDaily;
+        public readonly int[] TeacherMaxActiveDays;
+        public readonly int[] TeacherDesiredMinEmptyDays;
         public readonly BlockTask[] Tasks;
         public readonly TimetablePlacement?[,,] ClassGrid; // [class, day, hour]
         public readonly BlockTask?[,,] BlockAtClassSlot;
 
         public ScheduleState(
             int days, int hours, int classCount, int teacherCount, int roomCount,
-            bool[,,] teacherClosed, int[] teacherMaxDaily, BlockTask[] tasks)
+            bool[,,] teacherClosed, int[] teacherMaxDaily, int[] teacherMaxActiveDays, int[] teacherDesiredMinEmptyDays, BlockTask[] tasks)
         {
             NumDays = days;
             HoursPerDay = hours;
@@ -527,15 +591,29 @@ public static class TimetableSolver
             TeacherDayLoad = new int[teacherCount, days];
             TeacherClosed = teacherClosed;
             TeacherMaxDaily = teacherMaxDaily;
+            TeacherMaxActiveDays = teacherMaxActiveDays;
+            TeacherDesiredMinEmptyDays = teacherDesiredMinEmptyDays;
             Tasks = tasks;
             ClassGrid = new TimetablePlacement[classCount, days, hours];
             BlockAtClassSlot = new BlockTask[classCount, days, hours];
+        }
+
+        public int GetTeacherActiveDays(int teacherIdx)
+        {
+            int count = 0;
+            for (int day = 0; day < NumDays; day++)
+            {
+                if (TeacherDayLoad[teacherIdx, day] > 0) count++;
+            }
+            return count;
         }
 
         public bool CanPlace(BlockTask t, int d, int h)
         {
             if (d < 0 || d >= NumDays || h < 0 || h + t.Length > HoursPerDay) return false;
             if (TeacherDayLoad[t.TeacherIdx, d] + t.Length > TeacherMaxDaily[t.TeacherIdx]) return false;
+            if (TeacherDayLoad[t.TeacherIdx, d] == 0 && GetTeacherActiveDays(t.TeacherIdx) >= TeacherMaxActiveDays[t.TeacherIdx])
+                return false;
 
             for (int k = 0; k < t.Length; k++)
             {
@@ -590,6 +668,19 @@ public static class TimetableSolver
             int evictedSameTeacherLoad = blockers.Where(b => b.TeacherIdx == t.TeacherIdx && b.Day == d).Sum(b => b.Length);
             if (TeacherDayLoad[t.TeacherIdx, d] - evictedSameTeacherLoad + t.Length > TeacherMaxDaily[t.TeacherIdx])
                 return false;
+
+            if (TeacherMaxActiveDays[t.TeacherIdx] < NumDays)
+            {
+                int activeDaysAfter = 0;
+                for (int day = 0; day < NumDays; day++)
+                {
+                    int evictedOnDay = blockers.Where(b => b.TeacherIdx == t.TeacherIdx && b.Day == day).Sum(b => b.Length);
+                    int loadAfter = TeacherDayLoad[t.TeacherIdx, day] - evictedOnDay + (day == d ? t.Length : 0);
+                    if (loadAfter > 0) activeDaysAfter++;
+                }
+                if (activeDaysAfter > TeacherMaxActiveDays[t.TeacherIdx])
+                    return false;
+            }
 
             return true;
         }
@@ -660,6 +751,7 @@ public static class TimetableSolver
     {
         int days = Math.Clamp(ds.NumDays, 1, 7);
         int hours = Math.Clamp(ds.HoursPerDay, 1, 14);
+        var warnings = new List<string>();
 
         var classList = ds.Classes
             .Concat(ds.Courses.Select(c => c.ClassName))
@@ -682,30 +774,134 @@ public static class TimetableSolver
         var roomIdxMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < roomList.Count; i++) roomIdxMap[roomList[i]] = i;
 
-        var activeLocked = (lockedPlacements ?? Array.Empty<TimetablePlacement>())
-            .Where(p => p.Locked
-                        && p.Day >= 0 && p.Day < days
-                        && p.Hour >= 0 && p.Hour < hours
-                        && classIdxMap.ContainsKey(p.ClassName)
-                        && teacherIdxMap.ContainsKey(p.TeacherId))
-            .ToList();
+        var teacherClosed = new bool[Math.Max(1, teacherList.Count), days, hours];
+        var teacherMaxDaily = new int[Math.Max(1, teacherList.Count)];
+        var teacherDesiredMinEmpty = new int[Math.Max(1, teacherList.Count)];
+        for (int ti = 0; ti < teacherList.Count; ti++)
+        {
+            teacherMaxDaily[ti] = Math.Clamp(teacherList[ti].MaxDailyHours, 1, hours);
+            teacherDesiredMinEmpty[ti] = Math.Clamp(teacherList[ti].MinEmptyDays, 0, Math.Max(0, days - 1));
+            foreach (var (d, h) in teacherList[ti].ClosedSlots)
+            {
+                if (d >= 0 && d < days && h >= 0 && h < hours)
+                    teacherClosed[ti, d, h] = true;
+            }
+        }
 
-        // Count locked hours per (Class, Subject, Teacher) case-insensitively (tr-TR)
+        // Collect all locked/pinned placements with conflict validation:
+        // 1. Runtime lockedPlacements (or persisted ds.PinnedPlacements)
+        // 2. Course-level PinnedSlots
+        // 3. GuidanceRule (e.g. Salı 6. ders Rehberlik, 11. sınıflar hariç)
         var trCulture = CultureInfo.GetCultureInfo("tr-TR");
         string MakeLockedKey(string? cls, string? subj, string? tid) =>
             $"{(cls ?? string.Empty).Trim().ToLower(trCulture)}\x1f{(subj ?? string.Empty).Trim().ToLower(trCulture)}\x1f{(tid ?? string.Empty).Trim().ToLowerInvariant()}";
 
+        var activeLocked = new List<TimetablePlacement>();
+        var usedClassSlots = new HashSet<(int C, int D, int H)>();
+        var usedTeacherSlots = new HashSet<(int T, int D, int H)>();
+        var usedRoomSlots = new HashSet<(int R, int D, int H)>();
         var lockedHourCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var lp in activeLocked)
+
+        bool TryAddLocked(TimetablePlacement lp, string? conflictContext)
         {
+            if (lp.Day < 0 || lp.Day >= days || lp.Hour < 0 || lp.Hour >= hours) return false;
+            if (!classIdxMap.TryGetValue(lp.ClassName, out int cIdx) || !teacherIdxMap.TryGetValue(lp.TeacherId, out int tIdx))
+                return false;
+            int rIdx = !string.IsNullOrWhiteSpace(lp.RoomName) && roomIdxMap.TryGetValue(lp.RoomName, out int ri) ? ri : -1;
+
+            if (teacherClosed[tIdx, lp.Day, lp.Hour])
+            {
+                if (!string.IsNullOrWhiteSpace(conflictContext))
+                    warnings.Add($"{conflictContext}: {teacherList[tIdx].Name} öğretmeninin {DayNamesTr[lp.Day % DayNamesTr.Length]} {lp.Hour + 1}. dersi kapalı.");
+                return false;
+            }
+            if (usedClassSlots.Contains((cIdx, lp.Day, lp.Hour)))
+            {
+                if (!string.IsNullOrWhiteSpace(conflictContext))
+                    warnings.Add($"{conflictContext}: {lp.ClassName} şubesinde {DayNamesTr[lp.Day % DayNamesTr.Length]} {lp.Hour + 1}. ders zaten sabitlenmiş.");
+                return false;
+            }
+            if (usedTeacherSlots.Contains((tIdx, lp.Day, lp.Hour)))
+            {
+                if (!string.IsNullOrWhiteSpace(conflictContext))
+                    warnings.Add($"{conflictContext}: {teacherList[tIdx].Name} öğretmeni {DayNamesTr[lp.Day % DayNamesTr.Length]} {lp.Hour + 1}. derste başka şubeye sabitli.");
+                return false;
+            }
+            if (rIdx >= 0 && usedRoomSlots.Contains((rIdx, lp.Day, lp.Hour)))
+            {
+                if (!string.IsNullOrWhiteSpace(conflictContext))
+                    warnings.Add($"{conflictContext}: {lp.RoomName} dersliği {DayNamesTr[lp.Day % DayNamesTr.Length]} {lp.Hour + 1}. derste dolu.");
+                return false;
+            }
+
+            usedClassSlots.Add((cIdx, lp.Day, lp.Hour));
+            usedTeacherSlots.Add((tIdx, lp.Day, lp.Hour));
+            if (rIdx >= 0) usedRoomSlots.Add((rIdx, lp.Day, lp.Hour));
+            activeLocked.Add(lp with { Locked = true });
+
             var key = MakeLockedKey(lp.ClassName, lp.SubjectName, lp.TeacherId);
             lockedHourCounts[key] = lockedHourCounts.GetValueOrDefault(key) + 1;
+            return true;
+        }
+
+        // Priority 1: GuidanceRule (e.g., Salı 6. ders Rehberlik, 11. sınıflar hariç)
+        var gRule = ds.GuidanceRule;
+        if (gRule is { Enabled: true } && gRule.Day >= 0 && gRule.Day < days && gRule.Hour >= 0 && gRule.Hour < hours)
+        {
+            foreach (var course in ds.Courses)
+            {
+                if (course.WeeklyHours <= 0 || !gRule.MatchesCourse(course)) continue;
+                if (string.IsNullOrWhiteSpace(course.ClassName) || string.IsNullOrWhiteSpace(course.TeacherId)) continue;
+                var (bgHex, _) = TimetableCourse.ResolveSubjectColors(course.SubjectName, course.ColorHex);
+                var lp = new TimetablePlacement(course.ClassName, course.SubjectName, course.TeacherId, gRule.Day, gRule.Hour)
+                {
+                    RoomName = course.RoomName ?? string.Empty,
+                    Locked = true,
+                    BlockId = "rule_guidance",
+                    ColorHex = bgHex
+                };
+                TryAddLocked(lp, $"Rehberlik Kuralı ({course.ClassName})");
+            }
+        }
+
+        // Priority 2: Course-level PinnedSlots
+        foreach (var course in ds.Courses)
+        {
+            if (course.WeeklyHours <= 0 || course.PinnedSlots.Count == 0) continue;
+            if (string.IsNullOrWhiteSpace(course.ClassName) || string.IsNullOrWhiteSpace(course.TeacherId)) continue;
+            var (bgHex, _) = TimetableCourse.ResolveSubjectColors(course.SubjectName, course.ColorHex);
+            var key = MakeLockedKey(course.ClassName, course.SubjectName, course.TeacherId);
+            foreach (var (pd, ph) in course.PinnedSlots.OrderBy(s => s.Day).ThenBy(s => s.Hour))
+            {
+                if (lockedHourCounts.GetValueOrDefault(key) >= course.WeeklyHours) break;
+                var lp = new TimetablePlacement(course.ClassName, course.SubjectName, course.TeacherId, pd, ph)
+                {
+                    RoomName = course.RoomName ?? string.Empty,
+                    Locked = true,
+                    BlockId = "pin_course",
+                    ColorHex = bgHex
+                };
+                TryAddLocked(lp, $"Sabit Ders ({course.ClassName} • {course.SubjectName})");
+            }
+        }
+
+        // Priority 3: Runtime locked placements (or persisted dataset PinnedPlacements)
+        var manualLockedSource = lockedPlacements ?? ds.PinnedPlacements;
+        if (manualLockedSource is not null)
+        {
+            foreach (var lp in manualLockedSource.Where(p => p.Locked))
+            {
+                TryAddLocked(lp, null);
+            }
         }
 
         // Build BlockTasks for remaining unlocked hours
         var taskList = new List<BlockTask>();
         int blockSeq = 0;
         int totalRequestedHours = 0;
+        var teacherWeeklyRequested = new int[Math.Max(1, teacherList.Count)];
+        var lockedCountsRemaining = new Dictionary<string, int>(lockedHourCounts, StringComparer.Ordinal);
+
         foreach (var course in ds.Courses)
         {
             if (course.WeeklyHours <= 0 ||
@@ -718,12 +914,14 @@ public static class TimetableSolver
             }
 
             totalRequestedHours += course.WeeklyHours;
+            teacherWeeklyRequested[tIdx] += course.WeeklyHours;
+
             var lKey = MakeLockedKey(course.ClassName, course.SubjectName, course.TeacherId);
-            int alreadyLocked = lockedHourCounts.GetValueOrDefault(lKey);
+            int alreadyLocked = lockedCountsRemaining.GetValueOrDefault(lKey);
             int remainingHours = Math.Max(0, course.WeeklyHours - alreadyLocked);
             if (alreadyLocked > 0)
             {
-                lockedHourCounts[lKey] = Math.Max(0, alreadyLocked - course.WeeklyHours);
+                lockedCountsRemaining[lKey] = Math.Max(0, alreadyLocked - course.WeeklyHours);
             }
             if (remainingHours == 0) continue;
 
@@ -761,15 +959,33 @@ public static class TimetableSolver
             }
         }
 
-        var teacherClosed = new bool[Math.Max(1, teacherList.Count), days, hours];
-        var teacherMaxDaily = new int[Math.Max(1, teacherList.Count)];
+        // Compute effective hard TeacherMaxActiveDays for MinEmptyDays feasibility
+        var teacherMaxActiveDays = new int[Math.Max(1, teacherList.Count)];
         for (int ti = 0; ti < teacherList.Count; ti++)
         {
-            teacherMaxDaily[ti] = Math.Clamp(teacherList[ti].MaxDailyHours, 1, hours);
-            foreach (var (d, h) in teacherList[ti].ClosedSlots)
+            int minEmpty = teacherDesiredMinEmpty[ti];
+            if (minEmpty <= 0)
             {
-                if (d >= 0 && d < days && h >= 0 && h < hours)
-                    teacherClosed[ti, d, h] = true;
+                teacherMaxActiveDays[ti] = days;
+                continue;
+            }
+
+            int desiredMaxActive = Math.Max(1, days - minEmpty);
+            int lockedActiveDays = activeLocked
+                .Where(lp => teacherIdxMap.TryGetValue(lp.TeacherId, out int idx) && idx == ti)
+                .Select(lp => lp.Day)
+                .Distinct()
+                .Count();
+
+            int maxPossibleHoursInActiveDays = desiredMaxActive * teacherMaxDaily[ti];
+            if (teacherWeeklyRequested[ti] > maxPossibleHoursInActiveDays || lockedActiveDays > desiredMaxActive)
+            {
+                warnings.Add($"{teacherList[ti].Name} öğretmeni için {minEmpty} boş gün kuralı haftalık ders yükü ({teacherWeeklyRequested[ti]} saat) veya sabit dersler nedeniyle tam sağlanamıyor; esnek modda dağıtıldı.");
+                teacherMaxActiveDays[ti] = days;
+            }
+            else
+            {
+                teacherMaxActiveDays[ti] = desiredMaxActive;
             }
         }
 
@@ -778,7 +994,8 @@ public static class TimetableSolver
             return new TimetableSolution
             {
                 Success = true,
-                Message = "Yerleştirilecek ders bulunamadı."
+                Message = "Yerleştirilecek ders bulunamadı.",
+                Warnings = warnings
             };
         }
 
@@ -809,7 +1026,7 @@ public static class TimetableSolver
                 Length = t.Length
             }).ToArray();
 
-            var state = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, teacherClosed, teacherMaxDaily, tasksCopy);
+            var state = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, teacherClosed, teacherMaxDaily, teacherMaxActiveDays, teacherDesiredMinEmpty, tasksCopy);
             SeedLockedPlacements(state, activeLocked, classIdxMap, teacherIdxMap, roomIdxMap);
 
             var rng = new Random(seed + r * 997);
@@ -843,7 +1060,7 @@ public static class TimetableSolver
             Length = t.Length
         }).ToArray();
 
-        var saState = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, teacherClosed, teacherMaxDaily, saTasks);
+        var saState = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, teacherClosed, teacherMaxDaily, teacherMaxActiveDays, teacherDesiredMinEmpty, saTasks);
         SeedLockedPlacements(saState, activeLocked, classIdxMap, teacherIdxMap, roomIdxMap);
         if (bestSnapshot is not null)
         {
@@ -912,6 +1129,7 @@ public static class TimetableSolver
             ClassGapCount = cGaps,
             SameDayViolations = sameDayViol,
             SoftScore = softScore,
+            Warnings = warnings,
             UnplacedCourses = unplaced,
             Placements = placements.OrderBy(p => p.ClassName).ThenBy(p => p.Day).ThenBy(p => p.Hour).ToList()
         };
@@ -1026,7 +1244,14 @@ public static class TimetableSolver
 
         // Teacher load & adjacency
         int tLoad = state.TeacherDayLoad[t.TeacherIdx, d];
-        penalty += tLoad * 10;
+        if (state.TeacherDesiredMinEmptyDays[t.TeacherIdx] > 0 && tLoad > 0)
+        {
+            penalty -= 18; // Favor packing lessons into already-working days so other days stay empty
+        }
+        else
+        {
+            penalty += tLoad * 10;
+        }
         bool tPrev = h > 0 && state.TeacherBusy[t.TeacherIdx, d, h - 1];
         bool tNext = h + t.Length < state.HoursPerDay && state.TeacherBusy[t.TeacherIdx, d, h + t.Length];
         if (tPrev || tNext) penalty -= 14;
@@ -1301,9 +1526,10 @@ public static class TimetableSolver
             }
         }
 
-        // 3. Teacher gaps (+30 per idle gap) & daily overload (+12 * extra^2 above 4 hours)
+        // 3. Teacher gaps (+30 per idle gap), daily overload (+12 * extra^2 above 4 hours), & MinEmptyDays soft penalty
         for (int t = 0; t < state.TeacherCount; t++)
         {
+            int activeDays = 0;
             for (int d = 0; d < state.NumDays; d++)
             {
                 int first = -1, last = -1, active = 0;
@@ -1317,6 +1543,7 @@ public static class TimetableSolver
                     }
                 }
                 if (active == 0) continue;
+                activeDays++;
                 int span = last - first + 1;
                 int gaps = span - active;
                 if (gaps > 0)
@@ -1330,9 +1557,87 @@ public static class TimetableSolver
                     penalty += 12 * over * over;
                 }
             }
+
+            if (state.TeacherDesiredMinEmptyDays[t] > 0)
+            {
+                int maxDesiredActive = Math.Max(1, state.NumDays - state.TeacherDesiredMinEmptyDays[t]);
+                if (activeDays > maxDesiredActive)
+                {
+                    penalty += (activeDays - maxDesiredActive) * 400;
+                }
+            }
         }
 
         return penalty;
+    }
+
+    public static bool TryAssignAndLockSlot(
+        TimetableDataset ds,
+        TimetableSolution sol,
+        TimetableCourse course,
+        int day,
+        int hour,
+        out string message)
+    {
+        if (day < 0 || day >= ds.NumDays || hour < 0 || hour >= ds.HoursPerDay)
+        {
+            message = "Geçersiz gün veya ders saati.";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(course.ClassName) || string.IsNullOrWhiteSpace(course.TeacherId))
+        {
+            message = "Dersin şubesi veya öğretmeni eksik.";
+            return false;
+        }
+
+        var teacher = ds.Teachers.FirstOrDefault(t => string.Equals(t.Id, course.TeacherId, StringComparison.OrdinalIgnoreCase));
+        if (teacher is not null && teacher.ClosedSlots.Contains((day, hour)))
+        {
+            message = $"{teacher.Name} öğretmenin seçilen günü/saati kapalı.";
+            return false;
+        }
+
+        var existingClassSlot = sol.Placements.FirstOrDefault(p =>
+            string.Equals(p.ClassName, course.ClassName, StringComparison.OrdinalIgnoreCase) && p.Day == day && p.Hour == hour);
+        if (existingClassSlot is not null)
+        {
+            message = $"{course.ClassName} şubesinde bu saatte zaten {existingClassSlot.SubjectName} dersi var.";
+            return false;
+        }
+
+        var existingTeacherSlot = sol.Placements.FirstOrDefault(p =>
+            string.Equals(p.TeacherId, course.TeacherId, StringComparison.OrdinalIgnoreCase) && p.Day == day && p.Hour == hour);
+        if (existingTeacherSlot is not null)
+        {
+            var tName = teacher?.Name ?? course.TeacherId;
+            message = $"{tName} öğretmeni bu saatte {existingTeacherSlot.ClassName} şubesinde derste.";
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(course.RoomName))
+        {
+            var existingRoomSlot = sol.Placements.FirstOrDefault(p =>
+                string.Equals(p.RoomName, course.RoomName, StringComparison.OrdinalIgnoreCase) && p.Day == day && p.Hour == hour);
+            if (existingRoomSlot is not null)
+            {
+                message = $"{course.RoomName} dersliği bu saatte dolu ({existingRoomSlot.ClassName}).";
+                return false;
+            }
+        }
+
+        var (bgHex, _) = TimetableCourse.ResolveSubjectColors(course.SubjectName, course.ColorHex);
+        var placement = new TimetablePlacement(course.ClassName, course.SubjectName, course.TeacherId, day, hour)
+        {
+            RoomName = course.RoomName ?? string.Empty,
+            Locked = true,
+            BlockId = "manual_pin",
+            ColorHex = bgHex
+        };
+
+        sol.Placements.Add(placement);
+        course.PinnedSlots.Add((day, hour));
+        message = $"{course.ClassName} • {course.SubjectName} dersi {DayNamesTr[day % DayNamesTr.Length]} {hour + 1}. saate sabitlendi.";
+        return true;
     }
 
     public static bool TrySwapOrMoveSlot(

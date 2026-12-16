@@ -2250,4 +2250,164 @@ public class StudioCoreTests
         Assert.Equal("Türk Dili ve Edebiyatı", teachers[0].Branch);
         Assert.Equal(5, teachers[0].NumericHint);
     }
+
+    [Fact]
+    public void TimetableSolver_TeacherMinEmptyDays_LeavesRequestedEmptyDays()
+    {
+        var ds = TimetableDataset.CreateMebHighSchoolSample();
+        var teacher = ds.Teachers.First(t => t.Id == "h6"); // Biyoloji: 8 hours/week
+        teacher.MinEmptyDays = 2; // At most 3 active days out of 5
+
+        var sol = TimetableSolver.Solve(ds, 42);
+        Assert.True(sol.Success, sol.Message);
+
+        int activeDays = sol.Placements
+            .Where(p => p.TeacherId == "h6")
+            .Select(p => p.Day)
+            .Distinct()
+            .Count();
+        Assert.True(activeDays <= 3, $"Expected at most 3 active days for h6, got {activeDays}");
+    }
+
+    [Fact]
+    public void TimetableSolver_PinnedSlotsAndGuidanceRule_PlacesTuesday6thExceptGrade11()
+    {
+        var ds = TimetableDataset.CreateMebHighSchoolSample();
+        // Pin 9-A Matematik to Monday 1st & 2nd hours
+        var math9A = ds.Courses.First(c => c.ClassName == "9-A" && c.SubjectName == "Matematik");
+        math9A.PinnedSlots.Add((0, 0));
+        math9A.PinnedSlots.Add((0, 1));
+
+        var sol = TimetableSolver.Solve(ds, 42);
+        Assert.True(sol.Success, sol.Message);
+
+        // Verify pinned Matematik slots
+        Assert.Contains(sol.Placements, p => p.ClassName == "9-A" && p.SubjectName == "Matematik" && p.Day == 0 && p.Hour == 0 && p.Locked);
+        Assert.Contains(sol.Placements, p => p.ClassName == "9-A" && p.SubjectName == "Matematik" && p.Day == 0 && p.Hour == 1 && p.Locked);
+
+        // Verify Tuesday 6th hour (Day=1, Hour=5) Rehberlik for 9-A, 10-A, 12-A
+        foreach (var cls in new[] { "9-A", "10-A", "12-A" })
+        {
+            Assert.Contains(sol.Placements, p => p.ClassName == cls && p.SubjectName == "Rehberlik" && p.Day == 1 && p.Hour == 5 && p.Locked);
+        }
+
+        // Verify 11-A Rehberlik is NOT forced/locked by the guidance rule
+        var g11 = sol.Placements.Single(p => p.ClassName == "11-A" && p.SubjectName == "Rehberlik");
+        Assert.False(g11.Locked);
+    }
+
+    [Fact]
+    public void TimetableSolver_GuidanceRuleTeacherConflict_EmitsWarningWithoutDoubleBooking()
+    {
+        var ds = TimetableDataset.CreateMebHighSchoolSample();
+        // Assign same teacher h1 to Rehberlik in both 9-A and 10-A
+        ds.Courses.First(c => c.ClassName == "10-A" && c.SubjectName == "Rehberlik").TeacherId = "h1";
+
+        var sol = TimetableSolver.Solve(ds, 42);
+        Assert.NotEmpty(sol.Warnings);
+        int h1AtTue6 = sol.Placements.Count(p => p.TeacherId == "h1" && p.Day == 1 && p.Hour == 5);
+        Assert.True(h1AtTue6 <= 1, "Teacher must never be double-booked at Tuesday 6th hour");
+    }
+
+    [Fact]
+    public void ExamSeatingSolver_IrregularColumnsDoubleDesksAndDisabledSeats_AvoidsConflicts()
+    {
+        var halls = new List<ExamHall>
+        {
+            new() { Name = "101 Matematik", TeacherName = "Mehmet Demir", ColumnRowCounts = new() { 5, 4, 5 }, SeatsPerDesk = 2 },
+            new() { Name = "102 Fizik", TeacherName = "Burak Kaya", ColumnRowCounts = new() { 4, 3, 4 }, SeatsPerDesk = 2 }
+        };
+        // Disable two seats in 101 Matematik
+        halls[0].SetSeatDisabled(0, 0, 0, true);
+        halls[0].SetSeatDisabled(2, 4, 1, true);
+        Assert.Equal(26, halls[0].ActiveCapacity);
+        Assert.Equal(22, halls[1].ActiveCapacity);
+
+        var students = new List<ExamStudent>();
+        string[] classes = { "9-A", "10-A", "11-A", "12-A" };
+        int no = 100;
+        for (int g = 0; g < classes.Length; g++)
+        {
+            for (int i = 1; i <= 11; i++)
+            {
+                students.Add(new ExamStudent
+                {
+                    Number = (++no).ToString(),
+                    Name = $"Öğrenci {classes[g]}-{i}",
+                    ClassName = classes[g],
+                    GradeLevel = 9 + g
+                });
+            }
+        }
+
+        var res = ExamSeatingSolver.Solve(halls, students, 42);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(students.Count, res.Assignments.Count);
+        Assert.Equal(0, res.AdjacentConflicts);
+
+        // Disabled seats must remain unassigned
+        Assert.DoesNotContain(res.Assignments, a => a.HallName == "101 Matematik" && a.Col == 0 && a.Row == 0 && a.SeatIndex == 0);
+        Assert.DoesNotContain(res.Assignments, a => a.HallName == "101 Matematik" && a.Col == 2 && a.Row == 4 && a.SeatIndex == 1);
+
+        // Class routing list must include all 11 students of 9-A with teacher names
+        var routing9A = res.GetClassRoutingList("9-A", halls);
+        Assert.Equal(11, routing9A.Count);
+        Assert.All(routing9A, e => Assert.False(string.IsNullOrWhiteSpace(e.TeacherName)));
+    }
+
+    [Fact]
+    public void ExamSeatingSolver_ImportHallsFromBulkText_ParsesTeacherAndColumnPattern()
+    {
+        string raw =
+            "Derslik ; Öğretmen ; Düzen ; Oturma Tipi\n" +
+            "101 Matematik ; Mehmet Demir ; 5-4-5 ; Çiftli\n" +
+            "102 Edebiyat ; Kemal Aydın ; 4-5-4 ; Tekli\n";
+
+        var halls = ExamSeatingSolver.ParseHallsFromBulkText(raw);
+        Assert.Equal(2, halls.Count);
+        Assert.Equal("101 Matematik", halls[0].Name);
+        Assert.Equal("Mehmet Demir", halls[0].TeacherName);
+        Assert.Equal(new[] { 5, 4, 5 }, halls[0].EffectiveColumnRows);
+        Assert.Equal(2, halls[0].EffectiveSeatsPerDesk);
+        Assert.Equal(28, halls[0].ActiveCapacity);
+
+        Assert.Equal("102 Edebiyat", halls[1].Name);
+        Assert.Equal("Kemal Aydın", halls[1].TeacherName);
+        Assert.Equal(new[] { 4, 5, 4 }, halls[1].EffectiveColumnRows);
+        Assert.Equal(1, halls[1].EffectiveSeatsPerDesk);
+        Assert.Equal(13, halls[1].ActiveCapacity);
+    }
+
+    [Fact]
+    public void OfficialDocumentPdfRenderer_ExportsBothTeacherPlansAndClassRoutingPdfs()
+    {
+        var ds = ExamSeatingDataset.CreateSample();
+        var res = ExamSeatingSolver.Solve(ds.Halls, ds.Students, 42);
+        Assert.True(res.Success);
+
+        var dir = Path.Combine(Path.GetTempPath(), "okul_kelebek_pdf_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var profile = new SchoolProfile { SchoolName = "Örnek Anadolu Lisesi", PrincipalName = "Müdür Adı" };
+            var teacherPdf = Path.Combine(dir, "ogretmen_duzenleri.pdf");
+            var classPdf = Path.Combine(dir, "sube_yonlendirme.pdf");
+
+            Assert.True(OfficialDocumentPdfRenderer.ExportTeacherClassroomPlansPdf(profile, ds, res, teacherPdf));
+            Assert.True(new FileInfo(teacherPdf).Length > 1000);
+
+            Assert.True(OfficialDocumentPdfRenderer.ExportClassRoutingListsPdf(profile, ds, res, classPdf));
+            Assert.True(new FileInfo(classPdf).Length > 1000);
+
+            using var bmp1 = OfficialDocumentPdfRenderer.RenderExamHallPreviewBitmap(profile, ds, res, 0, false, 640);
+            Assert.Equal(640, bmp1.Width);
+            using var bmp2 = OfficialDocumentPdfRenderer.RenderExamClassRoutingPreviewBitmap(profile, ds, res, "9-A", 640);
+            Assert.Equal(640, bmp2.Width);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
 }
+

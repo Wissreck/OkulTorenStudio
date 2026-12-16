@@ -51,6 +51,7 @@ public class TimetableView : UserControl, IDisposable
     private readonly TextBlock _metricClassGaps = new() { FontWeight = FontWeight.Bold };
     private readonly TextBlock _metricSameDay = new() { FontWeight = FontWeight.Bold };
     private readonly TextBlock _unplacedText = new() { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly TextBlock _warningsText = new() { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.Parse("#B45309")), IsVisible = false };
 
     // Tab 1: Classes & Courses
     private readonly ListBox _classListBox = new() { MinHeight = 0, ClipToBounds = true };
@@ -70,12 +71,19 @@ public class TimetableView : UserControl, IDisposable
     private readonly TextBox _tNameBox = new() { Watermark = "Öğretmen Adı Soyadı" };
     private readonly TextBox _tBranchBox = new() { Watermark = "Branş" };
     private readonly NumericUpDown _tMaxDailyUpDown = new() { Minimum = 1, Maximum = 12, Value = 6, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _tMinEmptyDaysUpDown = new() { Minimum = 0, Maximum = 6, Value = 0, Width = 108, FormatString = "0" };
+    private readonly WrapPanel _teacherEmptyDaysPanel = new() { Orientation = Orientation.Horizontal };
     private readonly Grid _teacherMatrixGrid = new();
 
     // Tab 3: Settings & Rooms
     private readonly TextBox _titleBox = new() { MinWidth = 260 };
     private readonly NumericUpDown _daysUpDown = new() { Minimum = 1, Maximum = 7, Value = 5, Width = 108, FormatString = "0" };
     private readonly NumericUpDown _hoursUpDown = new() { Minimum = 1, Maximum = 12, Value = 8, Width = 108, FormatString = "0" };
+    private readonly CheckBox _guidanceEnabledCheck = new() { Content = "Zorunlu Rehberlik Saati Kuralı Aktif", IsChecked = true };
+    private readonly TextBox _guidanceKeywordBox = new() { Width = 140, Watermark = "Rehberlik" };
+    private readonly ComboBox _guidanceDayCombo = new() { MinWidth = 130 };
+    private readonly NumericUpDown _guidanceHourUpDown = new() { Minimum = 1, Maximum = 12, Value = 6, Width = 100, FormatString = "0" };
+    private readonly TextBox _guidanceExcludedBox = new() { Width = 140, Watermark = "örn. 11 veya 11, 12" };
     private readonly TextBox _newRoomBox = new() { Watermark = "Derslik / Laboratuvar adı", Width = 200 };
     private readonly StackPanel _roomsHost = new() { Spacing = 6 };
 
@@ -182,7 +190,7 @@ public class TimetableView : UserControl, IDisposable
         _statusBanner.Child = new StackPanel
         {
             Spacing = 2,
-            Children = { _statusText, metricsStrip, _unplacedText }
+            Children = { _statusText, metricsStrip, _warningsText, _unplacedText }
         };
         Grid.SetRow(_statusBanner, 1);
         root.Children.Add(_statusBanner);
@@ -503,6 +511,22 @@ public class TimetableView : UserControl, IDisposable
             if (_suppressEvents || SelectedTeacher is not { } t || !_tMaxDailyUpDown.Value.HasValue) return;
             t.MaxDailyHours = (int)_tMaxDailyUpDown.Value.Value;
         };
+        _tMinEmptyDaysUpDown.ValueChanged += (_, _) =>
+        {
+            if (_suppressEvents || SelectedTeacher is not { } t || !_tMinEmptyDaysUpDown.Value.HasValue) return;
+            t.MinEmptyDays = (int)_tMinEmptyDaysUpDown.Value.Value;
+            RebuildTeacherList();
+        };
+
+        var emptyDaySection = new StackPanel
+        {
+            Spacing = 4,
+            Children =
+            {
+                new TextBlock { Text = "Sabit Boş Günler (Tek tıkla tüm günü boş bırakın):", Classes = { "muted" }, FontSize = 11.5 },
+                _teacherEmptyDaysPanel
+            }
+        };
 
         var teacherEditorCard = UiHelpers.CreateCard(new StackPanel
         {
@@ -514,14 +538,16 @@ public class TimetableView : UserControl, IDisposable
                     Orientation = Orientation.Horizontal,
                     Children =
                     {
-                        MakeLabeled("Ad Soyad:", _tNameBox.Also(tb => tb.Width = 190)),
-                        MakeLabeled("Branş:", _tBranchBox.Also(tb => tb.Width = 160)),
+                        MakeLabeled("Ad Soyad:", _tNameBox.Also(tb => tb.Width = 185)),
+                        MakeLabeled("Branş:", _tBranchBox.Also(tb => tb.Width = 150)),
                         MakeLabeled("Günlük Maks Ders:", _tMaxDailyUpDown),
+                        MakeLabeled("En Az Boş Gün (Otomatik):", _tMinEmptyDaysUpDown),
                         UiHelpers.MakeButton("Tüm Günleri Aç", null, () => SetTeacherAllClosed(false)).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
                         UiHelpers.MakeButton("Tümünü Kapat", null, () => SetTeacherAllClosed(true)).Also(b => b.Margin = new Thickness(0, 18, 0, 0))
                     }
                 },
-                new TextBlock { Text = "Müsaitlik Matrisi (Gün başlığına tıklayarak tüm günü kapatıp açabilirsiniz):", Classes = { "muted" }, TextWrapping = TextWrapping.Wrap },
+                emptyDaySection,
+                new TextBlock { Text = "Müsaitlik Matrisi (Saat bazlı veya gün başlığına tıklayarak kapatıp açabilirsiniz):", Classes = { "muted" }, TextWrapping = TextWrapping.Wrap },
                 new ScrollViewer
                 {
                     HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -687,6 +713,33 @@ public class TimetableView : UserControl, IDisposable
             RebuildTeacherMatrix();
             RebuildInteractiveGrid();
         };
+
+        for (int d = 0; d < DayNames.Length; d++)
+            _guidanceDayCombo.Items.Add(new ComboBoxItem { Content = DayNames[d], Tag = d });
+
+        void SyncGuidanceRuleFromUi()
+        {
+            if (_suppressEvents) return;
+            _dataset.GuidanceRule ??= new TimetableGuidanceRule();
+            _dataset.GuidanceRule.Enabled = _guidanceEnabledCheck.IsChecked == true;
+            _dataset.GuidanceRule.SubjectKeyword = string.IsNullOrWhiteSpace(_guidanceKeywordBox.Text) ? "Rehberlik" : _guidanceKeywordBox.Text.Trim();
+            _dataset.GuidanceRule.Day = (_guidanceDayCombo.SelectedItem as ComboBoxItem)?.Tag is int d ? d : 1;
+            _dataset.GuidanceRule.Hour = Math.Max(0, (int)(_guidanceHourUpDown.Value ?? 6) - 1);
+            var excl = new List<int>();
+            foreach (var tok in (_guidanceExcludedBox.Text ?? string.Empty).Split(new[] { ',', ';', ' ', '-', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (int.TryParse(tok.Trim(), out int g) && g is >= 1 and <= 12 && !excl.Contains(g))
+                    excl.Add(g);
+            }
+            _dataset.GuidanceRule.ExcludedGrades = excl;
+        }
+
+        _guidanceEnabledCheck.IsCheckedChanged += (_, _) => SyncGuidanceRuleFromUi();
+        _guidanceKeywordBox.LostFocus += (_, _) => SyncGuidanceRuleFromUi();
+        _guidanceDayCombo.SelectionChanged += (_, _) => SyncGuidanceRuleFromUi();
+        _guidanceHourUpDown.ValueChanged += (_, _) => SyncGuidanceRuleFromUi();
+        _guidanceExcludedBox.LostFocus += (_, _) => SyncGuidanceRuleFromUi();
+
         _newRoomBox.KeyDown += (_, e) =>
         {
             if (e.Key == Avalonia.Input.Key.Enter)
@@ -717,6 +770,32 @@ public class TimetableView : UserControl, IDisposable
                                     MakeLabeled("Program Başlığı:", _titleBox),
                                     MakeLabeled("Haftalık Gün:", _daysUpDown),
                                     MakeLabeled("Günlük Ders Saati:", _hoursUpDown)
+                                }
+                            }
+                        }
+                    }),
+                    UiHelpers.CreateCard(new StackPanel
+                    {
+                        Spacing = 10,
+                        Children =
+                        {
+                            new TextBlock { Text = "Sabit / Zorunlu Rehberlik Dersi Kuralı", Classes = { "sectionTitle" } },
+                            new TextBlock
+                            {
+                                Text = "Varsayılan olarak tüm şubelerde Rehberlik dersi Salı 6. saate sabitlenir; hariç tutulan sınıf düzeyleri (örn. 11. sınıflar) serbest bırakılır.",
+                                Classes = { "muted" },
+                                TextWrapping = TextWrapping.Wrap
+                            },
+                            _guidanceEnabledCheck,
+                            new WrapPanel
+                            {
+                                Orientation = Orientation.Horizontal,
+                                Children =
+                                {
+                                    MakeLabeled("Ders Adı / Anahtar:", _guidanceKeywordBox),
+                                    MakeLabeled("Gün:", _guidanceDayCombo),
+                                    MakeLabeled("Ders Saati:", _guidanceHourUpDown),
+                                    MakeLabeled("Hariç Sınıf Düzeyleri:", _guidanceExcludedBox)
                                 }
                             }
                         }
@@ -757,6 +836,13 @@ public class TimetableView : UserControl, IDisposable
         _titleBox.Text = _dataset.Title;
         _daysUpDown.Value = Math.Clamp(_dataset.NumDays, 1, 7);
         _hoursUpDown.Value = Math.Clamp(_dataset.HoursPerDay, 1, 12);
+
+        _dataset.GuidanceRule ??= new TimetableGuidanceRule();
+        _guidanceEnabledCheck.IsChecked = _dataset.GuidanceRule.Enabled;
+        _guidanceKeywordBox.Text = _dataset.GuidanceRule.SubjectKeyword;
+        _guidanceDayCombo.SelectedIndex = Math.Clamp(_dataset.GuidanceRule.Day, 0, Math.Max(0, _guidanceDayCombo.Items.Count - 1));
+        _guidanceHourUpDown.Value = Math.Clamp(_dataset.GuidanceRule.Hour + 1, 1, 12);
+        _guidanceExcludedBox.Text = string.Join(", ", _dataset.GuidanceRule.ExcludedGrades ?? new List<int>());
 
         if (string.IsNullOrWhiteSpace(_selectedClass) || !_dataset.Classes.Contains(_selectedClass))
             _selectedClass = _dataset.Classes.FirstOrDefault() ?? string.Empty;
@@ -1022,6 +1108,14 @@ public class TimetableView : UserControl, IDisposable
             rowItems.Add(hrsUpDown);
             rowItems.Add(new TextBlock { Text = "Blok:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center });
             rowItems.Add(patternBox);
+
+            string pinLabel = course.PinnedSlots.Count > 0
+                ? "📌 " + string.Join(", ", course.PinnedSlots.OrderBy(s => s.Day).ThenBy(s => s.Hour).Take(2).Select(s => $"{DayShorts[s.Day % DayShorts.Length]} {s.Hour + 1}.")) + (course.PinnedSlots.Count > 2 ? "…" : "")
+                : "📌 Saat Seç";
+            var pinBtn = UiHelpers.MakeButton(pinLabel, course.PinnedSlots.Count > 0 ? "primary" : null, () => _ = OpenCoursePinDialogAsync(course));
+            ToolTip.SetTip(pinBtn, "Bu dersi belirli gün ve saatlere sabitle (dağıtımda yerinden kıpırdamaz)");
+            rowItems.Add(pinBtn);
+
             rowItems.Add(UiHelpers.MakeButton("Sil", "danger", () =>
             {
                 _dataset.Courses.Remove(course);
@@ -1058,6 +1152,8 @@ public class TimetableView : UserControl, IDisposable
     {
         _suppressEvents = true;
         _teacherListBox.Items.Clear();
+        int days = Math.Clamp(_dataset.NumDays, 1, 7);
+        int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
 
         foreach (var t in _dataset.Teachers)
         {
@@ -1083,6 +1179,11 @@ public class TimetableView : UserControl, IDisposable
                 }
             };
 
+            var closedDays = Enumerable.Range(0, days).Where(d => t.IsDayClosed(d, hours)).Select(d => DayShorts[d % DayShorts.Length]).ToList();
+            var subtitleParts = new List<string> { string.IsNullOrWhiteSpace(t.Branch) ? "Branş yok" : t.Branch };
+            if (closedDays.Count > 0) subtitleParts.Add("Boş: " + string.Join(",", closedDays));
+            if (t.MinEmptyDays > 0) subtitleParts.Add($"Oto ≥{t.MinEmptyDays}g");
+
             var item = new ListBoxItem
             {
                 Tag = t.Id,
@@ -1097,7 +1198,7 @@ public class TimetableView : UserControl, IDisposable
                             Children =
                             {
                                 new TextBlock { Text = t.Name, FontWeight = FontWeight.SemiBold },
-                                new TextBlock { Text = string.IsNullOrWhiteSpace(t.Branch) ? "Branş yok" : t.Branch, FontSize = 11, Classes = { "muted" } }
+                                new TextBlock { Text = string.Join(" • ", subtitleParts), FontSize = 11, Classes = { "muted" } }
                             }
                         }
                     }
@@ -1118,12 +1219,15 @@ public class TimetableView : UserControl, IDisposable
             _tNameBox.Text = string.Empty;
             _tBranchBox.Text = string.Empty;
             _tMaxDailyUpDown.Value = 6;
+            _tMinEmptyDaysUpDown.Value = 0;
         }
         else
         {
             _tNameBox.Text = t.Name;
             _tBranchBox.Text = t.Branch;
             _tMaxDailyUpDown.Value = Math.Clamp(t.MaxDailyHours, 1, 12);
+            _tMinEmptyDaysUpDown.Maximum = Math.Max(0, _dataset.NumDays - 1);
+            _tMinEmptyDaysUpDown.Value = Math.Clamp(t.MinEmptyDays, 0, Math.Max(0, _dataset.NumDays - 1));
         }
         _suppressEvents = false;
         RebuildTeacherMatrix();
@@ -1131,6 +1235,7 @@ public class TimetableView : UserControl, IDisposable
 
     private void RebuildTeacherMatrix()
     {
+        _teacherEmptyDaysPanel.Children.Clear();
         _teacherMatrixGrid.Children.Clear();
         _teacherMatrixGrid.ColumnDefinitions.Clear();
         _teacherMatrixGrid.RowDefinitions.Clear();
@@ -1140,6 +1245,33 @@ public class TimetableView : UserControl, IDisposable
 
         int days = Math.Clamp(_dataset.NumDays, 1, 7);
         int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
+
+        for (int d = 0; d < days; d++)
+        {
+            int dayIdx = d;
+            bool isClosed = t.IsDayClosed(dayIdx, hours);
+            var chip = new Button
+            {
+                Margin = new Thickness(0, 0, 6, 4),
+                Padding = new Thickness(10, 4),
+                Classes = { isClosed ? "danger" : "ghost" },
+                BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.Parse(isClosed ? "#DC2626" : "#CBD5E1")),
+                Content = new TextBlock
+                {
+                    Text = isClosed ? $"✕ {DayNames[d]} (Boş Gün)" : $"{DayNames[d]}",
+                    FontSize = 11.5,
+                    FontWeight = isClosed ? FontWeight.Bold : FontWeight.Medium
+                }
+            };
+            chip.Click += (_, _) =>
+            {
+                t.SetDayClosed(dayIdx, hours, !t.IsDayClosed(dayIdx, hours));
+                RebuildTeacherMatrix();
+                RebuildTeacherList();
+            };
+            _teacherEmptyDaysPanel.Children.Add(chip);
+        }
 
         _teacherMatrixGrid.ColumnDefinitions.Add(new ColumnDefinition(86, GridUnitType.Pixel));
         for (int d = 0; d < days; d++)
@@ -1387,7 +1519,20 @@ public class TimetableView : UserControl, IDisposable
                         int idx = _solution.Placements.IndexOf(captured);
                         if (idx >= 0)
                         {
-                            _solution.Placements[idx] = captured with { Locked = !captured.Locked };
+                            bool nextLocked = !captured.Locked;
+                            _solution.Placements[idx] = captured with { Locked = nextLocked };
+                            if (!nextLocked)
+                            {
+                                foreach (var c in _dataset.Courses.Where(c =>
+                                    string.Equals(c.ClassName, captured.ClassName, StringComparison.OrdinalIgnoreCase) &&
+                                    string.Equals(c.SubjectName, captured.SubjectName, StringComparison.OrdinalIgnoreCase) &&
+                                    string.Equals(c.TeacherId, captured.TeacherId, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    c.PinnedSlots.Remove((captured.Day, captured.Hour));
+                                }
+                                RebuildCoursesForSelectedClass();
+                            }
+                            SyncPinnedPlacementsToDataset();
                             RebuildInteractiveGrid();
                         }
                         e.Handled = true;
@@ -1439,7 +1584,7 @@ public class TimetableView : UserControl, IDisposable
                         : new SolidColorBrush(Color.Parse("#E2E8F0"));
                     cellInner = new TextBlock
                     {
-                        Text = "(Boş)",
+                        Text = mode is "class" or "teacher" ? "+ Ders Sabitle" : "(Boş)",
                         FontSize = 11,
                         Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
                         HorizontalAlignment = HorizontalAlignment.Center,
@@ -1464,7 +1609,12 @@ public class TimetableView : UserControl, IDisposable
 
                 if (mode == "class")
                 {
-                    cellBtn.Click += (_, _) => HandleClassGridCellClick(entityKey, dayIdx, hr);
+                    var hasPlacement = p is not null;
+                    cellBtn.Click += (_, _) => HandleClassGridCellClick(entityKey, dayIdx, hr, hasPlacement);
+                }
+                else if (mode == "teacher" && p is null)
+                {
+                    cellBtn.Click += (_, _) => _ = OpenQuickAssignCourseDialogAsync("teacher", entityKey, dayIdx, hr);
                 }
 
                 Grid.SetRow(cellBtn, h + 1);
@@ -1474,11 +1624,16 @@ public class TimetableView : UserControl, IDisposable
         }
     }
 
-    private void HandleClassGridCellClick(string className, int day, int hour)
+    private void HandleClassGridCellClick(string className, int day, int hour, bool hasPlacement)
     {
         if (string.IsNullOrWhiteSpace(className)) return;
         if (_pendingSwapSlot is null)
         {
+            if (!hasPlacement)
+            {
+                _ = OpenQuickAssignCourseDialogAsync("class", className, day, hour);
+                return;
+            }
             _pendingSwapSlot = (day, hour);
             RebuildInteractiveGrid();
             return;
@@ -1494,7 +1649,203 @@ public class TimetableView : UserControl, IDisposable
 
         bool ok = TimetableSolver.TrySwapOrMoveSlot(_dataset, _solution, className, d1, h1, day, hour, out var msg);
         SetStatusBanner(msg, ok);
+        SyncPinnedPlacementsToDataset();
         RebuildInteractiveGrid();
+    }
+
+    private void SyncPinnedPlacementsToDataset()
+    {
+        _dataset.PinnedPlacements = _solution.Placements
+            .Where(p => p.Locked && !string.Equals(p.BlockId, "rule_guidance", StringComparison.Ordinal))
+            .ToList();
+    }
+
+    private async Task OpenCoursePinDialogAsync(TimetableCourse course)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        int days = Math.Clamp(_dataset.NumDays, 1, 7);
+        int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
+        var tempPins = new HashSet<(int Day, int Hour)>(course.PinnedSlots);
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition(74, GridUnitType.Pixel));
+        for (int d = 0; d < days; d++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition(86, GridUnitType.Pixel));
+        grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        for (int h = 0; h < hours; h++)
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+        var infoLbl = new TextBlock
+        {
+            FontSize = 12,
+            Classes = { "muted" },
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        void RefreshGrid()
+        {
+            grid.Children.Clear();
+            infoLbl.Text = $"Seçilen sabit saat: {tempPins.Count} / {course.WeeklyHours} saat. İstediğiniz gün ve ders saatlerine tıklayın.";
+
+            grid.Children.Add(new TextBlock { Text = "Saat", FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(4) });
+            for (int d = 0; d < days; d++)
+            {
+                var dh = new TextBlock { Text = DayShorts[d % DayShorts.Length], FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(4) };
+                Grid.SetColumn(dh, d + 1);
+                grid.Children.Add(dh);
+            }
+
+            for (int h = 0; h < hours; h++)
+            {
+                int hr = h;
+                var hl = new TextBlock { Text = $"{h + 1}. Ders", FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4) };
+                Grid.SetRow(hl, h + 1);
+                grid.Children.Add(hl);
+
+                for (int d = 0; d < days; d++)
+                {
+                    int dayIdx = d;
+                    bool isPinned = tempPins.Contains((dayIdx, hr));
+                    var btn = new Button
+                    {
+                        Margin = new Thickness(2),
+                        Padding = new Thickness(4, 6),
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        Background = new SolidColorBrush(Color.Parse(isPinned ? "#DBEAFE" : "#F8FAFC")),
+                        BorderBrush = new SolidColorBrush(Color.Parse(isPinned ? "#2563EB" : "#CBD5E1")),
+                        BorderThickness = new Thickness(isPinned ? 2 : 1),
+                        Foreground = new SolidColorBrush(Color.Parse(isPinned ? "#1E3A8A" : "#64748B")),
+                        Content = new TextBlock
+                        {
+                            Text = isPinned ? "📌 Sabit" : "—",
+                            FontSize = 11,
+                            FontWeight = isPinned ? FontWeight.Bold : FontWeight.Normal,
+                            HorizontalAlignment = HorizontalAlignment.Center
+                        }
+                    };
+                    btn.Click += (_, _) =>
+                    {
+                        if (tempPins.Contains((dayIdx, hr))) tempPins.Remove((dayIdx, hr));
+                        else if (tempPins.Count < course.WeeklyHours) tempPins.Add((dayIdx, hr));
+                        RefreshGrid();
+                    };
+                    Grid.SetRow(btn, h + 1);
+                    Grid.SetColumn(btn, d + 1);
+                    grid.Children.Add(btn);
+                }
+            }
+        }
+
+        RefreshGrid();
+
+        bool confirmed = false;
+        var dlg = new Window
+        {
+            Title = $"Sabit Ders Saati — {course.ClassName} • {course.SubjectName}",
+            Width = Math.Max(520, 110 + days * 90),
+            Height = Math.Min(600, 200 + hours * 38),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var okBtn = UiHelpers.MakeButton("Kaydet", "primary", () => { confirmed = true; dlg.Close(); });
+        var clearBtn = UiHelpers.MakeButton("Sabitlemeleri Temizle", "danger", () => { tempPins.Clear(); RefreshGrid(); });
+        var cancelBtn = UiHelpers.MakeButton("İptal", null, () => dlg.Close());
+
+        dlg.Content = new Grid
+        {
+            Margin = new Thickness(16),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+            Children =
+            {
+                infoLbl,
+                new ScrollViewer { Margin = new Thickness(0, 10, 0, 10), Content = grid }.Also(s => Grid.SetRow(s, 1)),
+                new DockPanel
+                {
+                    Children =
+                    {
+                        clearBtn.Also(b => DockPanel.SetDock(b, Dock.Left)),
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 8,
+                            HorizontalAlignment = HorizontalAlignment.Right,
+                            Children = { cancelBtn, okBtn }
+                        }.Also(sp => DockPanel.SetDock(sp, Dock.Right))
+                    }
+                }.Also(dp => Grid.SetRow(dp, 2))
+            }
+        };
+
+        await dlg.ShowDialog(owner);
+        if (!confirmed) return;
+
+        course.PinnedSlots = tempPins;
+        RebuildCoursesForSelectedClass();
+        SetStatusBanner($"{course.ClassName} • {course.SubjectName} için {course.PinnedSlots.Count} sabit saat kaydedildi. Yeniden dağıtım yapabilirsiniz.", true);
+    }
+
+    private async Task OpenQuickAssignCourseDialogAsync(string mode, string entityKey, int day, int hour)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        var candidates = mode == "teacher"
+            ? _dataset.Courses.Where(c => string.Equals(c.TeacherId, entityKey, StringComparison.OrdinalIgnoreCase)).ToList()
+            : _dataset.Courses.Where(c => string.Equals(c.ClassName, entityKey, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (candidates.Count == 0)
+        {
+            SetStatusBanner("Bu seçim için tanımlı ders bulunamadı.", false);
+            return;
+        }
+
+        var teacherMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Name);
+        var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var c in candidates)
+        {
+            var tName = teacherMap.GetValueOrDefault(c.TeacherId, c.TeacherId);
+            combo.Items.Add(new ComboBoxItem { Content = $"{c.ClassName} • {c.SubjectName} ({tName})", Tag = c });
+        }
+        combo.SelectedIndex = 0;
+
+        bool confirmed = false;
+        var dlg = new Window
+        {
+            Title = $"Ders Yerleştir & Sabitle ({DayNames[day % DayNames.Length]} {hour + 1}. Ders)",
+            Width = 440,
+            Height = 200,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var okBtn = UiHelpers.MakeButton("📌 Yerleştir ve Sabitle", "primary", () => { confirmed = true; dlg.Close(); });
+        var cancelBtn = UiHelpers.MakeButton("İptal", null, () => dlg.Close());
+
+        dlg.Content = new StackPanel
+        {
+            Margin = new Thickness(16),
+            Spacing = 12,
+            Children =
+            {
+                new TextBlock { Text = $"{DayNames[day % DayNames.Length]} {hour + 1}. ders saatine sabitlemek istediğiniz dersi seçin:", TextWrapping = TextWrapping.Wrap },
+                combo,
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Children = { cancelBtn, okBtn }
+                }
+            }
+        };
+
+        await dlg.ShowDialog(owner);
+        if (!confirmed || (combo.SelectedItem as ComboBoxItem)?.Tag is not TimetableCourse chosen) return;
+
+        bool ok = TimetableSolver.TryAssignAndLockSlot(_dataset, _solution, chosen, day, hour, out var msg);
+        SetStatusBanner(msg, ok);
+        if (ok)
+        {
+            SyncPinnedPlacementsToDataset();
+            RebuildCoursesForSelectedClass();
+            RebuildInteractiveGrid();
+            RefreshLivePreviewBitmap();
+        }
     }
 
     // ─── Live A4 Preview Logic ───
@@ -1593,6 +1944,16 @@ public class TimetableView : UserControl, IDisposable
         _metricClassGaps.Text = $"{_solution.ClassGapCount} saat";
         _metricSameDay.Text = $"{_solution.SameDayViolations}";
 
+        if (_solution.Warnings.Count > 0)
+        {
+            _warningsText.Text = "⚠ Uyarılar: " + string.Join(" • ", _solution.Warnings);
+            _warningsText.IsVisible = true;
+        }
+        else
+        {
+            _warningsText.IsVisible = false;
+        }
+
         if (_solution.UnplacedCourses.Count > 0)
         {
             _unplacedText.Text = "Yerleşemeyen Dersler: " + string.Join(" | ", _solution.UnplacedCourses);
@@ -1603,6 +1964,7 @@ public class TimetableView : UserControl, IDisposable
             _unplacedText.IsVisible = false;
         }
 
+        SyncPinnedPlacementsToDataset();
         RebuildInteractiveGrid();
         RefreshLivePreviewBitmap();
     }
@@ -1795,6 +2157,10 @@ public class TimetableView : UserControl, IDisposable
             if (_solution.Placements[i].Locked)
                 _solution.Placements[i] = _solution.Placements[i] with { Locked = false };
         }
+        _dataset.PinnedPlacements.Clear();
+        foreach (var c in _dataset.Courses)
+            c.PinnedSlots.Clear();
+        RebuildCoursesForSelectedClass();
         RebuildInteractiveGrid();
     }
 

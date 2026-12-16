@@ -586,6 +586,127 @@ public static class OfficialDocumentPdfRenderer
         return bmp;
     }
 
+    public static SKBitmap RenderExamClassRoutingPreviewBitmap(
+        SchoolProfile profile,
+        ExamSeatingDataset ds,
+        ExamSeatingResult res,
+        string className,
+        int width = 760)
+    {
+        const float pageW = 595f;
+        const float pageH = 842f;
+        int w = Math.Clamp(width, 400, 1600);
+        int h = (int)Math.Round(w * (pageH / pageW));
+
+        var bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+        canvas.Save();
+        canvas.Scale(w / pageW, h / pageH);
+
+        if (!string.IsNullOrWhiteSpace(className))
+        {
+            DrawClassRoutingListPage(canvas, pageW, pageH, profile, ds, res, className, 1, 0, out _);
+        }
+
+        canvas.Restore();
+        return bmp;
+    }
+
+    /// <summary>
+    /// Output 1: Öğretmenlere verilecek derslik oturma düzenleri PDF (Her derslik 1 yatay A4).
+    /// </summary>
+    public static bool ExportTeacherClassroomPlansPdf(
+        SchoolProfile profile,
+        ExamSeatingDataset ds,
+        ExamSeatingResult res,
+        string filePath)
+    {
+        if (ds.Halls.Count == 0) return false;
+        string? temp = null;
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            var dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+            using (var pdf = SKDocument.CreatePdf(temp))
+            {
+                int page = 1;
+                foreach (var hall in ds.Halls)
+                {
+                    using (var canvas = pdf.BeginPage(842f, 595f))
+                    {
+                        canvas.Clear(SKColors.White);
+                        DrawExamSeatingHallPage(canvas, 842f, 595f, profile, ds, res, hall, page++);
+                        pdf.EndPage();
+                    }
+                }
+                pdf.Close();
+            }
+
+            File.Move(temp, full, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            if (temp is not null) { try { File.Delete(temp); } catch { } }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Output 2: Şubelere verilecek öğrencilerin gitmeleri gereken derslik listeleri PDF (Her şube ayrı sayfa, dikey A4).
+    /// </summary>
+    public static bool ExportClassRoutingListsPdf(
+        SchoolProfile profile,
+        ExamSeatingDataset ds,
+        ExamSeatingResult res,
+        string filePath)
+    {
+        var classes = res.GetDistinctClasses();
+        if (classes.Count == 0) return false;
+        string? temp = null;
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            var dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            temp = full + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+            using (var pdf = SKDocument.CreatePdf(temp))
+            {
+                int page = 1;
+                foreach (var cls in classes)
+                {
+                    var entries = res.GetClassRoutingList(cls, ds.Halls);
+                    int nextIdx = 0;
+                    do
+                    {
+                        using (var canvas = pdf.BeginPage(595f, 842f))
+                        {
+                            canvas.Clear(SKColors.White);
+                            DrawClassRoutingListPage(canvas, 595f, 842f, profile, ds, res, cls, page++, nextIdx, out int drawn);
+                            pdf.EndPage();
+                            if (drawn <= 0) break;
+                            nextIdx += drawn;
+                        }
+                    } while (nextIdx < entries.Count);
+                }
+                pdf.Close();
+            }
+
+            File.Move(temp, full, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            if (temp is not null) { try { File.Delete(temp); } catch { } }
+            return false;
+        }
+    }
+
     public static bool ExportExamSeatingPdf(
         SchoolProfile profile,
         ExamSeatingDataset ds,
@@ -644,63 +765,168 @@ public static class OfficialDocumentPdfRenderer
         SKCanvas canvas, float pageW, float pageH,
         SchoolProfile profile, ExamSeatingDataset ds, ExamSeatingResult res, ExamHall hall, int pageNum)
     {
-        string subtitle = $"{ds.ExamDate} • Saat: {ds.SessionTime} • Salon: {hall.Name} ({hall.Rows}×{hall.Cols})";
-        float y = DrawOfficialHeader(canvas, pageW, profile, (ds.ExamTitle + " — OTURMA KROKİSİ").ToUpper(TrCulture), subtitle);
+        string teacherInfo = string.IsNullOrWhiteSpace(hall.TeacherName) ? string.Empty : $" • Öğretmen: {hall.TeacherName}";
+        string subjectInfo = string.IsNullOrWhiteSpace(ds.SubjectName) ? string.Empty : $" • {ds.SubjectName}";
+        string subtitle = $"{ds.ExamDate} • Saat: {ds.SessionTime}{subjectInfo} • Derslik: {hall.Name}{teacherInfo} • Düzen: {hall.LayoutSummary}";
+        float y = DrawOfficialHeader(canvas, pageW, profile, (ds.ExamTitle + " — ÖĞRETMEN SINIF OTURMA DÜZENİ").ToUpper(TrCulture), subtitle);
 
-        const float marginX = 36f;
+        const float marginX = 32f;
         float boardW = pageW - marginX * 2f;
         using var boardBg = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), Style = SKPaintStyle.Fill };
-        using var boardText = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.5f };
-        canvas.DrawRoundRect(new SKRect(marginX + boardW * 0.25f, y, marginX + boardW * 0.75f, y + 22f), 5f, 5f, boardBg);
-        string lbl = "SINAV TAHTASI / GÖZETMEN MASASI (ÖN TARAF)";
-        canvas.DrawText(lbl, pageW * 0.5f - boardText.MeasureText(lbl) * 0.5f, y + 14.5f, boardText);
-        y += 32f;
+        using var boardText = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 9.2f };
+        canvas.DrawRoundRect(new SKRect(marginX + boardW * 0.22f, y, marginX + boardW * 0.78f, y + 20f), 5f, 5f, boardBg);
+        string lbl = string.IsNullOrWhiteSpace(hall.TeacherName)
+            ? "SINAV TAHTASI / ÖĞRETMEN MASASI (ÖN TARAF)"
+            : $"SINAV TAHTASI / ÖĞRETMEN MASASI — {hall.TeacherName.ToUpper(TrCulture)}";
+        canvas.DrawText(FitText(lbl, boardText, boardW * 0.54f), pageW * 0.5f - Math.Min(boardText.MeasureText(lbl), boardW * 0.54f) * 0.5f, y + 13.5f, boardText);
+        y += 28f;
 
-        int rows = Math.Max(1, hall.Rows);
-        int cols = Math.Max(1, hall.Cols);
-        float gap = 8f;
-        float cellW = (boardW - gap * (cols - 1)) / cols;
-        float availH = pageH - y - 80f;
-        float cellH = Math.Clamp((availH - gap * (rows - 1)) / rows, 24f, 72f);
+        var colRows = hall.EffectiveColumnRows;
+        int cols = Math.Max(1, colRows.Count);
+        int maxRows = Math.Max(1, hall.MaxRows);
+        int spd = hall.EffectiveSeatsPerDesk;
 
-        using var cardBorder = new SKPaint { Color = new SKColor(0x94, 0xA3, 0xB8), Style = SKPaintStyle.Stroke, StrokeWidth = 0.9f, IsAntialias = true };
-        using var clsBadge = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.6f };
-        using var nameP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.8f };
-        using var numP = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 7.6f };
+        float aisleGap = cols >= 5 ? 10f : 16f;
+        float colW = (boardW - aisleGap * (cols - 1)) / cols;
+        float colHdrH = 16f;
+        float rowGap = 6f;
+        float availH = pageH - y - colHdrH - 76f;
+        float deskH = Math.Clamp((availH - rowGap * (maxRows - 1)) / maxRows, 24f, 68f);
 
-        var seats = new Dictionary<(int Row, int Col), ExamSeatAssignment>();
-        foreach (var a in res.Assignments.Where(a => a.HallName == hall.Name))
-            seats.TryAdd((a.Row, a.Col), a);
+        using var colHdrBg = new SKPaint { Color = new SKColor(0xE2, 0xE8, 0xF0), Style = SKPaintStyle.Fill };
+        using var colHdrText = new SKPaint { Color = new SKColor(0x1E, 0x29, 0x3B), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.2f };
+        using var deskFrame = new SKPaint { Color = new SKColor(0x64, 0x74, 0x8B), Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f, IsAntialias = true };
+        using var cardBorder = new SKPaint { Color = new SKColor(0x94, 0xA3, 0xB8), Style = SKPaintStyle.Stroke, StrokeWidth = 0.75f, IsAntialias = true };
+        using var disabledBg = new SKPaint { Color = new SKColor(0xF1, 0xF5, 0xF9), Style = SKPaintStyle.Fill };
+        using var disabledBorder = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.7f, PathEffect = SKPathEffect.CreateDash(new[] { 3f, 3f }, 0) };
+        using var clsBadge = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = spd == 2 && cols >= 4 ? 7.2f : 8.2f };
+        using var nameP = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = spd == 2 && cols >= 4 ? 7.4f : 8.4f };
+        using var numP = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = spd == 2 && cols >= 4 ? 6.8f : 7.4f };
 
-        for (int r = 0; r < rows; r++)
+        var seats = new Dictionary<(int Col, int Row, int SeatIdx), ExamSeatAssignment>();
+        foreach (var a in res.Assignments.Where(a => string.Equals(a.HallName, hall.Name, StringComparison.OrdinalIgnoreCase)))
+            seats.TryAdd((a.Col, a.Row, a.SeatIndex), a);
+
+        for (int c = 0; c < cols; c++)
         {
-            for (int c = 0; c < cols; c++)
+            float colX = marginX + c * (colW + aisleGap);
+            var hdrRect = new SKRect(colX, y, colX + colW, y + colHdrH);
+            canvas.DrawRoundRect(hdrRect, 4f, 4f, colHdrBg);
+            string cLbl = $"{c + 1}. Sütun ({colRows[c]} sıra)";
+            canvas.DrawText(cLbl, colX + (colW - colHdrText.MeasureText(cLbl)) * 0.5f, y + 11.2f, colHdrText);
+
+            float startY = y + colHdrH + 4f;
+            for (int r = 0; r < colRows[c]; r++)
             {
-                float x = marginX + c * (cellW + gap);
-                float cy = y + r * (cellH + gap);
-                var rect = new SKRect(x, cy, x + cellW, cy + cellH);
+                float cy = startY + r * (deskH + rowGap);
+                float innerGap = spd == 2 ? 3f : 0f;
+                float seatW = (colW - innerGap * (spd - 1)) / spd;
 
-                if (seats.TryGetValue((r, c), out var assign))
+                if (spd == 2)
                 {
-                    var (bgHex, _) = TimetableCourse.ResolveSubjectColors(assign.Student.ClassName, null);
-                    var bgClr = SKColor.TryParse(bgHex, out var parsed) ? parsed : new SKColor(0xEB, 0xF5, 0xFF);
-                    using var fillP = new SKPaint { Color = bgClr, Style = SKPaintStyle.Fill, IsAntialias = true };
-                    canvas.DrawRoundRect(rect, 5f, 5f, fillP);
-                    canvas.DrawRoundRect(rect, 5f, 5f, cardBorder);
-
-                    int seatOrder = r * cols + c + 1;
-                    canvas.DrawText($"#{seatOrder} • {assign.Student.ClassName}", x + 6f, cy + 12f, clsBadge);
-                    canvas.DrawText(FitText(assign.Student.Name, nameP, cellW - 12f), x + 6f, cy + cellH * 0.56f, nameP);
-                    canvas.DrawText($"No: {assign.Student.Number}", x + 6f, cy + cellH - 6f, numP);
+                    canvas.DrawRoundRect(new SKRect(colX - 1f, cy - 1f, colX + colW + 1f, cy + deskH + 1f), 5f, 5f, deskFrame);
                 }
-                else
+
+                for (int s = 0; s < spd; s++)
                 {
-                    using var emptyP = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill };
-                    canvas.DrawRoundRect(rect, 5f, 5f, emptyP);
-                    canvas.DrawRoundRect(rect, 5f, 5f, cardBorder);
-                    canvas.DrawText($"Sıra {r + 1}-{c + 1} (Boş)", x + 6f, cy + cellH * 0.55f, numP);
+                    float sx = colX + s * (seatW + innerGap);
+                    var rect = new SKRect(sx, cy, sx + seatW, cy + deskH);
+
+                    if (hall.IsSeatDisabled(c, r, s))
+                    {
+                        canvas.DrawRoundRect(rect, 4f, 4f, disabledBg);
+                        canvas.DrawRoundRect(rect, 4f, 4f, disabledBorder);
+                        string disLbl = "—";
+                        canvas.DrawText(disLbl, sx + (seatW - numP.MeasureText(disLbl)) * 0.5f, cy + deskH * 0.56f, numP);
+                    }
+                    else if (seats.TryGetValue((c, r, s), out var assign))
+                    {
+                        var (bgHex, _) = TimetableCourse.ResolveSubjectColors(assign.Student.ClassName, null);
+                        var bgClr = SKColor.TryParse(bgHex, out var parsed) ? parsed : new SKColor(0xEB, 0xF5, 0xFF);
+                        using var fillP = new SKPaint { Color = bgClr, Style = SKPaintStyle.Fill, IsAntialias = true };
+                        canvas.DrawRoundRect(rect, 4f, 4f, fillP);
+                        canvas.DrawRoundRect(rect, 4f, 4f, cardBorder);
+
+                        string topTxt = assign.SeatNumber > 0 ? $"#{assign.SeatNumber} • {assign.Student.ClassName}" : assign.Student.ClassName;
+                        canvas.DrawText(FitText(topTxt, clsBadge, seatW - 8f), sx + 4f, cy + Math.Min(11f, deskH * 0.30f), clsBadge);
+                        canvas.DrawText(FitText(assign.Student.Name, nameP, seatW - 8f), sx + 4f, cy + deskH * 0.60f, nameP);
+                        canvas.DrawText(FitText($"No: {assign.Student.Number}", numP, seatW - 8f), sx + 4f, cy + deskH - 4.5f, numP);
+                    }
+                    else
+                    {
+                        using var emptyP = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill };
+                        canvas.DrawRoundRect(rect, 4f, 4f, emptyP);
+                        canvas.DrawRoundRect(rect, 4f, 4f, cardBorder);
+                        string emptyLbl = spd == 2 ? (s == 0 ? "Boş (Sol)" : "Boş (Sağ)") : $"Sıra {r + 1} (Boş)";
+                        canvas.DrawText(FitText(emptyLbl, numP, seatW - 6f), sx + 4f, cy + deskH * 0.56f, numP);
+                    }
                 }
             }
+        }
+
+        DrawApprovalSignature(canvas, pageW, pageH - 64f, profile);
+        DrawFooter(canvas, pageW, pageH, profile, pageNum);
+    }
+
+    private static void DrawClassRoutingListPage(
+        SKCanvas canvas, float pageW, float pageH,
+        SchoolProfile profile, ExamSeatingDataset ds, ExamSeatingResult res, string className, int pageNum,
+        int startIndex, out int drawnCount)
+    {
+        drawnCount = 0;
+        var entries = res.GetClassRoutingList(className, ds.Halls);
+        string contSuffix = startIndex > 0 ? " (Devam)" : string.Empty;
+        string subjectInfo = string.IsNullOrWhiteSpace(ds.SubjectName) ? string.Empty : $" • {ds.SubjectName}";
+        float y = DrawOfficialHeader(
+            canvas, pageW, profile,
+            $"SINAV DERSLİĞİ YÖNLENDİRME LİSTESİ — {className.ToUpper(TrCulture)}{contSuffix}",
+            $"{ds.ExamTitle}{subjectInfo} • {ds.ExamDate} • Saat: {ds.SessionTime} ({entries.Count} Öğrenci)");
+
+        const float marginX = 36f;
+        float[] colWidths = { 30f, 58f, 150f, 145f, 102f, 38f };
+        string[] headers = { "No", "Okul No", "Adı Soyadı", "Gideceği Derslik / Öğretmen", "Sıra / Konum", "Koltuk" };
+        float tableW = colWidths.Sum();
+
+        using var hdrBg = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), Style = SKPaintStyle.Fill };
+        using var altBg = new SKPaint { Color = new SKColor(0xF8, 0xFA, 0xFC), Style = SKPaintStyle.Fill };
+        using var borderP = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), Style = SKPaintStyle.Stroke, StrokeWidth = 0.7f };
+        using var hdrText = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.4f };
+        using var rowText = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, false, false), TextSize = 8.3f };
+        using var boldRowText = new SKPaint { Color = new SKColor(0x1E, 0x3A, 0x8A), IsAntialias = true, Typeface = SlideRenderer.ResolveTypeface(null, true, false), TextSize = 8.3f };
+
+        float rowH = 20f;
+        canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + 22f), hdrBg);
+        float x = marginX;
+        for (int c = 0; c < headers.Length; c++)
+        {
+            canvas.DrawRect(new SKRect(x, y, x + colWidths[c], y + 22f), borderP);
+            canvas.DrawText(FitText(headers[c], hdrText, colWidths[c] - 6f), x + 4f, y + 14.5f, hdrText);
+            x += colWidths[c];
+        }
+        y += 22f;
+
+        for (int i = Math.Max(0, startIndex); i < entries.Count; i++)
+        {
+            if (y + rowH > pageH - 72f) break;
+            var e = entries[i];
+            if (drawnCount % 2 == 1) canvas.DrawRect(new SKRect(marginX, y, marginX + tableW, y + rowH), altBg);
+
+            string roomDisplay = string.IsNullOrWhiteSpace(e.TeacherName)
+                ? e.HallName
+                : $"{e.HallName} ({e.TeacherName})";
+            string seatNo = e.SeatNumber > 0 ? $"#{e.SeatNumber}" : "-";
+            string[] vals = { (i + 1).ToString(), e.Student.Number, e.Student.Name, roomDisplay, e.DeskLabel, seatNo };
+
+            x = marginX;
+            for (int c = 0; c < vals.Length; c++)
+            {
+                canvas.DrawRect(new SKRect(x, y, x + colWidths[c], y + rowH), borderP);
+                var paint = c == 3 ? boldRowText : rowText;
+                canvas.DrawText(FitText(vals[c], paint, colWidths[c] - 7f), x + 4f, y + 13.5f, paint);
+                x += colWidths[c];
+            }
+            y += rowH;
+            drawnCount++;
         }
 
         DrawApprovalSignature(canvas, pageW, pageH - 64f, profile);
@@ -715,11 +941,11 @@ public static class OfficialDocumentPdfRenderer
         drawnCount = 0;
         var list = res.GetDoorList(hall);
         string contSuffix = startIndex > 0 ? " (Devam)" : string.Empty;
-        float y = DrawOfficialHeader(canvas, pageW, profile, $"KAPI ASKI LİSTESİ — {hall.Name.ToUpper(TrCulture)}{contSuffix}",
+        float y = DrawOfficialHeader(canvas, pageW, profile, $"KAPI ASKI LİSTESİ — {hall.DisplayTitle.ToUpper(TrCulture)}{contSuffix}",
             $"{ds.ExamTitle} • {ds.ExamDate} • Saat: {ds.SessionTime} ({list.Count} Öğrenci)");
 
         const float marginX = 36f;
-        float[] colWidths = { 34f, 108f, 64f, 180f, 68f, 69f };
+        float[] colWidths = { 34f, 118f, 64f, 170f, 68f, 69f };
         string[] headers = { "Sıra", "Koltuk Yeri", "Okul No", "Adı Soyadı", "Sınıfı", "İmza" };
         float tableW = colWidths.Sum();
 
