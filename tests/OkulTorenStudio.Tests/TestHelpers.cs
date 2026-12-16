@@ -46,4 +46,13 @@ internal static class TestHelpers
         using var sw = new StreamWriter(entry.Open(), System.Text.Encoding.UTF8);
         sw.Write(content);
     }
+
+    public static void WritePdf(string path, Action<SKDocument> draw)
+    {
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        using var wstream = new SKManagedWStream(fs, false);
+        using var doc = SKDocument.CreatePdf(wstream);
+        draw(doc);
+        doc.Close();
+    }
 }

@@ -80,7 +80,7 @@ public static class AppUpdateService
         {
             var v = typeof(AppUpdateService).Assembly.GetName().Version
                  ?? Assembly.GetEntryAssembly()?.GetName().Version;
-            if (v is null) return "2.12.0";
+            if (v is null) return "2.13.0";
             return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
         }
     }

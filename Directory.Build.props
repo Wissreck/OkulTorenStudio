@@ -3,7 +3,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>2.12.0</Version>
+    <Version>2.13.0</Version>
     <Deterministic>true</Deterministic>
     <Product>Okul Stüdyo</Product>
     <Description>Okul Stüdyo — Okul Tören, Zil Planlama, Sunum ve İdare Stüdyosu</Description>

@@ -106,15 +106,14 @@ public class ImportParsersTests
                 "</sheetData></worksheet>");
         }
 
-        using (var doc = SKDocument.CreatePdf(pdfPath))
-        using (var tf = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.Default)
-        using (var paint = new SKPaint { Typeface = tf, TextSize = 11, Color = SKColors.Black })
-        using (var c = doc.BeginPage(595, 842))
+        TestHelpers.WritePdf(pdfPath, doc =>
         {
+            using var tf = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.Default;
+            using var paint = new SKPaint { Typeface = tf, TextSize = 11, Color = SKColors.Black };
+            using var c = doc.BeginPage(595, 842);
             c.DrawText("11-B ; 505 ; Zeynep Arslan", 40, 80, paint);
             doc.EndPage();
-            doc.Close();
-        }
+        });
 
         using (var lockXlsx = new FileStream(xlsxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         using (var lockPdf = new FileStream(pdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -157,11 +156,11 @@ public class ImportParsersTests
         using var scope = new TempDirectoryScope("okul_pdf_test_");
         var pdfPath = scope.Combine("Ogrenci_Listesi.pdf");
 
-        using (var doc = SKDocument.CreatePdf(pdfPath))
-        using (var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default)
-        using (var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13, IsAntialias = true, Color = SKColors.Black })
-        using (var cellPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black })
+        TestHelpers.WritePdf(pdfPath, doc =>
         {
+            using var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default;
+            using var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13, IsAntialias = true, Color = SKColors.Black };
+            using var cellPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black };
             using (var c1 = doc.BeginPage(595, 842))
             {
                 c1.DrawText("T.C. MİLLÎ EĞİTİM BAKANLIĞI", 180, 50, titlePaint);
@@ -199,9 +198,7 @@ public class ImportParsersTests
                 c2.DrawText("TOPLAM ÖĞRENCİ: 3", 40, 790, cellPaint);
                 doc.EndPage();
             }
-
-            doc.Close();
-        }
+        });
 
         var rows = TabularImportHelper.ReadRowsFromFile(pdfPath, out var err);
         Assert.True(string.IsNullOrWhiteSpace(err), err);
@@ -236,12 +233,12 @@ public class ImportParsersTests
         var teacherPdf = scope.Combine("OgretmenListesi.pdf");
         var scannedPdf = scope.Combine("Taranmis.pdf");
 
-        using (var doc = SKDocument.CreatePdf(teacherPdf))
-        using (var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default)
-        using (var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13, IsAntialias = true, Color = SKColors.Black })
-        using (var cellPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black })
-        using (var c = doc.BeginPage(595, 842))
+        TestHelpers.WritePdf(teacherPdf, doc =>
         {
+            using var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default;
+            using var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13, IsAntialias = true, Color = SKColors.Black };
+            using var cellPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black };
+            using var c = doc.BeginPage(595, 842);
             c.DrawText("ATATÜRK ANADOLU LİSESİ ÖĞRETMEN LİSTESİ", 130, 50, titlePaint);
             c.DrawText("S.No", 40, 90, cellPaint);
             c.DrawText("T.C. Kimlik", 90, 90, cellPaint);
@@ -259,8 +256,7 @@ public class ImportParsersTests
             c.DrawText("Matematik", 360, 138, cellPaint);
             c.DrawText("6", 490, 138, cellPaint);
             doc.EndPage();
-            doc.Close();
-        }
+        });
 
         var tRows = TabularImportHelper.ReadRowsFromFile(teacherPdf, out var tErr);
         Assert.True(string.IsNullOrWhiteSpace(tErr), tErr);
@@ -288,14 +284,13 @@ public class ImportParsersTests
         Assert.Equal("Fatma Şahin", pasted[3].Name);
         Assert.Equal("Bilişim Teknolojileri", pasted[3].Branch);
 
-        using (var doc = SKDocument.CreatePdf(scannedPdf))
-        using (var c = doc.BeginPage(400, 400))
-        using (var fill = new SKPaint { Color = SKColors.Navy })
+        TestHelpers.WritePdf(scannedPdf, doc =>
         {
+            using var c = doc.BeginPage(400, 400);
+            using var fill = new SKPaint { Color = SKColors.Navy };
             c.DrawRect(20, 20, 200, 100, fill);
             doc.EndPage();
-            doc.Close();
-        }
+        });
         var imgRows = PdfTableExtractor.ExtractRows(scannedPdf, out bool hasText, out var scanErr);
         Assert.False(hasText);
         Assert.Empty(imgRows);
@@ -308,12 +303,13 @@ public class ImportParsersTests
         using var scope = new TempDirectoryScope("okul_tt_pdf_");
         var pdfPath = scope.Combine("ders_programi_ozeti_test.pdf");
 
-        using (var doc = SKDocument.CreatePdf(pdfPath))
-        using (var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default)
-        using (var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13.5f, IsAntialias = true, Color = SKColors.Black })
-        using (var secPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black })
-        using (var cellPaint = new SKPaint { Typeface = typeface, TextSize = 9.5f, IsAntialias = true, Color = SKColors.Black })
+        TestHelpers.WritePdf(pdfPath, doc =>
         {
+            using var typeface = SKTypeface.FromFamilyName("DejaVu Sans") ?? SKTypeface.FromFamilyName("Liberation Sans") ?? SKTypeface.Default;
+            using var titlePaint = new SKPaint { Typeface = typeface, TextSize = 13.5f, IsAntialias = true, Color = SKColors.Black };
+            using var secPaint = new SKPaint { Typeface = typeface, TextSize = 10.5f, IsAntialias = true, Color = SKColors.Black };
+            using var cellPaint = new SKPaint { Typeface = typeface, TextSize = 9.5f, IsAntialias = true, Color = SKColors.Black };
+
             void DrawHeaderBar(SKCanvas c, float y)
             {
                 c.DrawText("Haftalık", 345, y - 5, cellPaint);
@@ -372,9 +368,7 @@ public class ImportParsersTests
                 DrawRow(c3, 140, "MTMK6", "Matematik", "5", "Kübra ERTAŞ");
                 doc.EndPage();
             }
-
-            doc.Close();
-        }
+        });
 
         var res = TimetableImportParser.ParseFile(pdfPath, out var err);
         Assert.True(string.IsNullOrWhiteSpace(err), err);

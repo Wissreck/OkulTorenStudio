@@ -671,7 +671,9 @@ public static class SlideRenderer
         {
             AtomicFileWriter.WriteWithTempFile(filePath, temp =>
             {
-                using var doc = SKDocument.CreatePdf(temp);
+                using var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None);
+                using var wstream = new SKManagedWStream(fs, false);
+                using var doc = SKDocument.CreatePdf(wstream);
                 if (doc is null)
                     throw new IOException("PDF belgesi oluşturulamadı.");
                 foreach (var slide in slides)

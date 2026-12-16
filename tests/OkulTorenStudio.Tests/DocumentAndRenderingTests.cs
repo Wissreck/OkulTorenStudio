@@ -363,10 +363,10 @@ public class DocumentAndRenderingTests
         var duDs = DutyRosterDataset.CreateSample();
         var duSol = DutyRosterSolver.Solve(duDs);
 
-        Assert.True(OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, doc, pdf1, showLogo: true, out _));
-        Assert.True(OfficialDocumentPdfRenderer.ExportTimetablePdf(profile, ttDs, ttSol, "All", pdf2, out _));
-        Assert.True(OfficialDocumentPdfRenderer.ExportTeacherClassroomPlansPdf(profile, exDs, exSol, pdf3, out _));
-        Assert.True(OfficialDocumentPdfRenderer.ExportDutyRosterPdf(profile, duDs, duSol, pdf4, out _));
+        Assert.True(OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, doc, pdf1, showLogo: true, out var err1), err1);
+        Assert.True(OfficialDocumentPdfRenderer.ExportTimetablePdf(profile, ttDs, ttSol, "All", pdf2, out var err2), err2);
+        Assert.True(OfficialDocumentPdfRenderer.ExportTeacherClassroomPlansPdf(profile, exDs, exSol, pdf3, out var err3), err3);
+        Assert.True(OfficialDocumentPdfRenderer.ExportDutyRosterPdf(profile, duDs, duSol, pdf4, out var err4), err4);
 
         string[] pdfs = { pdf1, pdf2, pdf3, pdf4 };
         foreach (var p in pdfs)
@@ -376,7 +376,7 @@ public class DocumentAndRenderingTests
             Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
         }
 
-        Assert.True(DocxExporter.ExportStructuredPetitionDocx(profile, doc, docx1, out _));
+        Assert.True(DocxExporter.ExportStructuredPetitionDocx(profile, doc, docx1, out var docxErr1), docxErr1);
         var docxSections = new List<DocxTableSection>
         {
             new("Nöbet Çizelgesi", "Haftalık Dağılım", ExpectedDocxHeaders, new[] { (IReadOnlyList<string>)ExpectedDocxRow })
@@ -388,7 +388,7 @@ public class DocumentAndRenderingTests
             docxSections,
             landscape: true,
             docx2,
-            out _));
+            out var docxErr2), docxErr2);
 
         string[] docxFiles = { docx1, docx2 };
         foreach (var dx in docxFiles)
@@ -656,7 +656,7 @@ public class DocumentAndRenderingTests
         using var scope = new TempDirectoryScope("ot_v27_pet_");
         var pdfPath = scope.Combine("resmi.pdf");
         var docxPath = scope.Combine("resmi.docx");
-        Assert.True(OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, doc, pdfPath, showLogo: true, out _));
+        Assert.True(OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, doc, pdfPath, showLogo: true, out var pdfErr), pdfErr);
         Assert.True(DocxExporter.ExportStructuredPetitionDocx(profile, doc, docxPath, out var err), err);
 
         using var zip = ZipFile.OpenRead(docxPath);
@@ -747,10 +747,10 @@ public class DocumentAndRenderingTests
         var teacherPdf = scope.Combine("ogretmen_duzenleri.pdf");
         var classPdf = scope.Combine("sube_yonlendirme.pdf");
 
-        Assert.True(OfficialDocumentPdfRenderer.ExportTeacherClassroomPlansPdf(profile, ds, res, teacherPdf, out _));
+        Assert.True(OfficialDocumentPdfRenderer.ExportTeacherClassroomPlansPdf(profile, ds, res, teacherPdf, out var teacherErr), teacherErr);
         Assert.True(new FileInfo(teacherPdf).Length > 1000);
 
-        Assert.True(OfficialDocumentPdfRenderer.ExportClassRoutingListsPdf(profile, ds, res, classPdf, out _));
+        Assert.True(OfficialDocumentPdfRenderer.ExportClassRoutingListsPdf(profile, ds, res, classPdf, out var routingErr), routingErr);
         Assert.True(new FileInfo(classPdf).Length > 1000);
 
         using var bmp1 = OfficialDocumentPdfRenderer.RenderExamHallPreviewBitmap(profile, ds, res, 0, false, 640);

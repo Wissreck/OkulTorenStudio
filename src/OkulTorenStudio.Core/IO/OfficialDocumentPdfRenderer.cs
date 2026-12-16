@@ -43,7 +43,9 @@ public static class OfficialDocumentPdfRenderer
         {
             AtomicFileWriter.WriteWithTempFile(filePath, temp =>
             {
-                using var pdf = SKDocument.CreatePdf(temp);
+                using var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None);
+                using var wstream = new SKManagedWStream(fs, false);
+                using var pdf = SKDocument.CreatePdf(wstream);
                 if (pdf is null)
                     throw new IOException("PDF belgesi oluşturulamadı.");
                 renderPages(pdf);
