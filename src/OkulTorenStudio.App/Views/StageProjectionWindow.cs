@@ -28,7 +28,7 @@ public enum StageVisualMode
     Whiteout = 5
 }
 
-public class StageProjectionWindow : Window
+public class StageProjectionWindow : Window, IDisposable
 {
     private readonly Image _stageImage = new() { Stretch = Stretch.Uniform };
     private Avalonia.Media.Imaging.Bitmap? _stageBitmap;
@@ -78,7 +78,7 @@ public class StageProjectionWindow : Window
     public bool IsVideoPlaying { get; private set; }
     public bool IsVideoPaused { get; private set; }
     public string CurrentVideoTitle { get; private set; } = string.Empty;
-    public bool IsNativeVideoAvailable => LibVlcHost.EnsureInitialized();
+    public static bool IsNativeVideoAvailable => LibVlcHost.EnsureInitialized();
 
     public event Action? StageStateChanged;
     public event Action<int>? StageNavigationRequested;
@@ -87,7 +87,7 @@ public class StageProjectionWindow : Window
 
     public StageProjectionWindow()
     {
-        Title = "OkulTorenStudio — Sahne / Projeksiyon Ekranı";
+        Title = "Okul Stüdyo — Sahne / Projeksiyon Ekranı";
         Background = Brushes.Black;
         Width = 960;
         Height = 540;
@@ -685,5 +685,11 @@ public class StageProjectionWindow : Window
         _videoPlayer = null;
         _videoView = null;
         StageStateChanged?.Invoke();
+    }
+
+    public void Dispose()
+    {
+        CleanupOnClose();
+        GC.SuppressFinalize(this);
     }
 }

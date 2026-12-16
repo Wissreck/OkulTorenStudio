@@ -35,13 +35,27 @@ public class MediaDownloadProgress
     public string DestinationFile { get; set; } = string.Empty;
 }
 
-public class MediaDownloadEngine : IDisposable
+public partial class MediaDownloadEngine : IDisposable
 {
     private readonly object _procLock = new();
     private Process? _activeProc;
+    private bool _operationActive;
+    private bool _disposed;
     private volatile bool _canceled;
     private string _lastDest = string.Empty;
     private string _lastError = string.Empty;
+
+    [GeneratedRegex(@"\[download\]\s+(\d+(?:\.\d+)?)%(?:.*?\sat\s+([^\s]+))?(?:.*?\sETA\s+([^\s]+))?", RegexOptions.None, 250)]
+    private static partial Regex PercentProgressRegex();
+
+    [GeneratedRegex(@"^\[(?:download|ExtractAudio)\]\s+Destination:\s+(.+)$", RegexOptions.None, 250)]
+    private static partial Regex DestinationLineRegex();
+
+    [GeneratedRegex("^\\[Merger\\]\\s+Merging formats into\\s+\"([^\"]+)\"$", RegexOptions.None, 250)]
+    private static partial Regex MergerLineRegex();
+
+    [GeneratedRegex(@"^\[download\]\s+(.+)\s+has already been downloaded$", RegexOptions.None, 250)]
+    private static partial Regex AlreadyDownloadedRegex();
 
     public bool IsBusy
     {
@@ -49,10 +63,38 @@ public class MediaDownloadEngine : IDisposable
         {
             lock (_procLock)
             {
+                if (_operationActive) return true;
                 try { return _activeProc is not null && !_activeProc.HasExited; }
                 catch { return false; }
             }
         }
+    }
+
+    private bool TryBeginOperation()
+    {
+        lock (_procLock)
+        {
+            if (_disposed || _operationActive || (_activeProc is not null && !IsProcessExitedSafe(_activeProc)))
+                return false;
+            _operationActive = true;
+            return true;
+        }
+    }
+
+    private void EndOperation(Process? proc)
+    {
+        lock (_procLock)
+        {
+            if (ReferenceEquals(_activeProc, proc))
+                _activeProc = null;
+            _operationActive = false;
+        }
+    }
+
+    private static bool IsProcessExitedSafe(Process p)
+    {
+        try { return p.HasExited; }
+        catch { return true; }
     }
 
     public static bool IsValidMediaUrl(string? url)
@@ -107,14 +149,13 @@ public class MediaDownloadEngine : IDisposable
         var suffix = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? ".exe" : string.Empty;
         var fileName = baseName + suffix;
         var appDir = AppContext.BaseDirectory;
-        string[] candidates =
-        {
-            Path.Combine(appDir, "tools", fileName),
-            Path.Combine(appDir, fileName),
-            Path.Combine(ToolsDirectory(), fileName)
-        };
-        foreach (var c in candidates)
-            if (File.Exists(c)) return Path.GetFullPath(c);
+
+        var c1 = Path.Combine(appDir, "tools", fileName);
+        if (File.Exists(c1)) return Path.GetFullPath(c1);
+        var c2 = Path.Combine(appDir, fileName);
+        if (File.Exists(c2)) return Path.GetFullPath(c2);
+        var c3 = Path.Combine(ToolsDirectory(), fileName);
+        if (File.Exists(c3)) return Path.GetFullPath(c3);
 
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
         foreach (var dir in pathEnv.Split(Path.PathSeparator))
@@ -195,6 +236,22 @@ public class MediaDownloadEngine : IDisposable
         return true;
     }
 
+    private static void AppendJsRuntimeArgs(IList<string> args, string jsRuntimeName, string jsRuntimePath)
+    {
+        if (!string.IsNullOrWhiteSpace(jsRuntimeName) && !string.IsNullOrWhiteSpace(jsRuntimePath))
+        {
+            args.Add("--js-runtimes");
+            args.Add($"{jsRuntimeName.Trim()}:{jsRuntimePath.Trim()}");
+            args.Add("--remote-components");
+            args.Add("ejs:github");
+        }
+        else
+        {
+            args.Add("--extractor-args");
+            args.Add("youtube:player_client=android_vr,android,web");
+        }
+    }
+
     public static List<string> BuildYtDlpArguments(MediaDownloadRequest req, string ffmpegPath, string jsRuntimeName = "", string jsRuntimePath = "")
     {
         var args = new List<string>
@@ -209,18 +266,7 @@ public class MediaDownloadEngine : IDisposable
             args.Add(Path.GetDirectoryName(ffmpegPath) ?? string.Empty);
         }
 
-        if (!string.IsNullOrWhiteSpace(jsRuntimeName) && !string.IsNullOrWhiteSpace(jsRuntimePath))
-        {
-            args.Add("--js-runtimes");
-            args.Add($"{jsRuntimeName.Trim()}:{jsRuntimePath.Trim()}");
-            args.Add("--remote-components");
-            args.Add("ejs:github");
-        }
-        else
-        {
-            args.Add("--extractor-args");
-            args.Add("youtube:player_client=android_vr,android,web");
-        }
+        AppendJsRuntimeArgs(args, jsRuntimeName, jsRuntimePath);
 
         int capped = Math.Clamp(req.MaxHeight > 0 ? req.MaxHeight : 1080, 144, 1080);
 
@@ -232,21 +278,39 @@ public class MediaDownloadEngine : IDisposable
                 MediaDownloadFormat.WavAudio => "wav",
                 _ => "mp3"
             };
-            args.AddRange(new[] { "-x", "--audio-format", audioFmt, "--audio-quality", "0" });
+            args.Add("-x");
+            args.Add("--audio-format");
+            args.Add(audioFmt);
+            args.Add("--audio-quality");
+            args.Add("0");
         }
         else if (req.Format == MediaDownloadFormat.WebmVideo)
         {
+            args.Add("-f");
             if (hasFfmpeg)
-                args.AddRange(new[] { "-f", $"bestvideo[height<={capped}]+bestaudio/best[height<={capped}]/bestvideo+bestaudio/best", "--merge-output-format", "webm" });
+            {
+                args.Add($"bestvideo[height<={capped}]+bestaudio/best[height<={capped}]/bestvideo+bestaudio/best");
+                args.Add("--merge-output-format");
+                args.Add("webm");
+            }
             else
-                args.AddRange(new[] { "-f", $"best[height<={capped}][ext=webm]/best[height<={capped}]/best" });
+            {
+                args.Add($"best[height<={capped}][ext=webm]/best[height<={capped}]/best");
+            }
         }
         else
         {
+            args.Add("-f");
             if (hasFfmpeg)
-                args.AddRange(new[] { "-f", $"bestvideo[height<={capped}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={capped}]+bestaudio/best[height<={capped}][ext=mp4]/best[height<={capped}]/bestvideo+bestaudio/best", "--merge-output-format", "mp4" });
+            {
+                args.Add($"bestvideo[height<={capped}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={capped}]+bestaudio/best[height<={capped}][ext=mp4]/best[height<={capped}]/bestvideo+bestaudio/best");
+                args.Add("--merge-output-format");
+                args.Add("mp4");
+            }
             else
-                args.AddRange(new[] { "-f", $"best[height<={capped}][ext=mp4]/best[height<={capped}]/best" });
+            {
+                args.Add($"best[height<={capped}][ext=mp4]/best[height<={capped}]/best");
+            }
         }
 
         if ((!string.IsNullOrWhiteSpace(req.ClipStartTime) || !string.IsNullOrWhiteSpace(req.ClipEndTime))
@@ -273,7 +337,7 @@ public class MediaDownloadEngine : IDisposable
         var trimmed = (line ?? string.Empty).Trim();
         if (trimmed.Length == 0) return false;
 
-        var pctMatch = Regex.Match(trimmed, @"\[download\]\s+(\d+(?:\.\d+)?)%(?:.*?\sat\s+([^\s]+))?(?:.*?\sETA\s+([^\s]+))?");
+        var pctMatch = PercentProgressRegex().Match(trimmed);
         if (pctMatch.Success)
         {
             progress.HasPercent = true;
@@ -286,7 +350,7 @@ public class MediaDownloadEngine : IDisposable
             return true;
         }
 
-        var destMatch = Regex.Match(trimmed, @"^\[(?:download|ExtractAudio)\]\s+Destination:\s+(.+)$");
+        var destMatch = DestinationLineRegex().Match(trimmed);
         if (destMatch.Success)
         {
             progress.DestinationFile = destMatch.Groups[1].Value.Trim();
@@ -294,7 +358,7 @@ public class MediaDownloadEngine : IDisposable
             return true;
         }
 
-        var mergeMatch = Regex.Match(trimmed, "^\\[Merger\\]\\s+Merging formats into\\s+\"([^\"]+)\"$");
+        var mergeMatch = MergerLineRegex().Match(trimmed);
         if (mergeMatch.Success)
         {
             progress.DestinationFile = mergeMatch.Groups[1].Value.Trim();
@@ -304,7 +368,7 @@ public class MediaDownloadEngine : IDisposable
             return true;
         }
 
-        var alreadyMatch = Regex.Match(trimmed, @"^\[download\]\s+(.+)\s+has already been downloaded$");
+        var alreadyMatch = AlreadyDownloadedRegex().Match(trimmed);
         if (alreadyMatch.Success)
         {
             progress.DestinationFile = alreadyMatch.Groups[1].Value.Trim();
@@ -317,11 +381,14 @@ public class MediaDownloadEngine : IDisposable
         return false;
     }
 
-    public async Task<(bool Ok, string Title, string Duration, string Uploader, string Error)> FetchInfoAsync(string url)
+    public static async Task<(bool Ok, string Title, string Duration, string Uploader, string Error)> FetchInfoAsync(string url)
     {
         var ytDlp = LocateYtDlp();
         if (string.IsNullOrEmpty(ytDlp))
             return (false, "", "", "", "yt-dlp motoru bulunamadı. 'Motoru Kur / Güncelle' butonuna tıklayın.");
+
+        if (!IsValidMediaUrl(url))
+            return (false, "", "", "", "Geçerli bir http:// veya https:// video bağlantısı girin.");
 
         var psi = new ProcessStartInfo(ytDlp)
         {
@@ -333,33 +400,22 @@ public class MediaDownloadEngine : IDisposable
         psi.ArgumentList.Add("--no-playlist");
         psi.ArgumentList.Add("--no-warnings");
         var jsPath = LocateJsRuntime(out var jsName);
-        if (!string.IsNullOrEmpty(jsName) && !string.IsNullOrEmpty(jsPath))
-        {
-            psi.ArgumentList.Add("--js-runtimes");
-            psi.ArgumentList.Add($"{jsName}:{jsPath}");
-            psi.ArgumentList.Add("--remote-components");
-            psi.ArgumentList.Add("ejs:github");
-        }
-        else
-        {
-            psi.ArgumentList.Add("--extractor-args");
-            psi.ArgumentList.Add("youtube:player_client=android_vr,android,web");
-        }
-        if (!IsValidMediaUrl(url))
-            return (false, "", "", "", "Geçerli bir http:// veya https:// video bağlantısı girin.");
+        AppendJsRuntimeArgs(psi.ArgumentList, jsName, jsPath);
 
         psi.ArgumentList.Add("--print");
         psi.ArgumentList.Add("%(title)s\t%(duration_string)s\t%(uploader)s");
         psi.ArgumentList.Add("--");
         psi.ArgumentList.Add(url.Trim());
 
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Process? p = null;
         try
         {
-            using var p = Process.Start(psi);
+            p = Process.Start(psi);
             if (p is null) return (false, "", "", "", "yt-dlp başlatılamadı.");
-            var stdoutTask = p.StandardOutput.ReadToEndAsync();
-            var stderrTask = p.StandardError.ReadToEndAsync();
-            await Task.WhenAll(stdoutTask, stderrTask, p.WaitForExitAsync());
+            var stdoutTask = p.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderrTask = p.StandardError.ReadToEndAsync(cts.Token);
+            await Task.WhenAll(stdoutTask, stderrTask, p.WaitForExitAsync(cts.Token)).ConfigureAwait(false);
             var stdout = stdoutTask.Result.Trim();
             var stderr = stderrTask.Result.Trim();
             if (p.ExitCode != 0 || string.IsNullOrEmpty(stdout))
@@ -368,153 +424,183 @@ public class MediaDownloadEngine : IDisposable
             var parts = stdout.Split('\n')[0].Split('\t');
             return (true, parts.ElementAtOrDefault(0) ?? "", parts.ElementAtOrDefault(1) ?? "", parts.ElementAtOrDefault(2) ?? "", "");
         }
+        catch (OperationCanceledException)
+        {
+            try { if (p is not null && !p.HasExited) p.Kill(true); } catch { }
+            return (false, "", "", "", "Video bilgisi alma isteği zaman aşımına uğradı (30 sn).");
+        }
         catch (Exception ex)
         {
             return (false, "", "", "", ex.Message);
+        }
+        finally
+        {
+            try { p?.Dispose(); } catch { }
         }
     }
 
     public void StartDownload(MediaDownloadRequest req)
     {
-        if (IsBusy)
+        if (!TryBeginOperation())
         {
             DownloadFinished?.Invoke(false, "", "Devam eden bir işlem zaten var.");
             return;
         }
-        if (!IsValidMediaUrl(req.Url))
-        {
-            DownloadFinished?.Invoke(false, "", "Geçerli bir http:// veya https:// video bağlantısı girin.");
-            return;
-        }
-        var ytDlp = LocateYtDlp();
-        if (string.IsNullOrEmpty(ytDlp))
-        {
-            DownloadFinished?.Invoke(false, "", "yt-dlp motoru bulunamadı. 'Motoru Kur / Güncelle' butonuna tıklayın.");
-            return;
-        }
-        var ffmpeg = LocateFfmpeg();
-        bool hasClip = !string.IsNullOrWhiteSpace(req.ClipStartTime) || !string.IsNullOrWhiteSpace(req.ClipEndTime);
-        if (hasClip && !TryBuildDownloadSection(req.ClipStartTime, req.ClipEndTime, out _, out var clipErr))
-        {
-            DownloadFinished?.Invoke(false, "", clipErr);
-            return;
-        }
-        if ((IsAudioOnlyFormat(req.Format) || hasClip) && string.IsNullOrEmpty(ffmpeg))
-        {
-            DownloadFinished?.Invoke(false, "", hasClip
-                ? "Belirli zaman aralığını keserek indirmek için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayın."
-                : "MP3 / M4A / WAV dönüşümü için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayın.");
-            return;
-        }
 
-        var outDir = string.IsNullOrWhiteSpace(req.OutputDir)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
-            : req.OutputDir.Trim();
         try
         {
-            Directory.CreateDirectory(outDir);
-        }
-        catch (Exception ex)
-        {
-            DownloadFinished?.Invoke(false, "", "Kayıt klasörü oluşturulamadı: " + ex.Message);
-            return;
-        }
+            if (!IsValidMediaUrl(req.Url))
+            {
+                EndOperation(null);
+                DownloadFinished?.Invoke(false, "", "Geçerli bir http:// veya https:// video bağlantısı girin.");
+                return;
+            }
+            var ytDlp = LocateYtDlp();
+            if (string.IsNullOrEmpty(ytDlp))
+            {
+                EndOperation(null);
+                DownloadFinished?.Invoke(false, "", "yt-dlp motoru bulunamadı. 'Motoru Kur / Güncelle' butonuna tıklayın.");
+                return;
+            }
+            var ffmpeg = LocateFfmpeg();
+            bool hasClip = !string.IsNullOrWhiteSpace(req.ClipStartTime) || !string.IsNullOrWhiteSpace(req.ClipEndTime);
+            if (hasClip && !TryBuildDownloadSection(req.ClipStartTime, req.ClipEndTime, out _, out var clipErr))
+            {
+                EndOperation(null);
+                DownloadFinished?.Invoke(false, "", clipErr);
+                return;
+            }
+            if ((IsAudioOnlyFormat(req.Format) || hasClip) && string.IsNullOrEmpty(ffmpeg))
+            {
+                EndOperation(null);
+                DownloadFinished?.Invoke(false, "", hasClip
+                    ? "Belirli zaman aralığını keserek indirmek için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayın."
+                    : "MP3 / M4A / WAV dönüşümü için FFmpeg gereklidir. Üstteki 'FFmpeg Kur' butonuna tıklayın.");
+                return;
+            }
 
-        _canceled = false;
-        lock (_procLock)
-        {
-            _lastDest = string.Empty;
-            _lastError = string.Empty;
-        }
-
-        var jsPath = LocateJsRuntime(out var jsName);
-        var args = BuildYtDlpArguments(req, ffmpeg, jsName, jsPath);
-        LogLine?.Invoke("> yt-dlp " + string.Join(' ', args));
-        DownloadProgress?.Invoke(0, "Bağlantı çözümleniyor...");
-
-        var psi = new ProcessStartInfo(ytDlp)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-
-        _ = Task.Run(async () =>
-        {
-            Process? proc = null;
+            var outDir = string.IsNullOrWhiteSpace(req.OutputDir)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+                : req.OutputDir.Trim();
             try
             {
-                proc = Process.Start(psi);
-                if (proc is null)
-                {
-                    DownloadFinished?.Invoke(false, "", "yt-dlp başlatılamadı.");
-                    return;
-                }
-                lock (_procLock) { _activeProc = proc; }
-
-                void HandleLine(string? line)
-                {
-                    if (string.IsNullOrWhiteSpace(line)) return;
-                    var trimmed = line.Trim();
-                    if (trimmed.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        lock (_procLock) { _lastError = trimmed; }
-                    }
-                    LogLine?.Invoke(trimmed);
-                    if (ParseProgressLine(trimmed, out var p))
-                    {
-                        if (!string.IsNullOrEmpty(p.DestinationFile))
-                        {
-                            lock (_procLock) { _lastDest = p.DestinationFile; }
-                        }
-                        if (p.HasPercent) DownloadProgress?.Invoke((int)Math.Round(p.Percent), p.StageText);
-                        else if (!string.IsNullOrEmpty(p.StageText)) DownloadProgress?.Invoke(-1, p.StageText);
-                    }
-                }
-
-                proc.OutputDataReceived += (_, e) => HandleLine(e.Data);
-                proc.ErrorDataReceived += (_, e) => HandleLine(e.Data);
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-                await proc.WaitForExitAsync();
-
-                int code = proc.ExitCode;
-                string lastDest, lastErr;
-                lock (_procLock)
-                {
-                    lastDest = _lastDest;
-                    lastErr = _lastError;
-                }
-
-                if (_canceled)
-                    DownloadFinished?.Invoke(false, "", "İndirme kullanıcı tarafından iptal edildi.");
-                else if (code == 0)
-                {
-                    DownloadProgress?.Invoke(100, "İndirme tamamlandı!");
-                    DownloadFinished?.Invoke(true, lastDest, "İndirme başarıyla tamamlandı.");
-                }
-                else
-                {
-                    var msg = $"İndirme başarısız oldu (kod {code}).";
-                    if (!string.IsNullOrEmpty(lastErr)) msg += "\n\nDetay: " + lastErr;
-                    DownloadFinished?.Invoke(false, "", msg);
-                }
+                Directory.CreateDirectory(outDir);
             }
             catch (Exception ex)
             {
-                DownloadFinished?.Invoke(false, "", "İndirme hatası: " + ex.Message);
+                EndOperation(null);
+                DownloadFinished?.Invoke(false, "", "Kayıt klasörü oluşturulamadı: " + ex.Message);
+                return;
             }
-            finally
+
+            _canceled = false;
+            lock (_procLock)
             {
-                lock (_procLock)
-                {
-                    if (ReferenceEquals(_activeProc, proc)) _activeProc = null;
-                }
-                try { proc?.Dispose(); } catch { }
+                _lastDest = string.Empty;
+                _lastError = string.Empty;
             }
-        });
+
+            var jsPath = LocateJsRuntime(out var jsName);
+            var args = BuildYtDlpArguments(req, ffmpeg, jsName, jsPath);
+            LogLine?.Invoke("> yt-dlp " + string.Join(' ', args));
+            DownloadProgress?.Invoke(0, "Bağlantı çözümleniyor...");
+
+            var psi = new ProcessStartInfo(ytDlp)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+
+            _ = Task.Run(async () =>
+            {
+                Process? proc = null;
+                try
+                {
+                    proc = Process.Start(psi);
+                    if (proc is null)
+                    {
+                        DownloadFinished?.Invoke(false, "", "yt-dlp başlatılamadı.");
+                        return;
+                    }
+                    lock (_procLock)
+                    {
+                        if (_disposed || _canceled)
+                        {
+                            try { proc.Kill(true); } catch { }
+                            DownloadFinished?.Invoke(false, "", "İndirme kullanıcı tarafından iptal edildi.");
+                            return;
+                        }
+                        _activeProc = proc;
+                    }
+
+                    void HandleLine(string? line)
+                    {
+                        if (string.IsNullOrWhiteSpace(line)) return;
+                        var trimmed = line.Trim();
+                        if (trimmed.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            lock (_procLock) { _lastError = trimmed; }
+                        }
+                        LogLine?.Invoke(trimmed);
+                        if (ParseProgressLine(trimmed, out var p))
+                        {
+                            if (!string.IsNullOrEmpty(p.DestinationFile))
+                            {
+                                lock (_procLock) { _lastDest = p.DestinationFile; }
+                            }
+                            if (p.HasPercent) DownloadProgress?.Invoke((int)Math.Round(p.Percent), p.StageText);
+                            else if (!string.IsNullOrEmpty(p.StageText)) DownloadProgress?.Invoke(-1, p.StageText);
+                        }
+                    }
+
+                    proc.OutputDataReceived += (_, e) => HandleLine(e.Data);
+                    proc.ErrorDataReceived += (_, e) => HandleLine(e.Data);
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    await proc.WaitForExitAsync().ConfigureAwait(false);
+                    proc.WaitForExit();
+
+                    int code = proc.ExitCode;
+                    string lastDest, lastErr;
+                    lock (_procLock)
+                    {
+                        lastDest = _lastDest;
+                        lastErr = _lastError;
+                    }
+
+                    if (_canceled)
+                        DownloadFinished?.Invoke(false, "", "İndirme kullanıcı tarafından iptal edildi.");
+                    else if (code == 0)
+                    {
+                        DownloadProgress?.Invoke(100, "İndirme tamamlandı!");
+                        DownloadFinished?.Invoke(true, lastDest, "İndirme başarıyla tamamlandı.");
+                    }
+                    else
+                    {
+                        var msg = $"İndirme başarısız oldu (kod {code}).";
+                        if (!string.IsNullOrEmpty(lastErr)) msg += "\n\nDetay: " + lastErr;
+                        DownloadFinished?.Invoke(false, "", msg);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DownloadFinished?.Invoke(false, "", "İndirme hatası: " + ex.Message);
+                }
+                finally
+                {
+                    EndOperation(proc);
+                    try { proc?.Dispose(); } catch { }
+                }
+            });
+        }
+        catch
+        {
+            EndOperation(null);
+            throw;
+        }
     }
 
     private static ProcessStartInfo CreatePowerShellEncodedCommand(string script)
@@ -537,102 +623,119 @@ public class MediaDownloadEngine : IDisposable
 
     public void InstallOrUpdateYtDlpAndDeno()
     {
-        if (IsBusy) return;
-        var dir = ToolsDirectory();
-        LogLine?.Invoke("yt-dlp ve Deno JS motoru indiriliyor...");
+        if (!TryBeginOperation()) return;
+        try
+        {
+            var dir = ToolsDirectory();
+            LogLine?.Invoke("yt-dlp ve Deno JS motoru indiriliyor...");
 
-        ProcessStartInfo psi;
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            var ytTarget = Path.Combine(dir, "yt-dlp.exe").Replace("'", "''");
-            var denoTarget = Path.Combine(dir, "deno.exe").Replace("'", "''");
-            var script =
-                "$ErrorActionPreference='Stop'; " +
-                $"curl.exe -fSL -o '{ytTarget}' 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'; " +
-                $"if (-not (Test-Path '{denoTarget}')) {{ " +
-                "  $dz = Join-Path $env:TEMP ('okultoren_deno_' + [guid]::NewGuid().ToString('N') + '.zip'); " +
-                "  $de = Join-Path $env:TEMP ('okultoren_deno_' + [guid]::NewGuid().ToString('N')); " +
-                "  try { " +
-                "    curl.exe -fSL -o $dz 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip'; " +
-                "    Expand-Archive -Path $dz -DestinationPath $de -Force; " +
-                $"    $dn = Get-ChildItem -Path $de -Filter 'deno.exe' -Recurse | Select-Object -First 1; if ($dn) {{ Copy-Item $dn.FullName '{denoTarget}' -Force }}; " +
-                "  } finally { Remove-Item $dz -Force -ErrorAction SilentlyContinue; Remove-Item $de -Recurse -Force -ErrorAction SilentlyContinue; } " +
-                "}";
-            psi = CreatePowerShellEncodedCommand(script);
-        }
-        else
-        {
-            string denoAsset = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
-                ? "deno-aarch64-unknown-linux-gnu.zip"
-                : "deno-x86_64-unknown-linux-gnu.zip";
-            var script =
-                "set -e; " +
-                "DIR=\"$1\"; YT=\"$DIR/yt-dlp\"; DENO=\"$DIR/deno\"; " +
-                "curl -fSL -o \"$YT\" \"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp\"; chmod +x \"$YT\"; " +
-                "if [ ! -f \"$DENO\" ] && ! command -v deno >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then " +
-                "  TMPZIP=$(mktemp); trap 'rm -f \"$TMPZIP\"' EXIT; " +
-                $"  curl -fSL -o \"$TMPZIP\" \"https://github.com/denoland/deno/releases/latest/download/{denoAsset}\" && " +
-                "  unzip -o \"$TMPZIP\" deno -d \"$DIR\" && chmod +x \"$DENO\"; fi;";
-            psi = new ProcessStartInfo("/bin/sh")
+            ProcessStartInfo psi;
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(script);
-            psi.ArgumentList.Add("--");
-            psi.ArgumentList.Add(dir);
-        }
+                var ytTarget = Path.Combine(dir, "yt-dlp.exe").Replace("'", "''");
+                var denoTarget = Path.Combine(dir, "deno.exe").Replace("'", "''");
+                var script =
+                    "$ErrorActionPreference='Stop'; " +
+                    $"curl.exe -fSL -o '{ytTarget}' 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'; " +
+                    $"if (-not (Test-Path '{denoTarget}')) {{ " +
+                    "  $dz = Join-Path $env:TEMP ('okultoren_deno_' + [guid]::NewGuid().ToString('N') + '.zip'); " +
+                    "  $de = Join-Path $env:TEMP ('okultoren_deno_' + [guid]::NewGuid().ToString('N')); " +
+                    "  try { " +
+                    "    curl.exe -fSL -o $dz 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip'; " +
+                    "    Expand-Archive -Path $dz -DestinationPath $de -Force; " +
+                    $"    $dn = Get-ChildItem -Path $de -Filter 'deno.exe' -Recurse | Select-Object -First 1; if ($dn) {{ Copy-Item $dn.FullName '{denoTarget}' -Force }}; " +
+                    "  } finally { Remove-Item $dz -Force -ErrorAction SilentlyContinue; Remove-Item $de -Recurse -Force -ErrorAction SilentlyContinue; } " +
+                    "}";
+                psi = CreatePowerShellEncodedCommand(script);
+            }
+            else
+            {
+                string denoAsset = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+                    ? "deno-aarch64-unknown-linux-gnu.zip"
+                    : "deno-x86_64-unknown-linux-gnu.zip";
+                var script =
+                    "set -e; " +
+                    "DIR=\"$1\"; YT=\"$DIR/yt-dlp\"; DENO=\"$DIR/deno\"; " +
+                    "curl -fSL -o \"$YT\" \"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp\"; chmod +x \"$YT\"; " +
+                    "if [ ! -f \"$DENO\" ] && ! command -v deno >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then " +
+                    "  TMPZIP=$(mktemp); trap 'rm -f \"$TMPZIP\"' EXIT; " +
+                    $"  curl -fSL -o \"$TMPZIP\" \"https://github.com/denoland/deno/releases/latest/download/{denoAsset}\" && " +
+                    "  unzip -o \"$TMPZIP\" deno -d \"$DIR\" && chmod +x \"$DENO\"; fi;";
+                psi = new ProcessStartInfo("/bin/sh")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("-c");
+                psi.ArgumentList.Add(script);
+                psi.ArgumentList.Add("--");
+                psi.ArgumentList.Add(dir);
+            }
 
-        RunInstaller(psi, "yt-dlp & JS Motoru", () => !string.IsNullOrEmpty(LocateYtDlp()),
-            "yt-dlp ve JS motoru başarıyla kuruldu ve güncellendi.",
-            "Motor indirilemedi. İnternet bağlantınızı kontrol edin.");
+            RunInstaller(psi, "yt-dlp & JS Motoru", () => !string.IsNullOrEmpty(LocateYtDlp()),
+                "yt-dlp ve JS motoru başarıyla kuruldu ve güncellendi.",
+                "Motor indirilemedi. İnternet bağlantınızı kontrol edin.");
+        }
+        catch
+        {
+            EndOperation(null);
+            throw;
+        }
     }
 
     public void InstallFfmpeg()
     {
-        if (IsBusy) return;
-        var dir = ToolsDirectory();
-        LogLine?.Invoke("FFmpeg kurulumu başlatılıyor...");
+        if (!TryBeginOperation()) return;
+        try
+        {
+            var dir = ToolsDirectory();
+            LogLine?.Invoke("FFmpeg kurulumu başlatılıyor...");
 
-        ProcessStartInfo psi;
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            var ffTarget = Path.Combine(dir, "ffmpeg.exe").Replace("'", "''");
-            var script =
-                "$ErrorActionPreference='Stop'; " +
-                "$zip = Join-Path $env:TEMP ('okultoren_ffmpeg_' + [guid]::NewGuid().ToString('N') + '.zip'); " +
-                "$ext = Join-Path $env:TEMP ('okultoren_ffmpeg_' + [guid]::NewGuid().ToString('N')); " +
-                "try { " +
-                "  curl.exe -fSL -o $zip 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'; " +
-                "  Expand-Archive -Path $zip -DestinationPath $ext -Force; " +
-                $"  $ff = Get-ChildItem -Path $ext -Filter 'ffmpeg.exe' -Recurse | Select-Object -First 1; Copy-Item $ff.FullName '{ffTarget}' -Force; " +
-                "} finally { Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue; }";
-            psi = CreatePowerShellEncodedCommand(script);
-        }
-        else
-        {
-            if (!string.IsNullOrEmpty(LocateFfmpeg()))
+            ProcessStartInfo psi;
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                ToolInstallFinished?.Invoke(true, "FFmpeg", "FFmpeg zaten kurulu ve kullanıma hazır.");
-                return;
+                var ffTarget = Path.Combine(dir, "ffmpeg.exe").Replace("'", "''");
+                var script =
+                    "$ErrorActionPreference='Stop'; " +
+                    "$zip = Join-Path $env:TEMP ('okultoren_ffmpeg_' + [guid]::NewGuid().ToString('N') + '.zip'); " +
+                    "$ext = Join-Path $env:TEMP ('okultoren_ffmpeg_' + [guid]::NewGuid().ToString('N')); " +
+                    "try { " +
+                    "  curl.exe -fSL -o $zip 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'; " +
+                    "  Expand-Archive -Path $zip -DestinationPath $ext -Force; " +
+                    $"  $ff = Get-ChildItem -Path $ext -Filter 'ffmpeg.exe' -Recurse | Select-Object -First 1; Copy-Item $ff.FullName '{ffTarget}' -Force; " +
+                    "} finally { Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue; }";
+                psi = CreatePowerShellEncodedCommand(script);
             }
-            psi = new ProcessStartInfo("/bin/sh")
+            else
             {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add("command -v ffmpeg >/dev/null 2>&1 || (echo 'Linux/Pardus: sudo apt install ffmpeg'; exit 1)");
-        }
+                if (!string.IsNullOrEmpty(LocateFfmpeg()))
+                {
+                    EndOperation(null);
+                    ToolInstallFinished?.Invoke(true, "FFmpeg", "FFmpeg zaten kurulu ve kullanıma hazır.");
+                    return;
+                }
+                psi = new ProcessStartInfo("/bin/sh")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("-c");
+                psi.ArgumentList.Add("command -v ffmpeg >/dev/null 2>&1 || (echo 'Linux/Pardus: sudo apt install ffmpeg'; exit 1)");
+            }
 
-        RunInstaller(psi, "FFmpeg", () => !string.IsNullOrEmpty(LocateFfmpeg()),
-            "FFmpeg başarıyla kuruldu (1080p birleştirme ve MP3/WAV dönüşümü etkin).",
-            "FFmpeg kurulamadı. Linux/Pardus'ta 'sudo apt install ffmpeg', Windows'ta internet bağlantısını kontrol edin.");
+            RunInstaller(psi, "FFmpeg", () => !string.IsNullOrEmpty(LocateFfmpeg()),
+                "FFmpeg başarıyla kuruldu (1080p birleştirme ve MP3/WAV dönüşümü etkin).",
+                "FFmpeg kurulamadı. Linux/Pardus'ta 'sudo apt install ffmpeg', Windows'ta internet bağlantısını kontrol edin.");
+        }
+        catch
+        {
+            EndOperation(null);
+            throw;
+        }
     }
 
     private void RunInstaller(ProcessStartInfo psi, string name, Func<bool> verify, string okMsg, string failMsg)
@@ -649,7 +752,8 @@ public class MediaDownloadEngine : IDisposable
                 proc.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) LogLine?.Invoke(e.Data); };
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
-                await proc.WaitForExitAsync();
+                await proc.WaitForExitAsync().ConfigureAwait(false);
+                proc.WaitForExit();
                 int code = proc.ExitCode;
                 bool ok = code == 0 && verify();
                 ToolInstallFinished?.Invoke(ok, name, ok ? okMsg : failMsg);
@@ -660,10 +764,7 @@ public class MediaDownloadEngine : IDisposable
             }
             finally
             {
-                lock (_procLock)
-                {
-                    if (ReferenceEquals(_activeProc, proc)) _activeProc = null;
-                }
+                EndOperation(proc);
                 try { proc?.Dispose(); } catch { }
             }
         });
@@ -677,5 +778,14 @@ public class MediaDownloadEngine : IDisposable
         try { if (proc is not null && !proc.HasExited) proc.Kill(true); } catch { }
     }
 
-    public void Dispose() => CancelCurrent();
+    public void Dispose()
+    {
+        lock (_procLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
+        CancelCurrent();
+        GC.SuppressFinalize(this);
+    }
 }

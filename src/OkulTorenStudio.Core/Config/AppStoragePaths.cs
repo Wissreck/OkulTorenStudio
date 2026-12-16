@@ -1,12 +1,13 @@
 using System.Text;
 using System.Text.Json;
+using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Models;
 
 namespace OkulTorenStudio.Core.Config;
 
 public static class AppStoragePaths
 {
-    private static readonly string[] BackupConfigFiles =
+    internal static readonly string[] BackupConfigFiles =
     {
         "school_profile.json",
         "app_settings.json",
@@ -186,17 +187,8 @@ public static class AppStoragePaths
 
     public static void WriteJsonAtomic<T>(string path, T value)
     {
-        var fullPath = Path.GetFullPath(path);
-        var dir = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var tempPath = fullPath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
         var json = JsonSerializer.Serialize(value, StudioJsonOptions.Default);
-        File.WriteAllText(tempPath, json, new UTF8Encoding(false));
-        File.Move(tempPath, fullPath, overwrite: true);
+        AtomicFileWriter.WriteTextAtomic(path, json);
     }
 
     public static T ReadJsonOrDefault<T>(string path, Func<T> fallback)
@@ -208,6 +200,20 @@ public static class AppStoragePaths
                 var json = File.ReadAllText(path, Encoding.UTF8);
                 var parsed = JsonSerializer.Deserialize<T>(json, StudioJsonOptions.Default);
                 if (parsed is not null) return parsed;
+            }
+        }
+        catch (JsonException)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var backupPath = $"{path}.corrupt.{DateTime.Now:yyyyMMdd_HHmmss}";
+                    File.Copy(path, backupPath, overwrite: true);
+                }
+            }
+            catch
+            {
             }
         }
         catch

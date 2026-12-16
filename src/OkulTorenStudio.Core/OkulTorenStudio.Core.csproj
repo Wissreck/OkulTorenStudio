@@ -1,10 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <Version>2.12.0</Version>
     <AssemblyName>OkulTorenStudio.Core</AssemblyName>
     <RootNamespace>OkulTorenStudio.Core</RootNamespace>
   </PropertyGroup>
@@ -13,7 +9,11 @@
     <PackageReference Include="LibVLCSharp" Version="3.9.6" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="SkiaSharp" Version="2.88.9" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.9" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="2.88.9" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OkulTorenStudio.Tests" />
   </ItemGroup>
 
 </Project>

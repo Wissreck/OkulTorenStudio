@@ -37,7 +37,7 @@ public static class PptxHandler
             if (presEntry is not null)
             {
                 using var ps = presEntry.Open();
-                var pDoc = XDocument.Load(ps);
+                var pDoc = OpenXmlHelper.LoadSafeXml(ps);
                 var sldSz = pDoc.Descendants().FirstOrDefault(x => x.Name.LocalName == "sldSz");
                 if (sldSz is not null)
                 {
@@ -89,7 +89,7 @@ public static class PptxHandler
                 if (relsEntry is not null)
                 {
                     using var rs = relsEntry.Open();
-                    var rDoc = XDocument.Load(rs);
+                    var rDoc = OpenXmlHelper.LoadSafeXml(rs);
                     foreach (var rel in rDoc.Descendants().Where(x => x.Name.LocalName == "Relationship"))
                     {
                         var id = rel.Attribute("Id")?.Value;
@@ -112,7 +112,7 @@ public static class PptxHandler
                 }
 
                 using var ss = entry.Open();
-                var doc = XDocument.Load(ss);
+                var doc = OpenXmlHelper.LoadSafeXml(ss);
 
                 // Background fill (solid or linear gradient)
                 var bgPr = doc.Descendants().FirstOrDefault(x => x.Name.LocalName == "bgPr");
@@ -193,14 +193,11 @@ public static class PptxHandler
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(filePath);
-            var dir = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-            var tempPath = fullPath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write))
-            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            AtomicFileWriter.WriteWithTempFile(filePath, tempPath =>
             {
+                using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write);
+                using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+
                 double firstW = Math.Max(1.0, slides[0].Width);
                 double firstH = Math.Max(1.0, slides[0].Height);
                 long cx, cy;
@@ -219,15 +216,15 @@ public static class PptxHandler
                 }
 
                 // Base OOXML Theme, SlideMaster, and SlideLayout
-                WriteZipText(zip, "ppt/theme/theme1.xml", BuildDefaultThemeXml());
-                WriteZipText(zip, "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                OpenXmlHelper.WriteZipText(zip, "ppt/theme/theme1.xml", BuildDefaultThemeXml());
+                OpenXmlHelper.WriteZipText(zip, "ppt/slideMasters/_rels/slideMaster1.xml.rels",
                     """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>""");
-                WriteZipText(zip, "ppt/slideMasters/slideMaster1.xml", BuildDefaultSlideMasterXml());
-                WriteZipText(zip, "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+                OpenXmlHelper.WriteZipText(zip, "ppt/slideMasters/slideMaster1.xml", BuildDefaultSlideMasterXml());
+                OpenXmlHelper.WriteZipText(zip, "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
                     """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>""");
-                WriteZipText(zip, "ppt/slideLayouts/slideLayout1.xml", BuildDefaultSlideLayoutXml());
+                OpenXmlHelper.WriteZipText(zip, "ppt/slideLayouts/slideLayout1.xml", BuildDefaultSlideLayoutXml());
 
-                WriteZipText(zip, "_rels/.rels",
+                OpenXmlHelper.WriteZipText(zip, "_rels/.rels",
                     """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>""");
 
                 var presRels = new StringBuilder();
@@ -242,7 +239,7 @@ public static class PptxHandler
                     sldIdLst.Append($"""<p:sldId id="{255 + i}" r:id="rId{i}"/>""");
                 }
                 presRels.Append("</Relationships>");
-                WriteZipText(zip, "ppt/_rels/presentation.xml.rels", presRels.ToString());
+                OpenXmlHelper.WriteZipText(zip, "ppt/_rels/presentation.xml.rels", presRels.ToString());
 
                 var presXml =
                     $"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
@@ -250,7 +247,7 @@ public static class PptxHandler
                     $"""<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdMaster"/></p:sldMasterIdLst>""" +
                     $"""<p:sldIdLst>{sldIdLst}</p:sldIdLst>""" +
                     $"""<p:sldSz cx="{cx}" cy="{cy}"/><p:notesSz cx="{cy}" cy="{cx}"/></p:presentation>""";
-                WriteZipText(zip, "ppt/presentation.xml", presXml);
+                OpenXmlHelper.WriteZipText(zip, "ppt/presentation.xml", presXml);
 
                 var notesOverrides = new StringBuilder();
                 int imgCounter = 0;
@@ -296,7 +293,7 @@ public static class PptxHandler
                                 using (var ms = entry.Open()) ms.Write(bytes, 0, bytes.Length);
                                 var rId = $"rId{relId++}";
                                 slideRels.Append($"""<Relationship Id="{rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/{mediaName}"/>""");
-                                spTree.Append($"""<p:pic><p:nvPicPr><p:cNvPr id="{shapeId++}" name="{EscapeXml(el.Name)}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="{rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm{rotAttr}><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>""");
+                                spTree.Append($"""<p:pic><p:nvPicPr><p:cNvPr id="{shapeId++}" name="{OpenXmlHelper.EscapeXml(el.Name)}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="{rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm{rotAttr}><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>""");
                             }
                             catch { }
                         }
@@ -338,11 +335,11 @@ public static class PptxHandler
                             var lines = (el.Text ?? string.Empty).Replace("\r\n", "\n").Split('\n');
                             foreach (var line in lines)
                             {
-                                paragraphs.Append($"""<a:p><a:pPr algn="{alignAttr}"/><a:r><a:rPr lang="tr-TR" sz="{fontSz}"{boldAttr}{italAttr}{underAttr}><a:solidFill><a:srgbClr val="{textHex}"/></a:solidFill></a:rPr><a:t>{EscapeXml(line)}</a:t></a:r></a:p>""");
+                                paragraphs.Append($"""<a:p><a:pPr algn="{alignAttr}"/><a:r><a:rPr lang="tr-TR" sz="{fontSz}"{boldAttr}{italAttr}{underAttr}><a:solidFill><a:srgbClr val="{textHex}"/></a:solidFill></a:rPr><a:t>{OpenXmlHelper.EscapeXml(line)}</a:t></a:r></a:p>""");
                             }
 
                             var anchorAttr = el.Type == ElementType.Shape ? " anchor=\"ctr\"" : string.Empty;
-                            spTree.Append($"""<p:sp><p:nvSpPr><p:cNvPr id="{shapeId++}" name="{EscapeXml(el.Name)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm{rotAttr}><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="{prst}"><a:avLst/></a:prstGeom>{fillXml}{lnXml}</p:spPr><p:txBody><a:bodyPr wrap="square"{anchorAttr}/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>""");
+                            spTree.Append($"""<p:sp><p:nvSpPr><p:cNvPr id="{shapeId++}" name="{OpenXmlHelper.EscapeXml(el.Name)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm{rotAttr}><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="{prst}"><a:avLst/></a:prstGeom>{fillXml}{lnXml}</p:spPr><p:txBody><a:bodyPr wrap="square"{anchorAttr}/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>""");
                         }
                     }
 
@@ -353,13 +350,13 @@ public static class PptxHandler
                         slideRels.Append($"""<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{nNum}.xml"/>""");
                         notesOverrides.Append($"""<Override PartName="/ppt/notesSlides/notesSlide{nNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>""");
 
-                        WriteZipText(zip, $"ppt/notesSlides/_rels/notesSlide{nNum}.xml.rels",
+                        OpenXmlHelper.WriteZipText(zip, $"ppt/notesSlides/_rels/notesSlide{nNum}.xml.rels",
                             $"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide{nNum}.xml"/></Relationships>""");
-                        WriteZipText(zip, $"ppt/notesSlides/notesSlide{nNum}.xml", BuildNotesSlideXml(s.SpeakerNotes));
+                        OpenXmlHelper.WriteZipText(zip, $"ppt/notesSlides/notesSlide{nNum}.xml", BuildNotesSlideXml(s.SpeakerNotes));
                     }
 
                     slideRels.Append("</Relationships>");
-                    WriteZipText(zip, $"ppt/slides/_rels/slide{i + 1}.xml.rels", slideRels.ToString());
+                    OpenXmlHelper.WriteZipText(zip, $"ppt/slides/_rels/slide{i + 1}.xml.rels", slideRels.ToString());
 
                     var c1Hex = HexRgb(s.Background.PrimaryColor) ?? "FFFFFF";
                     string bgXml;
@@ -387,7 +384,7 @@ public static class PptxHandler
                     }
 
                     var slideXml = $"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>{bgXml}<p:spTree>{spTree}</p:spTree></p:cSld></p:sld>""";
-                    WriteZipText(zip, $"ppt/slides/slide{i + 1}.xml", slideXml);
+                    OpenXmlHelper.WriteZipText(zip, $"ppt/slides/slide{i + 1}.xml", slideXml);
                 }
 
                 // Write [Content_Types].xml after knowing which notesSlides exist
@@ -411,10 +408,8 @@ public static class PptxHandler
                 }
                 ct.Append(notesOverrides);
                 ct.Append("</Types>");
-                WriteZipText(zip, "[Content_Types].xml", ct.ToString());
-            }
-
-            File.Move(tempPath, fullPath, overwrite: true);
+                OpenXmlHelper.WriteZipText(zip, "[Content_Types].xml", ct.ToString());
+            });
             return true;
         }
         catch (Exception ex)
@@ -452,14 +447,14 @@ public static class PptxHandler
             {
                 var text = c < rows[r].Count ? rows[r][c] : string.Empty;
                 trXml.Append(
-                    $"""<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="tr-TR" sz="{fontSz}"{boldAttr}><a:solidFill><a:srgbClr val="{textHex}"/></a:solidFill></a:rPr><a:t>{EscapeXml(text)}</a:t></a:r></a:p></a:txBody>""" +
+                    $"""<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="tr-TR" sz="{fontSz}"{boldAttr}><a:solidFill><a:srgbClr val="{textHex}"/></a:solidFill></a:rPr><a:t>{OpenXmlHelper.EscapeXml(text)}</a:t></a:r></a:p></a:txBody>""" +
                     $"""<a:tcPr anchor="ctr"><a:lnL w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnL><a:lnR w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnR><a:lnT w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnT><a:lnB w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="{rowBg}"/></a:solidFill></a:tcPr></a:tc>""");
             }
             trXml.Append("</a:tr>");
         }
 
         return
-            $"""<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{shapeId}" name="{EscapeXml(el.Name)}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>""" +
+            $"""<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{shapeId}" name="{OpenXmlHelper.EscapeXml(el.Name)}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>""" +
             $"""<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></p:xfrm>""" +
             $"""<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>{gridCols}</a:tblGrid>{trXml}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>""";
     }
@@ -469,7 +464,7 @@ public static class PptxHandler
         var paras = new StringBuilder();
         foreach (var line in notesText.Replace("\r\n", "\n").Split('\n'))
         {
-            paras.Append($"""<a:p><a:r><a:rPr lang="tr-TR"/><a:t>{EscapeXml(line)}</a:t></a:r></a:p>""");
+            paras.Append($"""<a:p><a:r><a:rPr lang="tr-TR"/><a:t>{OpenXmlHelper.EscapeXml(line)}</a:t></a:r></a:p>""");
         }
         return
             $"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
@@ -479,17 +474,35 @@ public static class PptxHandler
             $"""</p:spTree></p:cSld></p:notes>""";
     }
 
+    private static string NormalizePptRelTarget(string target)
+    {
+        var norm = target.Replace("../", "ppt/", StringComparison.Ordinal).TrimStart('/');
+        if (!norm.StartsWith("ppt/", StringComparison.OrdinalIgnoreCase))
+            norm = "ppt/slides/" + norm;
+        return norm;
+    }
+
+    private static void ParseXfrm(XElement? xfrm, double scaleX, double scaleY, ref double x, ref double y, ref double w, ref double h, ref double rot)
+    {
+        if (xfrm is null) return;
+        var off = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "off");
+        var ext = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "ext");
+        if (double.TryParse(off?.Attribute("x")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ox)) x = ox * scaleX;
+        if (double.TryParse(off?.Attribute("y")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var oy)) y = oy * scaleY;
+        if (double.TryParse(ext?.Attribute("cx")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecx) && ecx > 0) w = ecx * scaleX;
+        if (double.TryParse(ext?.Attribute("cy")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecy) && ecy > 0) h = ecy * scaleY;
+        if (double.TryParse(xfrm.Attribute("rot")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var rVal)) rot = rVal / 60000.0;
+    }
+
     private static string ReadNotesText(ZipArchive zip, string target)
     {
         try
         {
-            var norm = target.Replace("../", "ppt/", StringComparison.Ordinal).TrimStart('/');
-            if (!norm.StartsWith("ppt/", StringComparison.OrdinalIgnoreCase))
-                norm = "ppt/slides/" + norm;
+            var norm = NormalizePptRelTarget(target);
             var entry = zip.GetEntry(norm);
             if (entry is null) return string.Empty;
             using var s = entry.Open();
-            var doc = XDocument.Load(s);
+            var doc = OpenXmlHelper.LoadSafeXml(s);
             var sb = new StringBuilder();
             foreach (var p in doc.Descendants().Where(x => x.Name.LocalName == "p"))
             {
@@ -509,18 +522,8 @@ public static class PptxHandler
 
     private static CanvasElementData? ParseShapeOrText(XElement sp, double scaleX, double scaleY, int z)
     {
-        var xfrm = sp.Descendants().FirstOrDefault(x => x.Name.LocalName == "xfrm");
         double x = 120, y = 120, w = 800, h = 160, rot = 0;
-        if (xfrm is not null)
-        {
-            var off = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "off");
-            var ext = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "ext");
-            if (double.TryParse(off?.Attribute("x")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ox)) x = ox * scaleX;
-            if (double.TryParse(off?.Attribute("y")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var oy)) y = oy * scaleY;
-            if (double.TryParse(ext?.Attribute("cx")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecx) && ecx > 0) w = ecx * scaleX;
-            if (double.TryParse(ext?.Attribute("cy")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecy) && ecy > 0) h = ecy * scaleY;
-            if (double.TryParse(xfrm.Attribute("rot")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var rVal)) rot = rVal / 60000.0;
-        }
+        ParseXfrm(sp.Descendants().FirstOrDefault(n => n.Name.LocalName == "xfrm"), scaleX, scaleY, ref x, ref y, ref w, ref h, ref rot);
 
         var paragraphs = sp.Descendants().Where(n => n.Name.LocalName == "p").ToList();
         var sb = new StringBuilder();
@@ -577,11 +580,11 @@ public static class PptxHandler
         var text = sb.ToString().Trim();
         if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(fillRgb) && string.IsNullOrEmpty(strokeRgb)) return null;
 
-        bool isShape = !string.IsNullOrEmpty(fillRgb) || !string.IsNullOrEmpty(strokeRgb) || shapeKind != ShapeKind.Rectangle;
+        bool isShapeElement = string.IsNullOrEmpty(text) || !string.IsNullOrEmpty(fillRgb) || shapeKind != ShapeKind.Rectangle;
         return new CanvasElementData
         {
             Name = string.IsNullOrEmpty(text) ? PagePresetHelper.GetShapeDisplayName(shapeKind) : "Metin",
-            Type = isShape && string.IsNullOrEmpty(text) || (!string.IsNullOrEmpty(fillRgb) || shapeKind != ShapeKind.Rectangle) ? ElementType.Shape : ElementType.Text,
+            Type = isShapeElement ? ElementType.Shape : ElementType.Text,
             ShapeKind = shapeKind,
             X = x,
             Y = y,
@@ -608,10 +611,7 @@ public static class PptxHandler
         var embedId = blip?.Attributes().FirstOrDefault(a => a.Name.LocalName == "embed")?.Value;
         if (string.IsNullOrEmpty(embedId) || !rels.TryGetValue(embedId, out var relInfo)) return null;
 
-        var normTarget = relInfo.Target.Replace("../", "ppt/", StringComparison.Ordinal).TrimStart('/');
-        if (!normTarget.StartsWith("ppt/", StringComparison.OrdinalIgnoreCase))
-            normTarget = "ppt/slides/" + normTarget;
-
+        var normTarget = NormalizePptRelTarget(relInfo.Target);
         var mediaEntry = zip.GetEntry(normTarget);
         if (mediaEntry is null) return null;
 
@@ -619,17 +619,7 @@ public static class PptxHandler
         using (var es = mediaEntry.Open()) es.CopyTo(ms);
 
         double x = 160, y = 160, w = 640, h = 420, rot = 0;
-        var xfrm = pic.Descendants().FirstOrDefault(n => n.Name.LocalName == "xfrm");
-        if (xfrm is not null)
-        {
-            var off = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "off");
-            var ext = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "ext");
-            if (double.TryParse(off?.Attribute("x")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ox)) x = ox * scaleX;
-            if (double.TryParse(off?.Attribute("y")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var oy)) y = oy * scaleY;
-            if (double.TryParse(ext?.Attribute("cx")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecx) && ecx > 0) w = ecx * scaleX;
-            if (double.TryParse(ext?.Attribute("cy")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecy) && ecy > 0) h = ecy * scaleY;
-            if (double.TryParse(xfrm.Attribute("rot")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var rVal)) rot = rVal / 60000.0;
-        }
+        ParseXfrm(pic.Descendants().FirstOrDefault(n => n.Name.LocalName == "xfrm"), scaleX, scaleY, ref x, ref y, ref w, ref h, ref rot);
 
         return new CanvasElementData
         {
@@ -650,17 +640,8 @@ public static class PptxHandler
         var tbl = gf.Descendants().FirstOrDefault(n => n.Name.LocalName == "tbl");
         if (tbl is null) return null;
 
-        double x = 120, y = 200, w = 1200, h = 500;
-        var xfrm = gf.Elements().FirstOrDefault(e => e.Name.LocalName == "xfrm");
-        if (xfrm is not null)
-        {
-            var off = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "off");
-            var ext = xfrm.Elements().FirstOrDefault(e => e.Name.LocalName == "ext");
-            if (double.TryParse(off?.Attribute("x")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ox)) x = ox * scaleX;
-            if (double.TryParse(off?.Attribute("y")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var oy)) y = oy * scaleY;
-            if (double.TryParse(ext?.Attribute("cx")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecx) && ecx > 0) w = ecx * scaleX;
-            if (double.TryParse(ext?.Attribute("cy")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ecy) && ecy > 0) h = ecy * scaleY;
-        }
+        double x = 120, y = 200, w = 1200, h = 500, rot = 0;
+        ParseXfrm(gf.Elements().FirstOrDefault(e => e.Name.LocalName == "xfrm"), scaleX, scaleY, ref x, ref y, ref w, ref h, ref rot);
 
         var cells = new List<List<string>>();
         string? hdrHex = null;
@@ -743,32 +724,6 @@ public static class PptxHandler
         return int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
     }
 
-    private static void WriteZipText(ZipArchive zip, string path, string content)
-    {
-        var entry = zip.CreateEntry(path, CompressionLevel.Fastest);
-        using var sw = new StreamWriter(entry.Open(), new UTF8Encoding(false));
-        sw.Write(content);
-    }
-
-    private static string EscapeXml(string? value)
-    {
-        if (string.IsNullOrEmpty(value)) return string.Empty;
-        var sb = new StringBuilder(value.Length);
-        foreach (char ch in value)
-        {
-            if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') continue;
-            switch (ch)
-            {
-                case '&': sb.Append("&amp;"); break;
-                case '<': sb.Append("&lt;"); break;
-                case '>': sb.Append("&gt;"); break;
-                case '"': sb.Append("&quot;"); break;
-                default: sb.Append(ch); break;
-            }
-        }
-        return sb.ToString();
-    }
-
     private static string? HexRgb(string? hex)
     {
         if (string.IsNullOrWhiteSpace(hex)) return null;
@@ -783,7 +738,7 @@ public static class PptxHandler
 
     private static string BuildDefaultThemeXml() =>
         """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
-        """<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="OkulToren Theme"><a:themeElements>""" +
+        """<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Okul Stüdyo Theme"><a:themeElements>""" +
         """<a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1E293B"/></a:dk2><a:lt2><a:srgbClr val="F8FAFC"/></a:lt2><a:accent1><a:srgbClr val="2563EB"/></a:accent1><a:accent2><a:srgbClr val="DC2626"/></a:accent2><a:accent3><a:srgbClr val="059669"/></a:accent3><a:accent4><a:srgbClr val="D97706"/></a:accent4><a:accent5><a:srgbClr val="7C3AED"/></a:accent5><a:accent6><a:srgbClr val="0284C7"/></a:accent6><a:hlink><a:srgbClr val="2563EB"/></a:hlink><a:folHlink><a:srgbClr val="6D28D9"/></a:folHlink></a:clrScheme>""" +
         """<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>""" +
         """<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>""" +

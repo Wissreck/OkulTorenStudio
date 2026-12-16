@@ -1,6 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -163,7 +161,13 @@ public class MediaDownloaderView : UserControl, IDisposable
             var picked = await UiHelpers.PickFolderAsync(this, "Kayıt Klasörü Seç");
             if (!string.IsNullOrEmpty(picked)) _outDirBox.Text = picked;
         });
-        var btnOpenDir = UiHelpers.MakeButton("Klasörü Aç", null, () => OpenPathInShell(_outDirBox.Text ?? ""));
+        var btnOpenDir = UiHelpers.MakeButton("Klasörü Aç", null, () =>
+        {
+            var d = _outDirBox.Text;
+            if (string.IsNullOrWhiteSpace(d)) return;
+            try { Directory.CreateDirectory(d); } catch { }
+            UiHelpers.OpenInShell(d);
+        });
         Grid.SetColumn(_outDirBox, 0);
         Grid.SetColumn(btnBrowse, 1);
         Grid.SetColumn(btnOpenDir, 2);
@@ -216,10 +220,10 @@ public class MediaDownloaderView : UserControl, IDisposable
         var bellMenu = new ContextMenu();
         bellMenu.ItemsSource = new Control[]
         {
-            MakeMenuItem("Öğrenci Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "entry"); }),
-            MakeMenuItem("Öğretmen Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "teacher"); }),
-            MakeMenuItem("Çıkış / Teneffüs Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "exit"); }),
-            MakeMenuItem("Özel Zil / Duyuru Olarak Ekle", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "special"); })
+            UiHelpers.MakeMenuItem("Öğrenci Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "entry"); }),
+            UiHelpers.MakeMenuItem("Öğretmen Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "teacher"); }),
+            UiHelpers.MakeMenuItem("Çıkış / Teneffüs Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "exit"); }),
+            UiHelpers.MakeMenuItem("Özel Zil / Duyuru Olarak Ekle", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "special"); })
         };
         btnSendBell.Click += (_, _) => bellMenu.Open(btnSendBell);
 
@@ -239,15 +243,13 @@ public class MediaDownloaderView : UserControl, IDisposable
                 btnSendBell,
                 UiHelpers.MakeButton("Klasörde Göster", null, () =>
                 {
-                    if (_downloadedPaths.Count > 0)
+                    var targetDir = _downloadedPaths.Count > 0
+                        ? Path.GetDirectoryName(_downloadedPaths[histList.SelectedIndex >= 0 && histList.SelectedIndex < _downloadedPaths.Count ? histList.SelectedIndex : 0])
+                        : _outDirBox.Text;
+                    if (!string.IsNullOrWhiteSpace(targetDir))
                     {
-                        int idx = histList.SelectedIndex >= 0 && histList.SelectedIndex < _downloadedPaths.Count ? histList.SelectedIndex : 0;
-                        var dir = Path.GetDirectoryName(_downloadedPaths[idx]);
-                        if (!string.IsNullOrEmpty(dir)) OpenPathInShell(dir);
-                    }
-                    else
-                    {
-                        OpenPathInShell(_outDirBox.Text ?? "");
+                        try { Directory.CreateDirectory(targetDir); } catch { }
+                        UiHelpers.OpenInShell(targetDir);
                     }
                 })
             }
@@ -324,13 +326,6 @@ public class MediaDownloaderView : UserControl, IDisposable
         RefreshStatus();
     }
 
-    private static MenuItem MakeMenuItem(string header, Action act)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => act();
-        return mi;
-    }
-
     private void RefreshStatus()
     {
         bool hasYt = !string.IsNullOrEmpty(MediaDownloadEngine.LocateYtDlp());
@@ -359,7 +354,7 @@ public class MediaDownloaderView : UserControl, IDisposable
         _infoLabel.Text = "Video bilgisi getiriliyor...";
         try
         {
-            var res = await _engine.FetchInfoAsync(url);
+            var res = await MediaDownloadEngine.FetchInfoAsync(url);
             _infoLabel.Text = res.Ok
                 ? $"✓ {res.Title} ({res.Duration}) — {res.Uploader}"
                 : "Bilgi alınamadı: " + res.Error;
@@ -432,33 +427,10 @@ public class MediaDownloaderView : UserControl, IDisposable
 
     private bool _disposed;
 
-    private static void OpenPathInShell(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return;
-        try
-        {
-            Directory.CreateDirectory(path);
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
-                var psi = new ProcessStartInfo("open") { UseShellExecute = false };
-                psi.ArgumentList.Add(path);
-                Process.Start(psi);
-            }
-            else
-            {
-                var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
-                psi.ArgumentList.Add(path);
-                Process.Start(psi);
-            }
-        }
-        catch { }
-    }
-
     public void Dispose()
     {
         _disposed = true;
         _engine.Dispose();
+        GC.SuppressFinalize(this);
     }
 }

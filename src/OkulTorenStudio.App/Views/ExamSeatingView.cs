@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -27,7 +28,9 @@ public class ExamSeatingView : UserControl, IDisposable
     private bool _previewClassRoutingMode;
     private bool _suppressUiEvents;
     private bool _isSolving;
+    private bool _previewDirty;
     private bool _disposed;
+    private readonly TabControl _tabs = new() { Margin = new Thickness(0, 8, 0, 0) };
 
     private readonly HarmonicDotLoader _solveLoader = new()
     {
@@ -63,7 +66,7 @@ public class ExamSeatingView : UserControl, IDisposable
     private readonly TextBox _addNoBox = new() { Watermark = "Okul No", Width = 88 };
     private readonly TextBox _addNameBox = new() { Watermark = "Adı Soyadı", Width = 180 };
     private readonly TextBox _addClsBox = new() { Watermark = "Şube (9-A)", Width = 96 };
-    private readonly StackPanel _studentsHost = new() { Spacing = 4 };
+    private readonly ListBox _studentsListBox = new() { MinHeight = 0, ClipToBounds = true };
     private readonly TextBlock _studentListCountLbl = new() { FontSize = 12 };
 
     // Tab 3: Interactive Irregular Classroom Map
@@ -120,10 +123,10 @@ public class ExamSeatingView : UserControl, IDisposable
         };
 
         var fileFlyout = new MenuFlyout();
-        fileFlyout.Items.Add(MakeMenuItem("Proje Aç (.sinavproj)...", () => _ = OpenProjectAsync()));
-        fileFlyout.Items.Add(MakeMenuItem("Proje Kaydet (.sinavproj)...", () => _ = SaveProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Aç (.sinavproj)...", () => _ = OpenProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Kaydet (.sinavproj)...", () => _ = SaveProjectAsync()));
         fileFlyout.Items.Add(new Separator());
-        fileFlyout.Items.Add(MakeMenuItem("Örnek Öğretmen Derslikli Veri Yükle", () =>
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Örnek Öğretmen Derslikli Veri Yükle", () =>
         {
             _dataset = ExamSeatingDataset.CreateSample();
             SyncAllFromDataset();
@@ -152,17 +155,21 @@ public class ExamSeatingView : UserControl, IDisposable
         Grid.SetRow(_statusBanner, 1);
         root.Children.Add(_statusBanner);
 
-        var tabs = new TabControl { Margin = new Thickness(0, 8, 0, 0) };
-        tabs.Items.Add(new TabItem { Header = "🏫 Öğretmen Sınıfları & Düzen", Content = BuildHallsMetaTab() });
-        tabs.Items.Add(new TabItem { Header = "🎓 Sınıf / Öğrenci Listeleri", Content = BuildStudentsTab() });
-        tabs.Items.Add(new TabItem { Header = "🦋 Derslik Oturma Krokisi", Content = BuildInteractiveMapTab() });
-        tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
-        tabs.SelectionChanged += (_, _) =>
+        _tabs.Items.Add(new TabItem { Header = "🏫 Öğretmen Sınıfları & Düzen", Content = BuildHallsMetaTab() });
+        _tabs.Items.Add(new TabItem { Header = "🎓 Sınıf / Öğrenci Listeleri", Content = BuildStudentsTab() });
+        _tabs.Items.Add(new TabItem { Header = "🦋 Derslik Oturma Krokisi", Content = BuildInteractiveMapTab() });
+        _tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
+        _tabs.SelectionChanged += (_, _) =>
         {
-            if (tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
+            if (_tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
         };
-        Grid.SetRow(tabs, 2);
-        root.Children.Add(tabs);
+        EffectiveViewportChanged += (_, _) =>
+        {
+            if (_previewDirty && _tabs.SelectedIndex == 3 && IsEffectivelyVisible)
+                RefreshLivePreviewBitmap();
+        };
+        Grid.SetRow(_tabs, 2);
+        root.Children.Add(_tabs);
 
         Grid.SetRow(_busyOverlay, 0);
         Grid.SetRowSpan(_busyOverlay, 3);
@@ -172,6 +179,12 @@ public class ExamSeatingView : UserControl, IDisposable
 
         SyncAllFromDataset();
         RunSolve();
+    }
+
+    public void SelectTab(int index)
+    {
+        if (index >= 0 && index < _tabs.ItemCount)
+            _tabs.SelectedIndex = index;
     }
 
     // ─── Tab 1: Exam Meta + Teacher Classrooms & Layout Import ───
@@ -325,19 +338,65 @@ public class ExamSeatingView : UserControl, IDisposable
                 UiHelpers.MakeButton("+ Ekle", "primary", AddSingleStudent))
         };
 
-        var scroll = new ScrollViewer
+        _studentsListBox.Margin = new Thickness(0, 8, 0, 0);
+        _studentsListBox.ItemTemplate = new FuncDataTemplate<ExamStudent>((st, _) =>
         {
-            Margin = new Thickness(0, 8, 0, 0),
-            Content = _studentsHost
-        };
+            if (st is null) return new Border();
+            var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(st.ClassName, null);
+            var clsBadge = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(9, 2),
+                Background = new SolidColorBrush(Color.Parse(bgHex)),
+                Child = new TextBlock
+                {
+                    Text = st.ClassName,
+                    FontSize = 11.5,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = new SolidColorBrush(Color.Parse(accHex))
+                }
+            };
+
+            return new Border
+            {
+                Classes = { "card" },
+                Padding = new Thickness(10, 6),
+                Margin = new Thickness(0, 0, 0, 2),
+                Child = new DockPanel
+                {
+                    Children =
+                    {
+                        UiHelpers.MakeButton("Sil", "ghost", () =>
+                        {
+                            _dataset.Students.Remove(st);
+                            RebuildStudentClassFilter();
+                            RebuildStudentList();
+                            UpdateCapacityBadge();
+                        }).Also(b => { b.Foreground = new SolidColorBrush(Color.Parse("#DC2626")); DockPanel.SetDock(b, Dock.Right); }),
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 12,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Children =
+                            {
+                                new TextBlock { Text = string.IsNullOrWhiteSpace(st.Number) ? "-" : st.Number, Width = 62, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                                clsBadge,
+                                new TextBlock { Text = st.Name, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center }
+                            }
+                        }
+                    }
+                }
+            };
+        });
 
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
         Grid.SetRow(importBar, 0);
         Grid.SetRow(manualBar, 1);
-        Grid.SetRow(scroll, 2);
+        Grid.SetRow(_studentsListBox, 2);
         grid.Children.Add(importBar);
         grid.Children.Add(manualBar);
-        grid.Children.Add(scroll);
+        grid.Children.Add(_studentsListBox);
         return grid;
     }
 
@@ -626,7 +685,6 @@ public class ExamSeatingView : UserControl, IDisposable
 
     private void RebuildStudentList()
     {
-        _studentsHost.Children.Clear();
         var filtered = _dataset.Students.Where(st =>
         {
             if (_studentFilterClass != "ALL" && !string.Equals(st.ClassName, _studentFilterClass, StringComparison.OrdinalIgnoreCase))
@@ -642,62 +700,7 @@ public class ExamSeatingView : UserControl, IDisposable
         }).ToList();
 
         _studentListCountLbl.Text = $"{filtered.Count} / {_dataset.Students.Count} öğrenci gösteriliyor";
-
-        foreach (var st in filtered.Take(250))
-        {
-            var captured = st;
-            var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(st.ClassName, null);
-            var clsBadge = new Border
-            {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(9, 2),
-                Background = new SolidColorBrush(Color.Parse(bgHex)),
-                Child = new TextBlock
-                {
-                    Text = st.ClassName,
-                    FontSize = 11.5,
-                    FontWeight = FontWeight.Bold,
-                    Foreground = new SolidColorBrush(Color.Parse(accHex))
-                }
-            };
-
-            var row = new Border
-            {
-                Classes = { "card" },
-                Padding = new Thickness(10, 6),
-                Child = new DockPanel
-                {
-                    Children =
-                    {
-                        UiHelpers.MakeButton("Sil", "ghost", () =>
-                        {
-                            _dataset.Students.Remove(captured);
-                            RebuildStudentClassFilter();
-                            RebuildStudentList();
-                            UpdateCapacityBadge();
-                        }).Also(b => { b.Foreground = new SolidColorBrush(Color.Parse("#DC2626")); DockPanel.SetDock(b, Dock.Right); }),
-                        new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            Spacing = 12,
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Children =
-                            {
-                                new TextBlock { Text = string.IsNullOrWhiteSpace(st.Number) ? "-" : st.Number, Width = 62, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
-                                clsBadge,
-                                new TextBlock { Text = st.Name, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center }
-                            }
-                        }
-                    }
-                }
-            };
-            _studentsHost.Children.Add(row);
-        }
-
-        if (filtered.Count > 250)
-        {
-            _studentsHost.Children.Add(new TextBlock { Text = $"... ve {filtered.Count - 250} öğrenci daha (arama/filtre ile daraltabilirsiniz).", Classes = { "muted" }, Margin = new Thickness(6) });
-        }
+        _studentsListBox.ItemsSource = filtered;
     }
 
     private void RefreshHallAndClassDropdowns()
@@ -961,6 +964,13 @@ public class ExamSeatingView : UserControl, IDisposable
     private void RefreshLivePreviewBitmap()
     {
         if (_disposed) return;
+        if (_tabs.SelectedIndex != 3 || !IsEffectivelyVisible)
+        {
+            _previewDirty = true;
+            return;
+        }
+        _previewDirty = false;
+
         var profile = SchoolProfileStore.Load();
         int baseW = _previewClassRoutingMode ? 680 : 960;
         int renderW = (int)Math.Clamp(Math.Round(baseW * _previewZoom), 400, 1600);
@@ -1030,13 +1040,8 @@ public class ExamSeatingView : UserControl, IDisposable
         RefreshLivePreviewBitmap();
     }
 
-    private void SetStatusBanner(string msg, bool ok)
-    {
-        _statusText.Text = msg;
-        _statusBanner.Background = new SolidColorBrush(Color.Parse(ok ? "#ECFDF5" : "#FEF2F2"));
-        _statusBanner.BorderBrush = new SolidColorBrush(Color.Parse(ok ? "#6EE7B7" : "#FCA5A5"));
-        _statusText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#065F46" : "#991B1B"));
-    }
+    private void SetStatusBanner(string msg, bool ok) =>
+        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, msg, ok ? StatusBannerKind.Success : StatusBannerKind.Error);
 
     // ─── Bulk / CRUD Helpers ───
 
@@ -1088,7 +1093,7 @@ public class ExamSeatingView : UserControl, IDisposable
     private async Task ImportHallsFromFileAsync()
     {
         var paths = await UiHelpers.PickOpenFilesAsync(this, "Sınıf Düzen Listesi İçe Aktar (PDF / Excel / CSV / TXT)",
-            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+            ("PDF / Excel / CSV / TXT", UiHelpers.TabularImportPatterns));
         if (paths.Count == 0) return;
 
         try
@@ -1211,7 +1216,7 @@ public class ExamSeatingView : UserControl, IDisposable
     private async Task ImportStudentsFromFileAsync()
     {
         var paths = await UiHelpers.PickOpenFilesAsync(this, "Sınıf / Öğrenci Listesi İçe Aktar (PDF / Excel / CSV / TXT)",
-            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+            ("PDF / Excel / CSV / TXT", UiHelpers.TabularImportPatterns));
         if (paths.Count == 0) return;
 
         try
@@ -1342,19 +1347,22 @@ public class ExamSeatingView : UserControl, IDisposable
         SetStatusBanner($"{parsed.Count} öğrenci içe aktarıldı. Kelebek dağıtımını başlatabilirsiniz.", true);
     }
 
+    private static readonly string[] SinavProjPatterns = { "*.sinavproj" };
+
     private async Task OpenProjectAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Sınav Projesi Aç", ("Kelebek Sınav Projesi", new[] { "*.sinavproj" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Sınav Projesi Aç", ("Kelebek Sınav Projesi", SinavProjPatterns));
         if (string.IsNullOrEmpty(path)) return;
-        if (ExamSeatingDataset.LoadFromFile(path, out var loaded, out var err))
+        var res = await Task.Run(() => (Ok: ExamSeatingDataset.LoadFromFile(path, out var loaded, out var err), Loaded: loaded, Err: err));
+        if (res.Ok)
         {
-            _dataset = loaded;
+            _dataset = res.Loaded;
             SyncAllFromDataset();
-            RunSolve();
+            await RunSolveAsync();
         }
         else if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", err);
+            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", res.Err);
         }
     }
 
@@ -1362,54 +1370,46 @@ public class ExamSeatingView : UserControl, IDisposable
     {
         var path = await UiHelpers.PickSaveFileAsync(this, "Sınav Projesi Kaydet", "KelebekSinav.sinavproj", "sinavproj", "Kelebek Sınav Projesi", "*.sinavproj");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = ExamSeatingDataset.SaveToFile(_dataset, path, out var err);
+        var ds = _dataset;
+        var res = await Task.Run(() => (Ok: ExamSeatingDataset.SaveToFile(ds, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Kaydedildi" : "Hata", ok ? $"Proje kaydedildi:\n{path}" : err);
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Kaydedildi" : "Hata", res.Ok ? $"Proje kaydedildi:\n{path}" : res.Err);
         }
     }
 
     private async Task ExportTeacherPlansPdfAsync()
     {
-        if (_result.Assignments.Count == 0) RunSolve();
+        if (_result.Assignments.Count == 0) await RunSolveAsync();
         var path = await UiHelpers.PickSaveFileAsync(this, "Öğretmen Sınıf Düzenleri PDF İndir", "OgretmenSinifDuzenleri.pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = OfficialDocumentPdfRenderer.ExportTeacherClassroomPlansPdf(SchoolProfileStore.Load(), _dataset, _result, path);
+        var profile = SchoolProfileStore.Load();
+        var ds = _dataset;
+        var resObj = _result;
+        var res = await Task.Run(() => (Ok: OfficialDocumentPdfRenderer.ExportTeacherClassroomPlansPdf(profile, ds, resObj, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Öğretmenlere verilecek sınıf düzenleri PDF kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "PDF Oluşturuldu" : "Hata", res.Ok ? $"Öğretmenlere verilecek sınıf düzenleri PDF kaydedildi:\n{path}" : res.Err);
         }
     }
 
     private async Task ExportClassRoutingPdfAsync()
     {
-        if (_result.Assignments.Count == 0) RunSolve();
+        if (_result.Assignments.Count == 0) await RunSolveAsync();
         var path = await UiHelpers.PickSaveFileAsync(this, "Şube Yönlendirme Listeleri PDF İndir", "SubeOgrenciYonlendirmeListeleri.pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = OfficialDocumentPdfRenderer.ExportClassRoutingListsPdf(SchoolProfileStore.Load(), _dataset, _result, path);
+        var profile = SchoolProfileStore.Load();
+        var ds = _dataset;
+        var resObj = _result;
+        var res = await Task.Run(() => (Ok: OfficialDocumentPdfRenderer.ExportClassRoutingListsPdf(profile, ds, resObj, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Şubelere verilecek öğrenci yönlendirme listeleri PDF kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "PDF Oluşturuldu" : "Hata", res.Ok ? $"Şubelere verilecek öğrenci yönlendirme listeleri PDF kaydedildi:\n{path}" : res.Err);
         }
     }
 
-    private static StackPanel MakeLabeled(string label, Control ctrl) => new()
-    {
-        Spacing = 3,
-        Margin = new Thickness(0, 0, 12, 6),
-        Children =
-        {
-            new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" } },
-            ctrl
-        }
-    };
-
-    private static MenuItem MakeMenuItem(string header, Action onClick)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => onClick();
-        return mi;
-    }
+    private static StackPanel MakeLabeled(string label, Control ctrl) =>
+        UiHelpers.MakeLabeled(label, ctrl).Also(p => p.Margin = new Thickness(0, 0, 12, 6));
 
     public void Dispose()
     {
@@ -1418,5 +1418,6 @@ public class ExamSeatingView : UserControl, IDisposable
         _previewImage.Source = null;
         _previewBitmap?.Dispose();
         _previewBitmap = null;
+        GC.SuppressFinalize(this);
     }
 }

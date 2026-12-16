@@ -21,8 +21,7 @@ public sealed record ImportedTimetableTeacher(
 
 public sealed class TimetableImportResult
 {
-    private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
-    private static readonly StringComparer TrIgnoreCase = StringComparer.Create(TrCulture, ignoreCase: true);
+    private static readonly StringComparer TrIgnoreCase = TurkishTextHelper.TrIgnoreCase;
 
     public string DetectedTitle { get; set; } = string.Empty;
     public List<string> Classes { get; } = new();
@@ -99,8 +98,8 @@ public sealed class TimetableImportResult
 
 public static partial class TimetableImportParser
 {
-    private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
-    private static readonly StringComparer TrIgnoreCase = StringComparer.Create(TrCulture, ignoreCase: true);
+    private static readonly CultureInfo TrCulture = TurkishTextHelper.TrCulture;
+    private static readonly StringComparer TrIgnoreCase = TurkishTextHelper.TrIgnoreCase;
 
     private static readonly HashSet<string> PlaceholderTeachers = new(TrIgnoreCase)
     {
@@ -126,16 +125,16 @@ public static partial class TimetableImportParser
         "SOSYAL ETKİNLİK", "SINIF REHBERLİĞİ"
     };
 
-    [GeneratedRegex(@"(?:Sınıf\s*/\s*Şube|Sınıfı?|Şube(?:si)?)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Sınıf\s*(?:Rehber\s*)?Öğretmen|Şube\s*(?:Rehber\s*)?Öğretmen|Rehber\s*Öğretmen|Danışman\s*Öğretmen|Toplam\s*(?:Ders\s*)?Saat))", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?:Sınıf\s*/\s*Şube|Sınıfı?|Şube(?:si)?)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Sınıf\s*(?:Rehber\s*)?Öğretmen|Şube\s*(?:Rehber\s*)?Öğretmen|Rehber\s*Öğretmen|Danışman\s*Öğretmen|Toplam\s*(?:Ders\s*)?Saat))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex ClassLabelRegex();
 
-    [GeneratedRegex(@"(?:Sınıf\s*(?:Rehber\s*)?Öğretmen(?:i)?|Şube\s*(?:Rehber\s*)?Öğretmen(?:i)?|Rehber\s*Öğretmen(?:i)?|Danışman\s*Öğretmen(?:i)?)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Toplam\s*(?:Ders\s*)?Saat))", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?:Sınıf\s*(?:Rehber\s*)?Öğretmen(?:i)?|Şube\s*(?:Rehber\s*)?Öğretmen(?:i)?|Rehber\s*Öğretmen(?:i)?|Danışman\s*Öğretmen(?:i)?)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Toplam\s*(?:Ders\s*)?Saat))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex HomeroomLabelRegex();
 
-    [GeneratedRegex(@"^(?:Öğretmen(?:i|\s+Adı(?:\s+Soyadı)?)?|Öğretmenin\s+Adı)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Branş|Alan|Toplam))", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^(?:Öğretmen(?:i|\s+Adı(?:\s+Soyadı)?)?|Öğretmenin\s+Adı)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Branş|Alan|Toplam))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex TeacherSectionRegex();
 
-    [GeneratedRegex(@"(?:Toplam\s*(?:Ders\s*)?Saat(?:i)?)\s*:\s*(?<val>\d{1,3})", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?:Toplam\s*(?:Ders\s*)?Saat(?:i)?)\s*:\s*(?<val>\d{1,3})", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex DeclaredHoursRegex();
 
     private sealed class HeaderSchema
@@ -280,7 +279,7 @@ public static partial class TimetableImportParser
             }
 
             // 4) Table header detection (supports wrapped headers AND detects non-timetable tables)
-            if (TryDetectHeader(trimmed, nonEmpty, out var newSchema, out bool isNonTimetableHeader))
+            if (TryDetectHeader(trimmed, out var newSchema, out bool isNonTimetableHeader))
             {
                 seenAnySectionOrTable = true;
                 if (isNonTimetableHeader)
@@ -426,7 +425,6 @@ public static partial class TimetableImportParser
 
     private static bool TryDetectHeader(
         string[] trimmed,
-        string[] nonEmpty,
         out HeaderSchema schema,
         out bool isNonTimetableHeader)
     {
@@ -808,12 +806,10 @@ public static partial class TimetableImportParser
             maxClassLoad = Math.Max(maxClassLoad, grp.Sum(x => x.WeeklyHours));
 
         int days = Math.Clamp(suggestedDays, 1, 7);
+        int minHours = Math.Clamp(minSuggestedHoursPerDay, 6, 12);
         int hoursPerDay = maxClassLoad > 0
-            ? Math.Clamp((int)Math.Ceiling(maxClassLoad / (double)days), 6, 12)
-            : Math.Clamp(minSuggestedHoursPerDay, 6, 12);
-        hoursPerDay = Math.Max(hoursPerDay, Math.Clamp(minSuggestedHoursPerDay, 6, 12));
-        if (maxClassLoad > 0 && maxClassLoad <= days * 8)
-            hoursPerDay = 8;
+            ? Math.Clamp((int)Math.Ceiling(maxClassLoad / (double)days), minHours, 12)
+            : minHours;
 
         result.SuggestedNumDays = days;
         result.SuggestedHoursPerDay = hoursPerDay;
@@ -984,12 +980,7 @@ public static partial class TimetableImportParser
     private static string GetCell(string[] row, int idx) =>
         (idx >= 0 && idx < row.Length) ? row[idx].Trim() : string.Empty;
 
-    private static string CollapseSpaces(string? s)
-    {
-        if (string.IsNullOrWhiteSpace(s)) return string.Empty;
-        return Regex.Replace(s.Trim(), @"\s+", " ", RegexOptions.None, TimeSpan.FromMilliseconds(150));
-    }
+    private static string CollapseSpaces(string? s) => TurkishTextHelper.CollapseSpaces(s);
 
-    private static bool IsAllDigits(string? s) =>
-        !string.IsNullOrEmpty(s) && s.All(char.IsDigit);
+    private static bool IsAllDigits(string? s) => TurkishTextHelper.IsAllDigits(s);
 }

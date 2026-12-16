@@ -76,6 +76,8 @@ public class SlideEditorView : UserControl, IDisposable
     private bool _dragSnapshotPushed;
     private bool _snapCenterX;
     private bool _snapCenterY;
+    private bool _dragCanvasDirty;
+    private readonly DispatcherTimer _dragRedrawTimer;
     private TextBox? _inlineEditor;
     private string? _inlineEditElementId;
 
@@ -108,7 +110,9 @@ public class SlideEditorView : UserControl, IDisposable
     private readonly ScrollViewer _viewportScroll;
 
     private readonly StackPanel _filmstripPanel = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
-    private readonly List<Bitmap> _filmstripBitmaps = new();
+    private readonly Dictionary<string, Bitmap> _slideThumbCache = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _dirtySlideThumbs = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string TemplateId, PagePreset Preset, string SchoolName), Bitmap> _templateThumbCache = new();
     private readonly List<Bitmap> _drawerBitmaps = new();
     private readonly Border _notesDrawer;
     private readonly TextBox _notesBox = new()
@@ -266,15 +270,15 @@ public class SlideEditorView : UserControl, IDisposable
         };
 
         var ioFlyout = new MenuFlyout();
-        ioFlyout.Items.Add(MakeMenuItem("Farklı Kaydet (.toren)...", () => SaveProjectAsRequested?.Invoke()));
+        ioFlyout.Items.Add(UiHelpers.MakeMenuItem("Farklı Kaydet (.toren)...", () => SaveProjectAsRequested?.Invoke()));
         ioFlyout.Items.Add(new Separator());
-        ioFlyout.Items.Add(MakeMenuItem("PPTX (PowerPoint) İçe Aktar...", () => _ = ImportPptxAsync()));
-        ioFlyout.Items.Add(MakeMenuItem("PPTX (PowerPoint) Dışa Aktar...", () => _ = ExportPptxAsync()));
+        ioFlyout.Items.Add(UiHelpers.MakeMenuItem("PPTX (PowerPoint) İçe Aktar...", () => _ = ImportPptxAsync()));
+        ioFlyout.Items.Add(UiHelpers.MakeMenuItem("PPTX (PowerPoint) Dışa Aktar...", () => _ = ExportPptxAsync()));
         ioFlyout.Items.Add(new Separator());
-        ioFlyout.Items.Add(MakeMenuItem("PDF Kitapçık Olarak Kaydet...", () => _ = ExportPdfAsync()));
-        ioFlyout.Items.Add(MakeMenuItem("Aktif Slaydı PNG Kaydet...", () => _ = ExportPngAsync()));
+        ioFlyout.Items.Add(UiHelpers.MakeMenuItem("PDF Kitapçık Olarak Kaydet...", () => _ = ExportPdfAsync()));
+        ioFlyout.Items.Add(UiHelpers.MakeMenuItem("Aktif Slaydı PNG Kaydet...", () => _ = ExportPngAsync()));
         ioFlyout.Items.Add(new Separator());
-        ioFlyout.Items.Add(MakeMenuItem("Tören & Sahne Akışına Gönder", () => SendToCeremonyConsoleRequested?.Invoke()));
+        ioFlyout.Items.Add(UiHelpers.MakeMenuItem("Tören & Sahne Akışına Gönder", () => SendToCeremonyConsoleRequested?.Invoke()));
 
         var ioBtn = new Button { Content = "Dosya ▾", Flyout = ioFlyout };
 
@@ -588,6 +592,17 @@ public class SlideEditorView : UserControl, IDisposable
         root.Children.Add(filmstripBorder);
         Content = root;
 
+        _dragRedrawTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _dragRedrawTimer.Tick += (_, _) =>
+        {
+            _dragRedrawTimer.Stop();
+            if (_dragCanvasDirty && !_disposed)
+            {
+                _dragCanvasDirty = false;
+                RefreshCanvas();
+            }
+        };
+
         KeyDown += OnEditorKeyDown;
 
         UpdateZoomLabel();
@@ -624,6 +639,9 @@ public class SlideEditorView : UserControl, IDisposable
         CommitInlineEdit();
         _undoStack.Clear();
         _redoStack.Clear();
+        foreach (var bmp in _slideThumbCache.Values) bmp.Dispose();
+        _slideThumbCache.Clear();
+        _dirtySlideThumbs.Clear();
         _slides = slides is { Count: > 0 }
             ? slides.Select(s => s.Clone()).ToList()
             : new List<SlideData> { SlideData.CreateBlank("Slayt 1", CurrentPagePreset) };
@@ -792,17 +810,23 @@ public class SlideEditorView : UserControl, IDisposable
         });
 
         var profile = SchoolProfileStore.Load();
+        string schoolKey = profile.SchoolName ?? string.Empty;
         foreach (var tpl in SlideTemplateLibrary.GetAvailableTemplates())
         {
-            var previewSlides = SlideTemplateLibrary.BuildTemplate(tpl.Id, CurrentPagePreset, profile);
             var thumb = new Image { Width = 96, Height = 56, Stretch = Stretch.Uniform };
-            if (previewSlides.Count > 0)
+            var cacheKey = (tpl.Id, CurrentPagePreset, schoolKey);
+            if (!_templateThumbCache.TryGetValue(cacheKey, out var cachedThumb))
             {
-                using var skThumb = SlideRenderer.RenderThumbnail(previewSlides[0], 140);
-                var avThumb = UiHelpers.ToAvaloniaBitmap(skThumb);
-                _drawerBitmaps.Add(avThumb);
-                thumb.Source = avThumb;
+                var previewSlides = SlideTemplateLibrary.BuildTemplate(tpl.Id, CurrentPagePreset, profile);
+                if (previewSlides.Count > 0)
+                {
+                    using var skThumb = SlideRenderer.RenderThumbnail(previewSlides[0], 140);
+                    cachedThumb = UiHelpers.ToAvaloniaBitmap(skThumb);
+                    _templateThumbCache[cacheKey] = cachedThumb;
+                }
             }
+            if (cachedThumb is not null)
+                thumb.Source = cachedThumb;
 
             var applyBtn = UiHelpers.MakeButton("Uygula", "primary", () => _ = ApplyTemplateAsync(tpl.Id));
             applyBtn.Padding = new Thickness(10, 4);
@@ -1480,7 +1504,7 @@ public class SlideEditorView : UserControl, IDisposable
         _contextBarHost.Children.Add(delBtn);
     }
 
-    private Button MakeColorPickerButton(string caption, string currentHex, Action<string> onApply)
+    private static Button MakeColorPickerButton(string caption, string currentHex, Action<string> onApply)
     {
         Color previewClr;
         try { previewClr = Color.Parse(currentHex); }
@@ -1544,9 +1568,12 @@ public class SlideEditorView : UserControl, IDisposable
 
     // ─── Interactive Canvas & Inline Editing ───
 
-    private void RefreshCanvas()
+    private void RefreshCanvas(bool invalidateThumb = true)
     {
         var s = ActiveSlide;
+        if (invalidateThumb)
+            _dirtySlideThumbs.Add(s.Id);
+
         int w = Math.Max(160, (int)Math.Round(s.Width * _zoom));
         int h = Math.Max(120, (int)Math.Round(s.Height * _zoom));
 
@@ -1756,18 +1783,30 @@ public class SlideEditorView : UserControl, IDisposable
         }
 
         IsModified = true;
-        RefreshCanvas();
+        RefreshOverlay();
+        _dragCanvasDirty = true;
+        if (!_dragRedrawTimer.IsEnabled)
+            _dragRedrawTimer.Start();
     }
 
     private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (_dragMode != DragMode.None)
         {
+            _dragRedrawTimer.Stop();
             _dragMode = DragMode.None;
             _snapCenterX = false;
             _snapCenterY = false;
             e.Pointer.Capture(null);
-            RefreshOverlay();
+            if (_dragCanvasDirty)
+            {
+                _dragCanvasDirty = false;
+                RefreshCanvas();
+            }
+            else
+            {
+                RefreshOverlay();
+            }
             RefreshFilmstrip();
         }
     }
@@ -1920,8 +1959,14 @@ public class SlideEditorView : UserControl, IDisposable
     private void RefreshFilmstrip()
     {
         _filmstripPanel.Children.Clear();
-        foreach (var bmp in _filmstripBitmaps) bmp.Dispose();
-        _filmstripBitmaps.Clear();
+
+        var liveIds = new HashSet<string>(_slides.Count, StringComparer.Ordinal);
+        foreach (var s in _slides) liveIds.Add(s.Id);
+        foreach (var staleId in _slideThumbCache.Keys.Where(id => !liveIds.Contains(id)).ToList())
+        {
+            if (_slideThumbCache.Remove(staleId, out var staleBmp))
+                staleBmp.Dispose();
+        }
 
         for (int i = 0; i < _slides.Count; i++)
         {
@@ -1929,9 +1974,14 @@ public class SlideEditorView : UserControl, IDisposable
             var s = _slides[i];
             bool active = i == _currentSlideIdx;
 
-            using var skThumb = SlideRenderer.RenderThumbnail(s, 136);
-            var avBmp = UiHelpers.ToAvaloniaBitmap(skThumb);
-            _filmstripBitmaps.Add(avBmp);
+            bool wasDirty = _dirtySlideThumbs.Remove(s.Id);
+            if (!_slideThumbCache.TryGetValue(s.Id, out var avBmp) || wasDirty)
+            {
+                avBmp?.Dispose();
+                using var skThumb = SlideRenderer.RenderThumbnail(s, 136);
+                avBmp = UiHelpers.ToAvaloniaBitmap(skThumb);
+                _slideThumbCache[s.Id] = avBmp;
+            }
 
             var img = new Image { Source = avBmp, Height = 42, Stretch = Stretch.Uniform };
             var numBadge = new Border
@@ -1979,7 +2029,7 @@ public class SlideEditorView : UserControl, IDisposable
                 _currentSlideIdx = idx;
                 _selectedId = null;
                 SyncSlideControls();
-                RefreshCanvas();
+                RefreshCanvas(invalidateThumb: false);
                 RefreshFilmstrip();
                 RebuildContextualToolbar();
                 if (_activeRailTab is RailTab.Background or RailTab.Layers) RebuildDrawer();
@@ -2173,7 +2223,7 @@ public class SlideEditorView : UserControl, IDisposable
 
     private async Task AddImageFromFileAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Görsel Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Görsel Seç", ("Görseller", UiHelpers.ImagePatterns));
         if (string.IsNullOrEmpty(path)) return;
         try
         {
@@ -2185,7 +2235,7 @@ public class SlideEditorView : UserControl, IDisposable
 
     private async Task AddMediaBoxAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Video / Ses Seç", ("Medya Dosyaları", new[] { "*.mp4", "*.mkv", "*.mp3", "*.wav", "*.webm" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Video / Ses Seç", ("Medya Dosyaları", VideoAndAudioBoxPatterns));
         if (string.IsNullOrEmpty(path)) return;
         PushUndoSnapshot();
         var s = ActiveSlide;
@@ -2210,9 +2260,11 @@ public class SlideEditorView : UserControl, IDisposable
         RebuildContextualToolbar();
     }
 
+    private static readonly string[] VideoAndAudioBoxPatterns = { "*.mp4", "*.mkv", "*.mp3", "*.wav", "*.webm" };
+
     private async Task PickBackgroundImageAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Arka Plan Görseli Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.webp" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Arka Plan Görseli Seç", ("Görseller", UiHelpers.BackgroundImagePatterns));
         if (string.IsNullOrEmpty(path)) return;
         PushUndoSnapshot();
         var bytes = await File.ReadAllBytesAsync(path);
@@ -2427,6 +2479,7 @@ public class SlideEditorView : UserControl, IDisposable
         _undoStack.RemoveAt(_undoStack.Count - 1);
         _currentSlideIdx = Math.Clamp(_currentSlideIdx, 0, Math.Max(0, _slides.Count - 1));
         _selectedId = null;
+        foreach (var s in _slides) _dirtySlideThumbs.Add(s.Id);
         SyncSlideControls();
         RefreshCanvas();
         RefreshFilmstrip();
@@ -2444,6 +2497,7 @@ public class SlideEditorView : UserControl, IDisposable
         _redoStack.RemoveAt(_redoStack.Count - 1);
         _currentSlideIdx = Math.Clamp(_currentSlideIdx, 0, Math.Max(0, _slides.Count - 1));
         _selectedId = null;
+        foreach (var s in _slides) _dirtySlideThumbs.Add(s.Id);
         SyncSlideControls();
         RefreshCanvas();
         RefreshFilmstrip();
@@ -2484,7 +2538,7 @@ public class SlideEditorView : UserControl, IDisposable
     {
         _zoom = Math.Clamp(next, 0.12, 1.80);
         UpdateZoomLabel();
-        RefreshCanvas();
+        RefreshCanvas(invalidateThumb: false);
     }
 
     private void FitZoomToViewport(bool keepAutoFit = false)
@@ -2513,15 +2567,16 @@ public class SlideEditorView : UserControl, IDisposable
 
     private async Task ImportPptxAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "PowerPoint Dosyası Aç", ("PowerPoint Sunusu", new[] { "*.pptx" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "PowerPoint Dosyası Aç", ("PowerPoint Sunusu", UiHelpers.PptxOnlyPatterns));
         if (string.IsNullOrEmpty(path)) return;
-        if (PptxHandler.ImportPptx(path, out var slides, out var err))
+        var res = await Task.Run(() => (Ok: PptxHandler.ImportPptx(path, out var slides, out var err), Slides: slides, Err: err));
+        if (res.Ok)
         {
-            SetSlides(slides, markModified: true);
+            SetSlides(res.Slides, markModified: true);
         }
         else if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, "PPTX İçe Aktarma Hatası", err);
+            await UiHelpers.ShowInfoAsync(w, "PPTX İçe Aktarma Hatası", res.Err);
         }
     }
 
@@ -2529,10 +2584,11 @@ public class SlideEditorView : UserControl, IDisposable
     {
         var path = await UiHelpers.PickSaveFileAsync(this, "PowerPoint Olarak Kaydet", BaseTabTitle + ".pptx", "pptx", "PowerPoint Sunusu", "*.pptx");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = PptxHandler.ExportPptx(_slides, path, out var err);
+        var snapshot = ExportSlides();
+        var res = await Task.Run(() => (Ok: PptxHandler.ExportPptx(snapshot, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? $"PowerPoint sunusu kaydedildi:\n{path}" : err);
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Başarılı" : "Hata", res.Ok ? $"PowerPoint sunusu kaydedildi:\n{path}" : res.Err);
         }
     }
 
@@ -2540,10 +2596,11 @@ public class SlideEditorView : UserControl, IDisposable
     {
         var path = await UiHelpers.PickSaveFileAsync(this, "PDF Olarak Kaydet", BaseTabTitle + ".pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = SlideRenderer.ExportSlidesToPdf(_slides, path);
+        var snapshot = ExportSlides();
+        var res = await Task.Run(() => (Ok: SlideRenderer.ExportSlidesToPdf(snapshot, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? $"PDF dışa aktarıldı:\n{path}" : "PDF oluşturulamadı.");
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Başarılı" : "Hata", res.Ok ? $"PDF dışa aktarıldı:\n{path}" : res.Err);
         }
     }
 
@@ -2551,10 +2608,13 @@ public class SlideEditorView : UserControl, IDisposable
     {
         var path = await UiHelpers.PickSaveFileAsync(this, "Aktif Slaydı PNG Kaydet", $"{BaseTabTitle}_Slayt{_currentSlideIdx + 1}.png", "png", "PNG Görsel", "*.png");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = SlideRenderer.ExportSlideToPng(ActiveSlide, path, (int)ActiveSlide.Width, (int)ActiveSlide.Height);
+        var slideSnapshot = ActiveSlide.Clone();
+        int wPx = (int)slideSnapshot.Width;
+        int hPx = (int)slideSnapshot.Height;
+        var res = await Task.Run(() => (Ok: SlideRenderer.ExportSlideToPng(slideSnapshot, path, wPx, hPx, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Başarılı" : "Hata", ok ? $"PNG kaydedildi:\n{path}" : "PNG kaydedilemedi.");
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Başarılı" : "Hata", res.Ok ? $"PNG kaydedildi:\n{path}" : res.Err);
         }
     }
 
@@ -2580,13 +2640,6 @@ public class SlideEditorView : UserControl, IDisposable
         _ => "□"
     };
 
-    private static MenuItem MakeMenuItem(string header, Action onClick)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => onClick();
-        return mi;
-    }
-
     private static Button MakeTinyLayerBtn(string text, Action onClick)
     {
         var btn = UiHelpers.MakeButton(text, "ghost", onClick);
@@ -2599,15 +2652,19 @@ public class SlideEditorView : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _dragRedrawTimer.Stop();
         _canvasImage.Source = null;
         _canvasBitmap?.Dispose();
         _canvasBitmap = null;
         _filmstripPanel.Children.Clear();
         _drawerContent.Children.Clear();
-        foreach (var bmp in _filmstripBitmaps) bmp.Dispose();
-        _filmstripBitmaps.Clear();
+        foreach (var bmp in _slideThumbCache.Values) bmp.Dispose();
+        _slideThumbCache.Clear();
+        foreach (var bmp in _templateThumbCache.Values) bmp.Dispose();
+        _templateThumbCache.Clear();
         foreach (var bmp in _drawerBitmaps) bmp.Dispose();
         _drawerBitmaps.Clear();
+        GC.SuppressFinalize(this);
     }
 }
 
@@ -2636,7 +2693,7 @@ public class PresentationWindow : Window
         _slides = slides is { Count: > 0 } ? slides : new List<SlideData> { SlideData.CreateBlank() };
         _index = Math.Clamp(startIndex, 0, _slides.Count - 1);
 
-        Title = "Sunum Gösterisi — OkulTorenStudio";
+        Title = "Sunum Gösterisi — Okul Stüdyo";
         Background = new SolidColorBrush(Color.Parse("#020617"));
         WindowState = WindowState.FullScreen;
         SystemDecorations = SystemDecorations.None;

@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text;
+using OkulTorenStudio.Core.IO;
 using SkiaSharp;
 
 namespace OkulTorenStudio.Core.Tools;
@@ -17,6 +19,25 @@ public class QrMatrix
 /// </summary>
 public static class QrCodeEncoder
 {
+    private static readonly byte[] PadBytes = { 0xEC, 0x11 };
+    private static readonly byte[] GfExp = new byte[512];
+    private static readonly byte[] GfLog = new byte[256];
+    private static readonly ConcurrentDictionary<int, byte[]> RsGeneratorCache = new();
+
+    static QrCodeEncoder()
+    {
+        int x = 1;
+        for (int i = 0; i < 255; i++)
+        {
+            GfExp[i] = (byte)x;
+            GfLog[x] = (byte)i;
+            x <<= 1;
+            if ((x & 0x100) != 0) x ^= 0x11D;
+        }
+        for (int i = 255; i < 512; i++)
+            GfExp[i] = GfExp[i - 255];
+    }
+
     // (totalCodewords, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data) for ECC-M, Versions 1..10
     private static readonly (int Total, int EcPerBlock, int G1Blocks, int G1Data, int G2Blocks, int G2Data)[] SpecM =
     {
@@ -105,13 +126,12 @@ public static class QrCodeEncoder
             for (int k = 0; k < 8; k++) b = (byte)((b << 1) | (bits[i + k] ? 1 : 0));
             dataBytes.Add(b);
         }
-        byte[] pad = { 0xEC, 0x11 };
         int padIdx = 0;
-        while (dataBytes.Count < dataCodewords) dataBytes.Add(pad[padIdx++ & 1]);
+        while (dataBytes.Count < dataCodewords) dataBytes.Add(PadBytes[padIdx++ & 1]);
 
         // Split into blocks & compute Reed-Solomon EC
-        var dataBlocks = new List<byte[]>();
-        var ecBlocks = new List<byte[]>();
+        var dataBlocks = new List<byte[]>(spec.G1Blocks + spec.G2Blocks);
+        var ecBlocks = new List<byte[]>(spec.G1Blocks + spec.G2Blocks);
         int offset = 0;
         for (int b = 0; b < spec.G1Blocks; b++)
         {
@@ -321,48 +341,42 @@ public static class QrCodeEncoder
         return pen;
     }
 
+    private static byte GfMulFast(byte a, byte b) =>
+        (a == 0 || b == 0) ? (byte)0 : GfExp[GfLog[a] + GfLog[b]];
+
+    private static byte[] GetRsGenerator(int ecCount) =>
+        RsGeneratorCache.GetOrAdd(ecCount, static count =>
+        {
+            var g = new byte[count + 1];
+            g[0] = 1;
+            for (int i = 0; i < count; i++)
+            {
+                byte r = GfExp[i];
+                for (int j = i; j >= 0; j--)
+                    g[j + 1] ^= GfMulFast(g[j], r);
+            }
+            return g;
+        });
+
     private static byte[] ComputeReedSolomon(byte[] data, int ecCount)
     {
-        // Clean polynomial multiplication: gen = prod_{i=0..ecCount-1} (x - 2^i)
-        var g = new List<byte> { 1 };
-        byte r = 1;
-        for (int i = 0; i < ecCount; i++)
-        {
-            var next = new byte[g.Count + 1];
-            for (int j = 0; j < g.Count; j++)
-            {
-                next[j] ^= g[j];
-                next[j + 1] ^= GfMul(g[j], r);
-            }
-            g = next.ToList();
-            r = GfMul(r, 2);
-        }
-
+        var g = GetRsGenerator(ecCount);
         var rem = new byte[ecCount];
         foreach (byte b in data)
         {
             byte factor = (byte)(b ^ rem[0]);
             Array.Copy(rem, 1, rem, 0, ecCount - 1);
             rem[ecCount - 1] = 0;
+            if (factor == 0) continue;
+            int logFactor = GfLog[factor];
             for (int j = 0; j < ecCount; j++)
-                rem[j] ^= GfMul(g[j + 1], factor);
+            {
+                byte gj = g[j + 1];
+                if (gj != 0)
+                    rem[j] ^= GfExp[logFactor + GfLog[gj]];
+            }
         }
         return rem;
-    }
-
-    private static byte GfMul(byte a, byte b)
-    {
-        int res = 0;
-        int aa = a, bb = b;
-        for (int i = 0; i < 8; i++)
-        {
-            if ((bb & 1) != 0) res ^= aa;
-            bool hi = (aa & 0x80) != 0;
-            aa = (aa << 1) & 0xFF;
-            if (hi) aa ^= 0x1D;
-            bb >>= 1;
-        }
-        return (byte)res;
     }
 
     public static string BuildWifiPayload(string ssid, string password, string authType, bool hidden = false)
@@ -442,62 +456,119 @@ public static class QrCodeEncoder
     {
         int captionH = string.IsNullOrWhiteSpace(caption) ? 0 : Math.Max(42, sizePx / 9);
         var bmp = new SKBitmap(sizePx, sizePx + captionH, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var canvas = new SKCanvas(bmp);
-        var bg = SKColor.TryParse(bgHex, out var bgc) ? bgc : SKColors.White;
-        var fg = SKColor.TryParse(fgHex, out var fgc) ? fgc : new SKColor(0x0F, 0x17, 0x2A);
-        canvas.Clear(bg);
-
-        if (qr.IsValid)
+        try
         {
-            int total = qr.Size + quietZone * 2;
-            float cell = (float)sizePx / total;
-            using var paint = new SKPaint { Color = fg, Style = SKPaintStyle.Fill, IsAntialias = false };
-            for (int r = 0; r < qr.Size; r++)
-                for (int c = 0; c < qr.Size; c++)
-                    if (qr.At(r, c))
-                        canvas.DrawRect((c + quietZone) * cell, (r + quietZone) * cell, cell + 0.25f, cell + 0.25f, paint);
+            using var canvas = new SKCanvas(bmp);
+            var bg = SKColor.TryParse(bgHex, out var bgc) ? bgc : SKColors.White;
+            var fg = SKColor.TryParse(fgHex, out var fgc) ? fgc : new SKColor(0x0F, 0x17, 0x2A);
+            canvas.Clear(bg);
 
-            if (centerLogoBytes is { Length: > 0 })
+            if (qr.IsValid)
             {
-                try
+                int total = qr.Size + quietZone * 2;
+                float cell = (float)sizePx / total;
+                using (var paint = new SKPaint { Color = fg, Style = SKPaintStyle.Fill, IsAntialias = false })
+                using (var modulesPath = new SKPath())
                 {
-                    using var logo = SKBitmap.Decode(centerLogoBytes);
-                    if (logo is not null && logo.Width > 0 && logo.Height > 0)
+                    for (int r = 0; r < qr.Size; r++)
                     {
-                        double ratio = Math.Clamp(logoScaleRatio, 0.12, 0.24);
-                        float codeSize = sizePx * ((float)qr.Size / total);
-                        float badgeSize = codeSize * (float)ratio;
-                        float bx = (sizePx - badgeSize) / 2f;
-                        float by = (sizePx - badgeSize) / 2f;
-                        var badgeRect = new SKRect(bx, by, bx + badgeSize, by + badgeSize);
-                        float corner = Math.Max(6f, badgeSize * 0.14f);
-
-                        using var badgeFill = new SKPaint { Color = bg, IsAntialias = true, Style = SKPaintStyle.Fill };
-                        using var badgeBorder = new SKPaint { Color = fg.WithAlpha(60), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = Math.Max(1.5f, sizePx * 0.004f) };
-                        canvas.DrawRoundRect(badgeRect, corner, corner, badgeFill);
-                        canvas.DrawRoundRect(badgeRect, corner, corner, badgeBorder);
-
-                        float pad = Math.Max(4f, badgeSize * 0.12f);
-                        float avail = Math.Max(4f, badgeSize - pad * 2f);
-                        float scale = Math.Min(avail / logo.Width, avail / logo.Height);
-                        float dw = logo.Width * scale;
-                        float dh = logo.Height * scale;
-                        float lx = (sizePx - dw) / 2f;
-                        float ly = (sizePx - dh) / 2f;
-                        using var lp = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-                        canvas.DrawBitmap(logo, new SKRect(lx, ly, lx + dw, ly + dh), lp);
+                        float y = (r + quietZone) * cell;
+                        for (int c = 0; c < qr.Size; c++)
+                        {
+                            if (qr.At(r, c))
+                            {
+                                float x = (c + quietZone) * cell;
+                                modulesPath.AddRect(new SKRect(x, y, x + cell + 0.25f, y + cell + 0.25f));
+                            }
+                        }
                     }
+                    canvas.DrawPath(modulesPath, paint);
                 }
-                catch { }
-            }
-        }
 
-        if (!string.IsNullOrWhiteSpace(caption))
-        {
-            using var tp = new SKPaint { Color = fg, IsAntialias = true, TextSize = Math.Max(16f, sizePx * 0.055f), FakeBoldText = true };
-            float tw = tp.MeasureText(caption);
-            canvas.DrawText(caption, (sizePx - tw) / 2f, sizePx + captionH * 0.62f, tp);
+                if (centerLogoBytes is { Length: > 0 })
+                {
+                    try
+                    {
+                        using var logo = SKBitmap.Decode(centerLogoBytes);
+                        if (logo is not null && logo.Width > 0 && logo.Height > 0)
+                        {
+                            double ratio = Math.Clamp(logoScaleRatio, 0.12, 0.24);
+                            float codeSize = sizePx * ((float)qr.Size / total);
+                            float badgeSize = codeSize * (float)ratio;
+                            float bx = (sizePx - badgeSize) / 2f;
+                            float by = (sizePx - badgeSize) / 2f;
+                            var badgeRect = new SKRect(bx, by, bx + badgeSize, by + badgeSize);
+                            float corner = Math.Max(6f, badgeSize * 0.14f);
+
+                            using var badgeFill = new SKPaint { Color = bg, IsAntialias = true, Style = SKPaintStyle.Fill };
+                            using var badgeBorder = new SKPaint { Color = fg.WithAlpha(60), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = Math.Max(1.5f, sizePx * 0.004f) };
+                            canvas.DrawRoundRect(badgeRect, corner, corner, badgeFill);
+                            canvas.DrawRoundRect(badgeRect, corner, corner, badgeBorder);
+
+                            float pad = Math.Max(4f, badgeSize * 0.12f);
+                            float avail = Math.Max(4f, badgeSize - pad * 2f);
+                            float scale = Math.Min(avail / logo.Width, avail / logo.Height);
+                            float dw = logo.Width * scale;
+                            float dh = logo.Height * scale;
+                            float lx = (sizePx - dw) / 2f;
+                            float ly = (sizePx - dh) / 2f;
+                            using var lp = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+                            canvas.DrawBitmap(logo, new SKRect(lx, ly, lx + dw, ly + dh), lp);
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(caption))
+            {
+                using var tp = new SKPaint { Color = fg, IsAntialias = true, TextSize = Math.Max(16f, sizePx * 0.055f), FakeBoldText = true };
+                float tw = tp.MeasureText(caption);
+                canvas.DrawText(caption, (sizePx - tw) / 2f, sizePx + captionH * 0.62f, tp);
+            }
+            return bmp;
         }
-        return bmp;
+        catch
+        {
+            bmp.Dispose();
+            throw;
+        }
+    }
+
+    public static bool SavePng(
+        QrMatrix qr,
+        string filePath,
+        int sizePx,
+        int quietZone,
+        string fgHex,
+        string bgHex,
+        string? caption,
+        byte[]? centerLogoBytes,
+        double logoScaleRatio,
+        out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        try
+        {
+            using var bmp = RenderToBitmap(qr, sizePx, quietZone, fgHex, bgHex, caption, centerLogoBytes, logoScaleRatio);
+            using var img = SKImage.FromBitmap(bmp);
+            using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+            if (data is null)
+            {
+                errorMessage = "QR PNG kodlama başarısız oldu.";
+                return false;
+            }
+            AtomicFileWriter.WriteWithTempFile(filePath, temp =>
+            {
+                using var fs = File.Open(temp, FileMode.Create, FileAccess.Write, FileShare.None);
+                data.SaveTo(fs);
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = "QR PNG kaydedilemedi: " + ex.Message;
+            return false;
+        }
     }
 }

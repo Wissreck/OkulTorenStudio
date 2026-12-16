@@ -110,13 +110,7 @@ public static class TabularImportHelper
 
         try
         {
-            byte[] bytes;
-            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var ms = new MemoryStream())
-            {
-                fs.CopyTo(ms);
-                bytes = ms.ToArray();
-            }
+            var bytes = File.ReadAllBytes(filePath);
 
             string text;
             try
@@ -142,8 +136,9 @@ public static class TabularImportHelper
         var result = new List<string[]>();
         if (string.IsNullOrWhiteSpace(text)) return result;
 
-        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        foreach (var rawLine in lines)
+        using var reader = new StringReader(text);
+        string? rawLine;
+        while ((rawLine = reader.ReadLine()) is not null)
         {
             if (string.IsNullOrWhiteSpace(rawLine)) continue;
             char delim = DetectDelimiter(rawLine);
@@ -238,17 +233,6 @@ public static class TabularImportHelper
         return fields.ToArray();
     }
 
-    private static XDocument LoadSafeXml(Stream stream)
-    {
-        var settings = new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null
-        };
-        using var reader = XmlReader.Create(stream, settings);
-        return XDocument.Load(reader);
-    }
-
     private static List<string[]> ReadXlsxRows(string filePath)
     {
         var rows = new List<string[]>();
@@ -261,7 +245,7 @@ public static class TabularImportHelper
         if (ssEntry is not null)
         {
             using var s = ssEntry.Open();
-            var doc = LoadSafeXml(s);
+            var doc = OpenXmlHelper.LoadSafeXml(s);
             foreach (var si in doc.Descendants().Where(x => x.Name.LocalName == "si"))
             {
                 var sb = new StringBuilder();
@@ -289,12 +273,13 @@ public static class TabularImportHelper
         if (sheetEntry is null) return rows;
 
         using var wsStream = sheetEntry.Open();
-        var wsDoc = LoadSafeXml(wsStream);
+        var wsDoc = OpenXmlHelper.LoadSafeXml(wsStream);
 
         foreach (var rowEl in wsDoc.Descendants().Where(x => x.Name.LocalName == "row"))
         {
-            var dict = new SortedDictionary<int, string>();
+            var dict = new Dictionary<int, string>();
             int nextCol = 0;
+            int maxCol = -1;
 
             foreach (var cell in rowEl.Elements().Where(x => x.Name.LocalName == "c"))
             {
@@ -302,6 +287,7 @@ public static class TabularImportHelper
                 int colIdx = TryParseColumnIndex(rAttr, out int parsedCol) ? parsedCol : nextCol;
                 if (colIdx < 0 || colIdx >= 16384) continue;
                 nextCol = colIdx + 1;
+                if (colIdx > maxCol) maxCol = colIdx;
 
                 var typeAttr = cell.Attribute("t")?.Value;
                 string value = string.Empty;
@@ -327,8 +313,7 @@ public static class TabularImportHelper
                 dict[colIdx] = value.Trim();
             }
 
-            if (dict.Count == 0) continue;
-            int maxCol = dict.Keys.Max();
+            if (dict.Count == 0 || maxCol < 0) continue;
             var arr = new string[maxCol + 1];
             Array.Fill(arr, string.Empty);
             foreach (var kv in dict)

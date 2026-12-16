@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Photo;
 using SkiaSharp;
 
@@ -232,7 +233,7 @@ public class PhotoEditorView : UserControl, IDisposable
 
     private async Task OpenPhotoAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Fotoğraf Aç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Fotoğraf Aç", ("Görseller", UiHelpers.ImagePatterns));
         if (string.IsNullOrEmpty(path)) return;
         var decoded = SKBitmap.Decode(path);
         if (decoded is null) return;
@@ -426,8 +427,14 @@ public class PhotoEditorView : UserControl, IDisposable
         if (_source is null) return;
         var path = await UiHelpers.PickSaveFileAsync(this, "PNG Olarak Kaydet", _fileName + ".png", "png", "PNG Görsel", "*.png");
         if (string.IsNullOrEmpty(path)) return;
-        using var fullOut = ImageProcessor.ApplyAdjustments(_source, _adj);
-        await File.WriteAllBytesAsync(path, ImageProcessor.EncodePng(fullOut));
+        var src = _source;
+        var adjSnapshot = CloneAdjustmentsForPreview(includeCrop: true);
+        await Task.Run(() =>
+        {
+            using var fullOut = ImageProcessor.ApplyAdjustments(src, adjSnapshot);
+            var bytes = ImageProcessor.EncodePng(fullOut);
+            AtomicFileWriter.WriteWithTempFile(path, tmp => File.WriteAllBytes(tmp, bytes));
+        });
         if (TopLevel.GetTopLevel(this) is Window w)
             await UiHelpers.ShowInfoAsync(w, "Kaydedildi", "Fotoğraf tam çözünürlüklü PNG olarak kaydedildi.");
     }
@@ -442,5 +449,6 @@ public class PhotoEditorView : UserControl, IDisposable
         _previewSource = null;
         _source?.Dispose();
         _source = null;
+        GC.SuppressFinalize(this);
     }
 }

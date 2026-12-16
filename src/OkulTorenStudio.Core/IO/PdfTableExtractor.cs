@@ -9,11 +9,6 @@ public static class PdfTableExtractor
     private const long MaxPdfFileBytes = 64L * 1024 * 1024;
     private const int MaxPdfPages = 250;
 
-    public static List<string[]> ExtractRows(string filePath)
-    {
-        return ExtractRows(filePath, out _, out _);
-    }
-
     public static List<string[]> ExtractRows(string filePath, out bool hasSelectableText, out string errorMessage)
     {
         hasSelectableText = false;

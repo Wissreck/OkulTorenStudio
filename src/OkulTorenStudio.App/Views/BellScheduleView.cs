@@ -20,6 +20,9 @@ public class BellScheduleView : UserControl, IDisposable
     private readonly DispatcherTimer _clockTimer;
     private BellPlan _plan = new();
     private string _selectedProfileId = string.Empty;
+    private string _timelineTrackKey = string.Empty;
+    private ColumnDefinition? _needleLeftCol;
+    private ColumnDefinition? _needleRightCol;
     private bool _suppressUiEvents;
     private bool _disposed;
 
@@ -86,12 +89,17 @@ public class BellScheduleView : UserControl, IDisposable
         Content = root;
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _clockTimer.Tick += (_, _) => UpdateLiveClockAndTimeline();
+        _clockTimer.Tick += (_, _) =>
+        {
+            if (IsEffectivelyVisible)
+                UpdateLiveClockAndTimeline();
+        };
         AttachedToVisualTree += (_, _) =>
         {
             _audio.StatusChanged -= OnAudioStatusChanged;
             _audio.StatusChanged += OnAudioStatusChanged;
-            _clockTimer.Start();
+            if (!_clockTimer.IsEnabled) _clockTimer.Start();
+            UpdateLiveClockAndTimeline();
         };
         DetachedFromVisualTree += (_, _) =>
         {
@@ -100,7 +108,6 @@ public class BellScheduleView : UserControl, IDisposable
         };
 
         ReloadFromEngine();
-        _clockTimer.Start();
     }
 
     public void ReloadFromEngine()
@@ -948,18 +955,21 @@ public class BellScheduleView : UserControl, IDisposable
     {
         var now = nowOpt ?? DateTime.Now;
         var prof = SelectedProfile;
-        _timelineTrack.Children.Clear();
-        _timelineTrack.ColumnDefinitions.Clear();
-        _timelineNeedleGrid.Children.Clear();
-        _timelineNeedleGrid.ColumnDefinitions.Clear();
 
         if (prof is null || prof.Periods.Count == 0)
         {
+            if (_timelineTrackKey != "EMPTY")
+            {
+                _timelineTrackKey = "EMPTY";
+                _timelineTrack.Children.Clear();
+                _timelineTrack.ColumnDefinitions.Clear();
+            }
+            _timelineNeedleGrid.IsVisible = false;
             _timelineSpanLabel.Text = "Ders saati tanımlı değil";
             return;
         }
 
-        var blocks = new List<(TimeSpan Start, TimeSpan End, bool IsLesson, string Label)>();
+        var blocks = new List<(TimeSpan Start, TimeSpan End, string Label)>();
         foreach (var p in prof.Periods.OrderBy(x => x.Number))
         {
             if (!p.Enabled) continue;
@@ -967,11 +977,18 @@ public class BellScheduleView : UserControl, IDisposable
                 BellTimeHelper.TryNormalizeHHmm(p.ExitTime, out _, out var e) &&
                 e > s)
             {
-                blocks.Add((s, e, true, $"{p.Number}"));
+                blocks.Add((s, e, $"{p.Number}"));
             }
         }
         if (blocks.Count == 0)
         {
+            if (_timelineTrackKey != "NO_ACTIVE")
+            {
+                _timelineTrackKey = "NO_ACTIVE";
+                _timelineTrack.Children.Clear();
+                _timelineTrack.ColumnDefinitions.Clear();
+            }
+            _timelineNeedleGrid.IsVisible = false;
             _timelineSpanLabel.Text = "Aktif ders yok";
             return;
         }
@@ -981,58 +998,96 @@ public class BellScheduleView : UserControl, IDisposable
         double totalMin = Math.Max(1.0, (maxT - minT).TotalMinutes);
         _timelineSpanLabel.Text = $"{minT:hh\\:mm} – {maxT:hh\\:mm}";
 
-        var cursor = minT;
-        int col = 0;
-        foreach (var b in blocks)
+        int activeIdx = -1;
+        var sigBuilder = new System.Text.StringBuilder(prof.Id.Length + blocks.Count * 16);
+        sigBuilder.Append(prof.Id);
+        for (int i = 0; i < blocks.Count; i++)
         {
-            if (b.Start > cursor)
-            {
-                double gap = (b.Start - cursor).TotalMinutes;
-                bool isLunch = gap >= 25;
-                _timelineTrack.ColumnDefinitions.Add(new ColumnDefinition(gap, GridUnitType.Star));
-                var gBorder = new Border
-                {
-                    Background = new SolidColorBrush(Color.Parse(isLunch ? "#FDE68A" : "#E2E8F0"))
-                };
-                ToolTip.SetTip(gBorder, isLunch ? $"Öğle Arası ({gap:0} dk)" : $"Teneffüs ({gap:0} dk)");
-                Grid.SetColumn(gBorder, col++);
-                _timelineTrack.Children.Add(gBorder);
-            }
+            var b = blocks[i];
+            bool inside = now.TimeOfDay >= b.Start && now.TimeOfDay <= b.End;
+            if (inside) activeIdx = i;
+            sigBuilder.Append('|').Append(b.Label).Append(':').Append(b.Start.Ticks).Append('-').Append(b.End.Ticks);
+        }
+        sigBuilder.Append('#').Append(activeIdx);
+        string trackKey = sigBuilder.ToString();
 
-            double len = (b.End - b.Start).TotalMinutes;
-            _timelineTrack.ColumnDefinitions.Add(new ColumnDefinition(len, GridUnitType.Star));
-            bool isNowInside = now.TimeOfDay >= b.Start && now.TimeOfDay <= b.End;
-            var lBorder = new Border
+        if (!string.Equals(_timelineTrackKey, trackKey, StringComparison.Ordinal))
+        {
+            _timelineTrackKey = trackKey;
+            _timelineTrack.Children.Clear();
+            _timelineTrack.ColumnDefinitions.Clear();
+
+            var cursor = minT;
+            int col = 0;
+            for (int i = 0; i < blocks.Count; i++)
             {
-                Background = new SolidColorBrush(Color.Parse(isNowInside ? "#16A34A" : "#2563EB")),
-                BorderBrush = Brushes.White,
-                BorderThickness = new Thickness(0.5, 0),
-                Child = new TextBlock
+                var b = blocks[i];
+                if (b.Start > cursor)
                 {
-                    Text = b.Label,
-                    Foreground = Brushes.White,
-                    FontSize = 10.5,
-                    FontWeight = FontWeight.Bold,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
+                    double gap = (b.Start - cursor).TotalMinutes;
+                    bool isLunch = gap >= 25;
+                    _timelineTrack.ColumnDefinitions.Add(new ColumnDefinition(gap, GridUnitType.Star));
+                    var gBorder = new Border
+                    {
+                        Background = new SolidColorBrush(Color.Parse(isLunch ? "#FDE68A" : "#E2E8F0"))
+                    };
+                    ToolTip.SetTip(gBorder, isLunch ? $"Öğle Arası ({gap:0} dk)" : $"Teneffüs ({gap:0} dk)");
+                    Grid.SetColumn(gBorder, col++);
+                    _timelineTrack.Children.Add(gBorder);
                 }
-            };
-            ToolTip.SetTip(lBorder, $"{b.Label}. Ders: {b.Start:hh\\:mm} - {b.End:hh\\:mm}");
-            Grid.SetColumn(lBorder, col++);
-            _timelineTrack.Children.Add(lBorder);
-            cursor = b.End;
+
+                double len = (b.End - b.Start).TotalMinutes;
+                _timelineTrack.ColumnDefinitions.Add(new ColumnDefinition(len, GridUnitType.Star));
+                bool isNowInside = i == activeIdx;
+                var lBorder = new Border
+                {
+                    Background = new SolidColorBrush(Color.Parse(isNowInside ? "#16A34A" : "#2563EB")),
+                    BorderBrush = Brushes.White,
+                    BorderThickness = new Thickness(0.5, 0),
+                    Child = new TextBlock
+                    {
+                        Text = b.Label,
+                        Foreground = Brushes.White,
+                        FontSize = 10.5,
+                        FontWeight = FontWeight.Bold,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                ToolTip.SetTip(lBorder, $"{b.Label}. Ders: {b.Start:hh\\:mm} - {b.End:hh\\:mm}");
+                Grid.SetColumn(lBorder, col++);
+                _timelineTrack.Children.Add(lBorder);
+                cursor = b.End;
+            }
         }
 
-        // Current-time needle overlay via percentage Grid columns
-        double frac = Math.Clamp((now.TimeOfDay - minT).TotalMinutes / totalMin, 0.0, 1.0);
+        // Update current-time needle overlay in place
         if (now.TimeOfDay >= minT && now.TimeOfDay <= maxT)
         {
-            _timelineNeedleGrid.ColumnDefinitions.Add(new ColumnDefinition(Math.Max(0.001, frac), GridUnitType.Star));
-            _timelineNeedleGrid.ColumnDefinitions.Add(new ColumnDefinition(2, GridUnitType.Pixel));
-            _timelineNeedleGrid.ColumnDefinitions.Add(new ColumnDefinition(Math.Max(0.001, 1.0 - frac), GridUnitType.Star));
-            var needle = new Border { Background = new SolidColorBrush(Color.Parse("#EF4444")), Width = 2 };
-            Grid.SetColumn(needle, 1);
-            _timelineNeedleGrid.Children.Add(needle);
+            double frac = Math.Clamp((now.TimeOfDay - minT).TotalMinutes / totalMin, 0.0, 1.0);
+            if (_needleLeftCol is null || _needleRightCol is null || _timelineNeedleGrid.Children.Count == 0)
+            {
+                _timelineNeedleGrid.Children.Clear();
+                _timelineNeedleGrid.ColumnDefinitions.Clear();
+                _needleLeftCol = new ColumnDefinition(Math.Max(0.001, frac), GridUnitType.Star);
+                _needleRightCol = new ColumnDefinition(Math.Max(0.001, 1.0 - frac), GridUnitType.Star);
+                _timelineNeedleGrid.ColumnDefinitions.Add(_needleLeftCol);
+                _timelineNeedleGrid.ColumnDefinitions.Add(new ColumnDefinition(2, GridUnitType.Pixel));
+                _timelineNeedleGrid.ColumnDefinitions.Add(_needleRightCol);
+                var needle = new Border { Background = new SolidColorBrush(Color.Parse("#EF4444")), Width = 2 };
+                Grid.SetColumn(needle, 1);
+                _timelineNeedleGrid.Children.Add(needle);
+            }
+            else
+            {
+                _needleLeftCol.Width = new GridLength(Math.Max(0.001, frac), GridUnitType.Star);
+                _needleRightCol.Width = new GridLength(Math.Max(0.001, 1.0 - frac), GridUnitType.Star);
+            }
+            _timelineNeedleGrid.IsVisible = true;
+        }
+        else
+        {
+            _timelineNeedleGrid.IsVisible = false;
         }
     }
 
@@ -1213,7 +1268,7 @@ public class BellScheduleView : UserControl, IDisposable
 
     private async Task PickCustomAudioAsync(Action<string> applyPath, TextBlock labelToUpdate)
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Ses Dosyası Seç", ("Ses Dosyaları", new[] { "*.mp3", "*.wav", "*.ogg", "*.m4a", "*.flac" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Ses Dosyası Seç", ("Ses Dosyaları", UiHelpers.AudioPatterns));
         if (string.IsNullOrEmpty(path)) return;
         applyPath(path);
         labelToUpdate.Text = Path.GetFileName(path);
@@ -1290,14 +1345,6 @@ public class BellScheduleView : UserControl, IDisposable
         _disposed = true;
         _clockTimer.Stop();
         _audio.StatusChanged -= OnAudioStatusChanged;
-    }
-}
-
-internal static class BellControlExtensions
-{
-    public static T Also<T>(this T control, Action<T> configure)
-    {
-        configure(control);
-        return control;
+        GC.SuppressFinalize(this);
     }
 }

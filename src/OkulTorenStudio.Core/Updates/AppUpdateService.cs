@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
@@ -7,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OkulTorenStudio.Core.IO;
 
 namespace OkulTorenStudio.Core.Updates;
 
@@ -56,13 +58,16 @@ public static class AppUpdateService
     public const string LinuxDebAssetName = "OkulTorenStudio-Linux-Pardus-x64.deb";
     public const string LinuxAppImageAssetName = "OkulTorenStudio-Linux-x64.AppImage";
 
+    private static readonly SearchValues<char> VersionMetadataSeparators = SearchValues.Create("-+");
+    private static readonly byte[] ElfMagic = { 0x7F, (byte)'E', (byte)'L', (byte)'F' };
+    private static readonly char[] LineBreakChars = { '\r', '\n' };
     private static readonly HttpClient Http = CreateHttpClient();
 
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient
         {
-            Timeout = TimeSpan.FromSeconds(18)
+            Timeout = Timeout.InfiniteTimeSpan
         };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("OkulTorenStudio", CurrentVersion));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
@@ -99,7 +104,7 @@ public static class AppUpdateService
 
         var s = raw.Trim();
         if (s.StartsWith('v') || s.StartsWith('V')) s = s[1..];
-        int dash = s.IndexOfAny(new[] { '-', '+' });
+        int dash = s.AsSpan().IndexOfAny(VersionMetadataSeparators);
         if (dash >= 0) s = s[..dash];
 
         var parts = s.Split('.', StringSplitOptions.RemoveEmptyEntries);
@@ -187,7 +192,7 @@ public static class AppUpdateService
                 ?? Find(LinuxAppImageAssetName),
 
             _ => Find(RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? WindowsPortableAssetName : LinuxTarballAssetName)
-                 ?? assets.FirstOrDefault()
+                 ?? assets[0]
         };
     }
 
@@ -198,15 +203,18 @@ public static class AppUpdateService
 
         try
         {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(18));
+
             using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApiUrl);
-            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            using var resp = await Http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return new UpdateCheckResult(false, false, current, current, string.Empty, string.Empty,
                     ReleasesPageUrl, null, mode, $"GitHub yanıt vermedi (HTTP {(int)resp.StatusCode}).");
             }
 
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var json = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
             var release = JsonSerializer.Deserialize<GitHubReleaseDto>(json);
             if (release is null || string.IsNullOrWhiteSpace(release.TagName))
             {
@@ -264,6 +272,13 @@ public static class AppUpdateService
             Path.GetTempPath(),
             $"OkulTorenStudio_Update_{SanitizeFileToken(check.LatestVersion)}_{Guid.NewGuid():N}"[..48]);
 
+        StagedUpdateResult FailAndCleanup(string message)
+        {
+            TryDeleteDir(stageRoot);
+            return new StagedUpdateResult(false, check.InstallMode, string.Empty, string.Empty, string.Empty,
+                check.LatestVersion, message);
+        }
+
         try
         {
             Directory.CreateDirectory(stageRoot);
@@ -274,23 +289,23 @@ public static class AppUpdateService
 
             progress?.Report((0, $"İndiriliyor: {asset.Name}..."));
 
-            using (var dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
+            using (var dlCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                dlClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("OkulTorenStudio", CurrentVersion));
-                using var resp = await dlClient.GetAsync(asset.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                dlCts.CancelAfter(TimeSpan.FromMinutes(10));
+                using var resp = await Http.GetAsync(asset.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, dlCts.Token).ConfigureAwait(false);
                 resp.EnsureSuccessStatusCode();
 
                 long totalBytes = resp.Content.Headers.ContentLength ?? asset.SizeBytes;
-                await using var netStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                await using var netStream = await resp.Content.ReadAsStreamAsync(dlCts.Token).ConfigureAwait(false);
                 await using var fileStream = new FileStream(downloadTarget, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
 
                 var buffer = new byte[81920];
                 long downloaded = 0;
                 int lastReportedPct = -1;
                 int read;
-                while ((read = await netStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                while ((read = await netStream.ReadAsync(buffer, dlCts.Token).ConfigureAwait(false)) > 0)
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    await fileStream.WriteAsync(buffer.AsMemory(0, read), dlCts.Token).ConfigureAwait(false);
                     downloaded += read;
                     if (totalBytes > 0)
                     {
@@ -311,8 +326,8 @@ public static class AppUpdateService
             {
                 if (!HasFileMagic(downloadTarget, "!<arch>"u8))
                 {
-                    return new StagedUpdateResult(false, check.InstallMode, stageRoot, string.Empty, downloadTarget,
-                        check.LatestVersion, "İndirilen .deb dosyası geçerli görünmüyor.");
+                    try { File.Delete(downloadTarget); } catch { }
+                    return FailAndCleanup("İndirilen .deb dosyası geçerli görünmüyor.");
                 }
                 progress?.Report((100, $"Paket indirildi: {downloadTarget}"));
                 return new StagedUpdateResult(true, check.InstallMode, stageRoot, Path.GetDirectoryName(downloadTarget) ?? string.Empty,
@@ -321,10 +336,9 @@ public static class AppUpdateService
 
             if (check.InstallMode == UpdateInstallMode.LinuxAppImage)
             {
-                if (!HasFileMagic(downloadTarget, new byte[] { 0x7F, (byte)'E', (byte)'L', (byte)'F' }))
+                if (!HasFileMagic(downloadTarget, ElfMagic))
                 {
-                    return new StagedUpdateResult(false, check.InstallMode, stageRoot, string.Empty, downloadTarget,
-                        check.LatestVersion, "İndirilen AppImage dosyası geçerli ELF ikilisi değil.");
+                    return FailAndCleanup("İndirilen AppImage dosyası geçerli ELF ikilisi değil.");
                 }
                 if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
@@ -343,36 +357,38 @@ public static class AppUpdateService
 
             if (downloadTarget.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                using (var fs = new FileStream(downloadTarget, FileMode.Open, FileAccess.Read, FileShare.Read))
-                using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
+                var zipOk = await Task.Run(() =>
                 {
+                    using var fs = new FileStream(downloadTarget, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
                     if (!ValidateArchiveEntryPaths(zip.Entries.Select(e => e.FullName)))
-                    {
-                        return new StagedUpdateResult(false, check.InstallMode, stageRoot, string.Empty, downloadTarget,
-                            check.LatestVersion, "Güvenlik denetimi: arşiv geçersiz yol içeriyor.");
-                    }
+                        return false;
                     zip.ExtractToDirectory(extractDir, overwriteFiles: true);
+                    return true;
+                }, ct).ConfigureAwait(false);
+
+                if (!zipOk)
+                {
+                    return FailAndCleanup("Güvenlik denetimi: arşiv geçersiz yol içeriyor.");
                 }
             }
             else if (downloadTarget.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase))
             {
-                if (!ExtractAndValidateTarGz(downloadTarget, extractDir, out var tarErr))
+                var (tarOk, tarErr) = await ExtractAndValidateTarGzAsync(downloadTarget, extractDir, ct).ConfigureAwait(false);
+                if (!tarOk)
                 {
-                    return new StagedUpdateResult(false, check.InstallMode, stageRoot, string.Empty, downloadTarget,
-                        check.LatestVersion, tarErr);
+                    return FailAndCleanup(tarErr);
                 }
             }
             else
             {
-                return new StagedUpdateResult(false, check.InstallMode, stageRoot, string.Empty, downloadTarget,
-                    check.LatestVersion, "Desteklenmeyen güncelleme paketi uzantısı.");
+                return FailAndCleanup("Desteklenmeyen güncelleme paketi uzantısı.");
             }
 
             var payloadRoot = ResolvePayloadRoot(extractDir);
             if (string.IsNullOrEmpty(payloadRoot))
             {
-                return new StagedUpdateResult(false, check.InstallMode, stageRoot, string.Empty, downloadTarget,
-                    check.LatestVersion, "Güncelleme paketi beklenen uygulama ikilisini içermiyor.");
+                return FailAndCleanup("Güncelleme paketi beklenen uygulama ikilisini içermiyor.");
             }
 
             progress?.Report((100, "Güncelleme kuruluma hazır."));
@@ -380,9 +396,7 @@ public static class AppUpdateService
         }
         catch (Exception ex)
         {
-            TryDeleteDir(stageRoot);
-            return new StagedUpdateResult(false, check.InstallMode, string.Empty, string.Empty, string.Empty,
-                check.LatestVersion, "Güncelleme indirilemedi: " + ex.Message);
+            return FailAndCleanup("Güncelleme indirilemedi: " + ex.Message);
         }
     }
 
@@ -421,7 +435,8 @@ public static class AppUpdateService
                 psi.ArgumentList.Add("Hidden");
                 psi.ArgumentList.Add("-File");
                 psi.ArgumentList.Add(psScriptPath);
-                Process.Start(psi);
+                using var launched = Process.Start(psi);
+                if (launched is null) { errorMessage = "Güncelleyici süreç başlatılamadı."; return false; }
                 return true;
             }
 
@@ -439,7 +454,8 @@ public static class AppUpdateService
                     CreateNoWindow = true
                 };
                 psi.ArgumentList.Add(shPath);
-                Process.Start(psi);
+                using var launched = Process.Start(psi);
+                if (launched is null) { errorMessage = "Güncelleyici betik başlatılamadı."; return false; }
                 return true;
             }
 
@@ -463,7 +479,8 @@ public static class AppUpdateService
                     CreateNoWindow = true
                 };
                 psi.ArgumentList.Add(shPath);
-                Process.Start(psi);
+                using var launched = Process.Start(psi);
+                if (launched is null) { errorMessage = "AppImage güncelleyici başlatılamadı."; return false; }
                 return true;
             }
 
@@ -477,24 +494,12 @@ public static class AppUpdateService
         }
     }
 
-    public static bool ValidateArchiveEntryPaths(IEnumerable<string> entryPaths)
-    {
-        foreach (var raw in entryPaths)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return false;
-            var s = raw.Trim();
-            if (s.StartsWith('/') || s.StartsWith('\\')) return false;
-            if (s.Length >= 2 && char.IsLetter(s[0]) && s[1] == ':') return false;
-
-            var parts = s.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Any(p => p == "..")) return false;
-        }
-        return true;
-    }
+    public static bool ValidateArchiveEntryPaths(IEnumerable<string> entryPaths) =>
+        ArchiveSecurityHelper.ValidateEntryPaths(entryPaths);
 
     public static string ResolvePayloadRoot(string extractDir)
     {
-        bool HasBinary(string dir) =>
+        static bool HasBinary(string dir) =>
             File.Exists(Path.Combine(dir, "OkulTorenStudio.exe")) ||
             File.Exists(Path.Combine(dir, "OkulTorenStudio"));
 
@@ -507,10 +512,11 @@ public static class AppUpdateService
         return string.Empty;
     }
 
-    private static bool ExtractAndValidateTarGz(string tarGzPath, string destDir, out string error)
+    internal static async Task<(bool Ok, string Error)> ExtractAndValidateTarGzAsync(
+        string tarGzPath,
+        string destDir,
+        CancellationToken ct = default)
     {
-        error = string.Empty;
-
         var listPsi = new ProcessStartInfo("tar")
         {
             RedirectStandardOutput = true,
@@ -524,25 +530,17 @@ public static class AppUpdateService
         using (var lp = Process.Start(listPsi))
         {
             if (lp is null)
-            {
-                error = "tar aracı başlatılamadı.";
-                return false;
-            }
-            var entriesText = lp.StandardOutput.ReadToEnd();
-            var errText = lp.StandardError.ReadToEnd();
-            lp.WaitForExit();
-            if (lp.ExitCode != 0)
-            {
-                error = "Güncelleme arşivi bozuk: " + errText;
-                return false;
-            }
+                return (false, "tar aracı başlatılamadı.");
 
-            var lines = entriesText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            var outTask = lp.StandardOutput.ReadToEndAsync(ct);
+            var errTask = lp.StandardError.ReadToEndAsync(ct);
+            await Task.WhenAll(outTask, errTask, lp.WaitForExitAsync(ct)).ConfigureAwait(false);
+            if (lp.ExitCode != 0)
+                return (false, "Güncelleme arşivi bozuk: " + errTask.Result);
+
+            var lines = outTask.Result.Split(LineBreakChars, StringSplitOptions.RemoveEmptyEntries);
             if (!ValidateArchiveEntryPaths(lines))
-            {
-                error = "Güvenlik denetimi: tar arşivi geçersiz yol içeriyor.";
-                return false;
-            }
+                return (false, "Güvenlik denetimi: tar arşivi geçersiz yol içeriyor.");
         }
 
         var extPsi = new ProcessStartInfo("tar")
@@ -559,18 +557,15 @@ public static class AppUpdateService
 
         using var ep = Process.Start(extPsi);
         if (ep is null)
-        {
-            error = "tar açma işlemi başlatılamadı.";
-            return false;
-        }
-        var extErr = ep.StandardError.ReadToEnd();
-        ep.WaitForExit();
+            return (false, "tar açma işlemi başlatılamadı.");
+
+        var extOutTask = ep.StandardOutput.ReadToEndAsync(ct);
+        var extErrTask = ep.StandardError.ReadToEndAsync(ct);
+        await Task.WhenAll(extOutTask, extErrTask, ep.WaitForExitAsync(ct)).ConfigureAwait(false);
         if (ep.ExitCode != 0)
-        {
-            error = "Arşiv açılamadı: " + extErr;
-            return false;
-        }
-        return true;
+            return (false, "Arşiv açılamadı: " + extErrTask.Result);
+
+        return (true, string.Empty);
     }
 
     private static string BuildWindowsApplyScript(int pid, string payloadRoot, string targetDir, string stagingRoot, string exeName)

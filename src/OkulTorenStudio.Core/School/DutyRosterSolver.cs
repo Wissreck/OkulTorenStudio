@@ -21,6 +21,9 @@ public class DutyRosterDataset
     public List<string> Locations { get; set; } = new();
     public List<DutyTeacherSpec> Teachers { get; set; } = new();
 
+    private static readonly bool[] SampleFridayClosed = { false, false, false, false, true, false, false };
+    private static readonly bool[] SampleMondayClosed = { true, false, false, false, false, false, false };
+
     public static DutyRosterDataset CreateSample() => new()
     {
         Title = "Haftalık Öğretmen Nöbet Çizelgesi",
@@ -28,10 +31,10 @@ public class DutyRosterDataset
         Locations = new List<string> { "Bahçe", "Zemin Kat", "1. Kat", "2. Kat" },
         Teachers = new List<DutyTeacherSpec>
         {
-            new() { Id = "t1", Name = "Ahmet Yılmaz", Branch = "Matematik", WeeklyDuties = 2, ClosedDays = new[] { false, false, false, false, true, false, false } },
+            new() { Id = "t1", Name = "Ahmet Yılmaz", Branch = "Matematik", WeeklyDuties = 2, ClosedDays = (bool[])SampleFridayClosed.Clone() },
             new() { Id = "t2", Name = "Ayşe Demir", Branch = "Türkçe", WeeklyDuties = 2 },
             new() { Id = "t3", Name = "Mehmet Kaya", Branch = "Fizik", WeeklyDuties = 2 },
-            new() { Id = "t4", Name = "Fatma Şahin", Branch = "İngilizce", WeeklyDuties = 2, ClosedDays = new[] { true, false, false, false, false, false, false } },
+            new() { Id = "t4", Name = "Fatma Şahin", Branch = "İngilizce", WeeklyDuties = 2, ClosedDays = (bool[])SampleMondayClosed.Clone() },
             new() { Id = "t5", Name = "Ali Çelik", Branch = "Tarih", WeeklyDuties = 2 },
             new() { Id = "t6", Name = "Zeynep Arslan", Branch = "Biyoloji", WeeklyDuties = 2 },
             new() { Id = "t7", Name = "Mustafa Aydın", Branch = "Kimya", WeeklyDuties = 2 },
@@ -41,47 +44,11 @@ public class DutyRosterDataset
         }
     };
 
-    public static bool SaveToFile(DutyRosterDataset ds, string filePath, out string errorMessage)
-    {
-        errorMessage = string.Empty;
-        try
-        {
-            AppStoragePaths.WriteJsonAtomic(filePath, ds);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = "Nöbet çizelgesi kaydedilemedi: " + ex.Message;
-            return false;
-        }
-    }
+    public static bool SaveToFile(DutyRosterDataset ds, string filePath, out string errorMessage) =>
+        JsonDatasetHelper.SaveToFile(ds, filePath, "Nöbet çizelgesi kaydedilemedi", out errorMessage);
 
-    public static bool LoadFromFile(string filePath, out DutyRosterDataset dataset, out string errorMessage)
-    {
-        dataset = new DutyRosterDataset();
-        errorMessage = string.Empty;
-        try
-        {
-            if (!File.Exists(filePath))
-            {
-                errorMessage = "Dosya bulunamadı: " + filePath;
-                return false;
-            }
-            var parsed = AppStoragePaths.ReadJsonOrDefault<DutyRosterDataset?>(filePath, () => null);
-            if (parsed is null)
-            {
-                errorMessage = "Geçersiz nöbet çizelgesi dosyası.";
-                return false;
-            }
-            dataset = parsed;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = "Nöbet çizelgesi açılamadı: " + ex.Message;
-            return false;
-        }
-    }
+    public static bool LoadFromFile(string filePath, out DutyRosterDataset dataset, out string errorMessage) =>
+        JsonDatasetHelper.LoadFromFile(filePath, () => new DutyRosterDataset(), "Nöbet çizelgesi açılamadı", out dataset, out errorMessage);
 
     public static List<DutyTeacherSpec> ParseTeachersFromRows(IReadOnlyList<string[]> rows)
     {
@@ -105,25 +72,6 @@ public class DutyRosterResult
     public int TotalSlots { get; set; }
     public string Message { get; set; } = string.Empty;
     public List<DutyAssignment> Assignments { get; set; } = new();
-
-    public string FormatReport(DutyRosterDataset ds)
-    {
-        string[] dayNames = { "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar" };
-        var sb = new StringBuilder();
-        sb.AppendLine("HAFTALIK ÖĞRETMEN NÖBET ÇİZELGESİ");
-        sb.AppendLine(Message);
-        sb.AppendLine(new string('=', 66));
-        for (int d = 0; d < ds.NumDays; d++)
-        {
-            sb.AppendLine($"\n[{dayNames[d % 7]}]");
-            foreach (var loc in ds.Locations)
-            {
-                var a = Assignments.FirstOrDefault(x => x.Day == d && x.Location == loc);
-                sb.AppendLine($"  {loc,-16}: {(a is not null ? a.TeacherName : "(Atanmadı)")}");
-            }
-        }
-        return sb.ToString();
-    }
 }
 
 public static class DutyRosterSolver
@@ -141,51 +89,78 @@ public static class DutyRosterSolver
         int totalSlots = numDays * ds.Locations.Count;
 
         var uniqueTeachers = new List<DutyTeacherSpec>();
-        var assignedCount = new Dictionary<string, int>(StringComparer.Ordinal);
-        var assignedDays = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
-        var assignedLocs = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var t in ds.Teachers)
         {
-            if (string.IsNullOrWhiteSpace(t.Id)) continue;
-            if (assignedCount.TryAdd(t.Id, 0))
+            if (!string.IsNullOrWhiteSpace(t.Id) && seenIds.Add(t.Id))
             {
-                assignedDays[t.Id] = new HashSet<int>();
-                assignedLocs[t.Id] = new HashSet<string>();
                 uniqueTeachers.Add(t);
             }
         }
 
-        int CountOpenDays(DutyTeacherSpec t)
+        int tCount = uniqueTeachers.Count;
+        var assignedCount = new int[tCount];
+        var openDays = new int[tCount];
+        var closed = new bool[tCount, numDays];
+        var assignedDay = new bool[tCount, numDays];
+        var assignedLocs = new HashSet<string>[tCount];
+
+        for (int i = 0; i < tCount; i++)
         {
+            var t = uniqueTeachers[i];
+            assignedLocs[i] = new HashSet<string>(StringComparer.Ordinal);
             int open = 0;
             for (int d = 0; d < numDays; d++)
-                if (!IsClosed(t, d)) open++;
-            return open;
+            {
+                bool isC = IsClosed(t, d);
+                closed[i, d] = isC;
+                if (!isC) open++;
+            }
+            openDays[i] = open;
         }
 
-        var result = new List<DutyAssignment>();
+        var result = new List<DutyAssignment>(totalSlots);
 
         for (int d = 0; d < numDays; d++)
         {
             foreach (var loc in ds.Locations)
             {
-                var candidates = uniqueTeachers
-                    .Where(t => t.WeeklyDuties > 0
-                             && !IsClosed(t, d)
-                             && !assignedDays[t.Id].Contains(d)
-                             && assignedCount[t.Id] < t.WeeklyDuties)
-                    .OrderBy(t => assignedCount[t.Id])
-                    .ThenBy(t => CountOpenDays(t))
-                    .ThenBy(t => assignedLocs[t.Id].Contains(loc) ? 1 : 0)
-                    .ThenBy(_ => rng.Next())
-                    .ToList();
+                int bestIdx = -1;
+                int bestAssigned = int.MaxValue;
+                int bestOpen = int.MaxValue;
+                int bestHasLoc = int.MaxValue;
+                int bestRand = int.MaxValue;
 
-                if (candidates.Count > 0)
+                for (int i = 0; i < tCount; i++)
                 {
-                    var pick = candidates[0];
-                    assignedCount[pick.Id]++;
-                    assignedDays[pick.Id].Add(d);
-                    assignedLocs[pick.Id].Add(loc);
+                    var t = uniqueTeachers[i];
+                    if (t.WeeklyDuties <= 0 || closed[i, d] || assignedDay[i, d] || assignedCount[i] >= t.WeeklyDuties)
+                        continue;
+
+                    int curAssigned = assignedCount[i];
+                    int curOpen = openDays[i];
+                    int curHasLoc = assignedLocs[i].Contains(loc) ? 1 : 0;
+                    int curRand = rng.Next();
+
+                    if (curAssigned < bestAssigned
+                        || (curAssigned == bestAssigned && (curOpen < bestOpen
+                        || (curOpen == bestOpen && (curHasLoc < bestHasLoc
+                        || (curHasLoc == bestHasLoc && curRand < bestRand))))))
+                    {
+                        bestIdx = i;
+                        bestAssigned = curAssigned;
+                        bestOpen = curOpen;
+                        bestHasLoc = curHasLoc;
+                        bestRand = curRand;
+                    }
+                }
+
+                if (bestIdx >= 0)
+                {
+                    var pick = uniqueTeachers[bestIdx];
+                    assignedCount[bestIdx]++;
+                    assignedDay[bestIdx, d] = true;
+                    assignedLocs[bestIdx].Add(loc);
                     result.Add(new DutyAssignment(d, loc, pick.Id, pick.Name));
                 }
             }

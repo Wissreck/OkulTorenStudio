@@ -23,7 +23,9 @@ public class DutyRosterView : UserControl, IDisposable
     private double _previewZoom = 1.0;
     private bool _suppressUiEvents;
     private bool _isSolving;
+    private bool _previewDirty;
     private bool _disposed;
+    private readonly TabControl _tabs = new() { Margin = new Thickness(0, 8, 0, 0) };
 
     private readonly HarmonicDotLoader _solveLoader = new()
     {
@@ -98,10 +100,10 @@ public class DutyRosterView : UserControl, IDisposable
         };
 
         var fileFlyout = new MenuFlyout();
-        fileFlyout.Items.Add(MakeMenuItem("Proje Aç (.nobetproj)...", () => _ = OpenProjectAsync()));
-        fileFlyout.Items.Add(MakeMenuItem("Proje Kaydet (.nobetproj)...", () => _ = SaveProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Aç (.nobetproj)...", () => _ = OpenProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Kaydet (.nobetproj)...", () => _ = SaveProjectAsync()));
         fileFlyout.Items.Add(new Separator());
-        fileFlyout.Items.Add(MakeMenuItem("Örnek Okul Nöbet Verisi Yükle", () =>
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Örnek Okul Nöbet Verisi Yükle", () =>
         {
             _dataset = DutyRosterDataset.CreateSample();
             SyncAllFromDataset();
@@ -128,17 +130,21 @@ public class DutyRosterView : UserControl, IDisposable
         Grid.SetRow(_statusBanner, 1);
         root.Children.Add(_statusBanner);
 
-        var tabs = new TabControl { Margin = new Thickness(0, 8, 0, 0) };
-        tabs.Items.Add(new TabItem { Header = "👨‍🏫 Öğretmenler, Kapalı Günler & Yük", Content = BuildTeachersTab() });
-        tabs.Items.Add(new TabItem { Header = "📅 Haftalık Nöbet Matrisi", Content = BuildMatrixTab() });
-        tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
-        tabs.Items.Add(new TabItem { Header = "📍 Nöbet Bölgeleri & Ayarlar", Content = BuildLocationsSettingsTab() });
-        tabs.SelectionChanged += (_, _) =>
+        _tabs.Items.Add(new TabItem { Header = "👨‍🏫 Öğretmenler, Kapalı Günler & Yük", Content = BuildTeachersTab() });
+        _tabs.Items.Add(new TabItem { Header = "📅 Haftalık Nöbet Matrisi", Content = BuildMatrixTab() });
+        _tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
+        _tabs.Items.Add(new TabItem { Header = "📍 Nöbet Bölgeleri & Ayarlar", Content = BuildLocationsSettingsTab() });
+        _tabs.SelectionChanged += (_, _) =>
         {
-            if (tabs.SelectedIndex == 2) RefreshLivePreviewBitmap();
+            if (_tabs.SelectedIndex == 2) RefreshLivePreviewBitmap();
         };
-        Grid.SetRow(tabs, 2);
-        root.Children.Add(tabs);
+        EffectiveViewportChanged += (_, _) =>
+        {
+            if (_previewDirty && _tabs.SelectedIndex == 2 && IsEffectivelyVisible)
+                RefreshLivePreviewBitmap();
+        };
+        Grid.SetRow(_tabs, 2);
+        root.Children.Add(_tabs);
 
         Grid.SetRow(_busyOverlay, 0);
         Grid.SetRowSpan(_busyOverlay, 3);
@@ -148,6 +154,12 @@ public class DutyRosterView : UserControl, IDisposable
 
         SyncAllFromDataset();
         RunSolve();
+    }
+
+    public void SelectTab(int index)
+    {
+        if (index >= 0 && index < _tabs.ItemCount)
+            _tabs.SelectedIndex = index;
     }
 
     // ─── Tab 1: Teachers, Search, Toggle All Days, Duty Progress Bars ───
@@ -655,6 +667,13 @@ public class DutyRosterView : UserControl, IDisposable
     private void RefreshLivePreviewBitmap()
     {
         if (_disposed) return;
+        if (_tabs.SelectedIndex != 2 || !IsEffectivelyVisible)
+        {
+            _previewDirty = true;
+            return;
+        }
+        _previewDirty = false;
+
         var profile = SchoolProfileStore.Load();
         int renderW = (int)Math.Clamp(Math.Round(960 * _previewZoom), 480, 1600);
         _previewZoomLabel.Text = $"{(int)Math.Round(_previewZoom * 100)}%";
@@ -711,13 +730,8 @@ public class DutyRosterView : UserControl, IDisposable
         RefreshLivePreviewBitmap();
     }
 
-    private void SetStatusBanner(string msg, bool ok)
-    {
-        _statusText.Text = msg;
-        _statusBanner.Background = new SolidColorBrush(Color.Parse(ok ? "#ECFDF5" : "#FEF2F2"));
-        _statusBanner.BorderBrush = new SolidColorBrush(Color.Parse(ok ? "#6EE7B7" : "#FCA5A5"));
-        _statusText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#065F46" : "#991B1B"));
-    }
+    private void SetStatusBanner(string msg, bool ok) =>
+        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, msg, ok ? StatusBannerKind.Success : StatusBannerKind.Error);
 
     private void AddNewTeacher()
     {
@@ -750,7 +764,7 @@ public class DutyRosterView : UserControl, IDisposable
     private async Task ImportTeachersFromFileAsync()
     {
         var paths = await UiHelpers.PickOpenFilesAsync(this, "Nöbet Öğretmeni İçe Aktar (PDF / Excel / CSV)",
-            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+            ("PDF / Excel / CSV / TXT", UiHelpers.TabularImportPatterns));
         if (paths.Count == 0) return;
 
         try
@@ -856,19 +870,22 @@ public class DutyRosterView : UserControl, IDisposable
         SetStatusBanner($"{uniqueParsed.Count} öğretmen nöbet listesine aktarıldı.", true);
     }
 
+    private static readonly string[] NobetProjPatterns = { "*.nobetproj" };
+
     private async Task OpenProjectAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Nöbet Çizelgesi Aç", ("Nöbet Çizelgesi Projesi", new[] { "*.nobetproj" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Nöbet Çizelgesi Aç", ("Nöbet Çizelgesi Projesi", NobetProjPatterns));
         if (string.IsNullOrEmpty(path)) return;
-        if (DutyRosterDataset.LoadFromFile(path, out var loaded, out var err))
+        var res = await Task.Run(() => (Ok: DutyRosterDataset.LoadFromFile(path, out var loaded, out var err), Loaded: loaded, Err: err));
+        if (res.Ok)
         {
-            _dataset = loaded;
+            _dataset = res.Loaded;
             SyncAllFromDataset();
-            RunSolve();
+            await RunSolveAsync();
         }
         else if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", err);
+            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", res.Err);
         }
     }
 
@@ -876,34 +893,40 @@ public class DutyRosterView : UserControl, IDisposable
     {
         var path = await UiHelpers.PickSaveFileAsync(this, "Nöbet Çizelgesi Kaydet", "NobetCizelgesi.nobetproj", "nobetproj", "Nöbet Projesi", "*.nobetproj");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = DutyRosterDataset.SaveToFile(_dataset, path, out var err);
+        var ds = _dataset;
+        var res = await Task.Run(() => (Ok: DutyRosterDataset.SaveToFile(ds, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Kaydedildi" : "Hata", ok ? $"Proje kaydedildi:\n{path}" : err);
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Kaydedildi" : "Hata", res.Ok ? $"Proje kaydedildi:\n{path}" : res.Err);
         }
     }
 
     private async Task ExportPdfAsync()
     {
-        if (_result.Assignments.Count == 0) RunSolve();
+        if (_result.Assignments.Count == 0) await RunSolveAsync();
         var path = await UiHelpers.PickSaveFileAsync(this, "Nöbet Çizelgesi PDF İndir", "NobetCizelgesi.pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = OfficialDocumentPdfRenderer.ExportDutyRosterPdf(SchoolProfileStore.Load(), _dataset, _result, path);
+        var profile = SchoolProfileStore.Load();
+        var ds = _dataset;
+        var resObj = _result;
+        var res = await Task.Run(() => (Ok: OfficialDocumentPdfRenderer.ExportDutyRosterPdf(profile, ds, resObj, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Nöbet çizelgesi PDF olarak kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "PDF Oluşturuldu" : "Hata", res.Ok ? $"Nöbet çizelgesi PDF olarak kaydedildi:\n{path}" : res.Err);
         }
     }
 
     private async Task ExportDocxAsync()
     {
-        if (_result.Assignments.Count == 0) RunSolve();
+        if (_result.Assignments.Count == 0) await RunSolveAsync();
         var path = await UiHelpers.PickSaveFileAsync(this, "Nöbet Çizelgesi Word İndir", "NobetCizelgesi.docx", "docx", "Word Belgesi", "*.docx");
         if (string.IsNullOrEmpty(path)) return;
 
         int days = Math.Clamp(_dataset.NumDays, 1, 7);
         var bMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Branch);
-        var headers = new[] { "Nöbet Bölgesi" }.Concat(Enumerable.Range(0, days).Select(d => DayNames[d % DayNames.Length])).ToList();
+        var headers = new List<string>(days + 1) { "Nöbet Bölgesi" };
+        for (int d = 0; d < days; d++)
+            headers.Add(DayNames[d % DayNames.Length]);
         var rows = new List<IReadOnlyList<string>>();
 
         foreach (var loc in _dataset.Locations)
@@ -922,31 +945,19 @@ public class DutyRosterView : UserControl, IDisposable
             rows.Add(r);
         }
 
-        var sec = new DocxTableSection(_dataset.Title, $"Yürürlük: {_dataset.EffectiveDate}", headers, rows);
-        bool ok = DocxExporter.ExportTabularDocumentDocx(SchoolProfileStore.Load(), _dataset.Title, _dataset.EffectiveDate, new[] { sec }, landscape: true, path, out var err);
+        var profile = SchoolProfileStore.Load();
+        var title = _dataset.Title;
+        var effDate = _dataset.EffectiveDate;
+        var sections = new List<DocxTableSection>(1) { new(title, $"Yürürlük: {effDate}", headers, rows) };
+        var res = await Task.Run(() => (Ok: DocxExporter.ExportTabularDocumentDocx(profile, title, effDate, sections, landscape: true, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Word Oluşturuldu" : "Hata", ok ? $"Word belgesi kaydedildi:\n{path}" : err);
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Word Oluşturuldu" : "Hata", res.Ok ? $"Word belgesi kaydedildi:\n{path}" : res.Err);
         }
     }
 
-    private static StackPanel MakeLabeled(string label, Control ctrl) => new()
-    {
-        Spacing = 3,
-        Margin = new Thickness(0, 0, 12, 6),
-        Children =
-        {
-            new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" } },
-            ctrl
-        }
-    };
-
-    private static MenuItem MakeMenuItem(string header, Action onClick)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => onClick();
-        return mi;
-    }
+    private static StackPanel MakeLabeled(string label, Control ctrl) =>
+        UiHelpers.MakeLabeled(label, ctrl).Also(p => p.Margin = new Thickness(0, 0, 12, 6));
 
     public void Dispose()
     {
@@ -955,5 +966,6 @@ public class DutyRosterView : UserControl, IDisposable
         _previewImage.Source = null;
         _previewBitmap?.Dispose();
         _previewBitmap = null;
+        GC.SuppressFinalize(this);
     }
 }

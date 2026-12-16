@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using OkulTorenStudio.Core.Config;
+using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Photo;
 using OkulTorenStudio.Core.Tools;
 
@@ -180,7 +181,7 @@ public class QrCodeView : UserControl, IDisposable
 
     private async Task PickCustomLogoAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "QR Orta Logo Seç", ("Görseller", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "QR Orta Logo Seç", ("Görseller", UiHelpers.BasicImagePatterns));
         if (string.IsNullOrEmpty(path)) return;
         _logoBytes = await File.ReadAllBytesAsync(path);
         _logoBase64 = Convert.ToBase64String(_logoBytes);
@@ -235,8 +236,13 @@ public class QrCodeView : UserControl, IDisposable
         var path = await UiHelpers.PickSaveFileAsync(this, "QR Kodu PNG Kaydet", "qr_kod.png", "png", "PNG Görsel", "*.png");
         if (string.IsNullOrEmpty(path)) return;
         var (logoBytes, ratio) = GetActiveLogo();
-        using var bmp = QrCodeEncoder.RenderToBitmap(_currentQr, 1024, 4, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", _captionBox.Text, logoBytes, ratio);
-        await File.WriteAllBytesAsync(path, ImageProcessor.EncodePng(bmp));
+        var fg = _fgBox.Text ?? "#0F172A";
+        var bg = _bgBox.Text ?? "#FFFFFF";
+        var cap = _captionBox.Text;
+        var qr = _currentQr;
+        var res = await Task.Run(() => (Ok: QrCodeEncoder.SavePng(qr, path, 1024, 4, fg, bg, cap, logoBytes, ratio, out var err), Err: err));
+        if (!res.Ok && TopLevel.GetTopLevel(this) is Window w)
+            await UiHelpers.ShowInfoAsync(w, "PNG Kaydetme Hatası", res.Err);
     }
 
     private async Task SaveSvgAsync()
@@ -244,14 +250,30 @@ public class QrCodeView : UserControl, IDisposable
         if (!_currentQr.IsValid) return;
         var path = await UiHelpers.PickSaveFileAsync(this, "QR Kodu SVG Kaydet", "qr_kod.svg", "svg", "SVG Vektör", "*.svg");
         if (string.IsNullOrEmpty(path)) return;
+        var fg = _fgBox.Text ?? "#0F172A";
+        var bg = _bgBox.Text ?? "#FFFFFF";
         string? b64 = _chkUseLogo.IsChecked == true ? _logoBase64 : null;
         double ratio = Math.Clamp(_logoScaleSlider.Value / 100.0, 0.14, 0.22);
-        await File.WriteAllTextAsync(path, QrCodeEncoder.RenderToSvg(_currentQr, _fgBox.Text ?? "#0F172A", _bgBox.Text ?? "#FFFFFF", 4, b64, ratio));
+        var qr = _currentQr;
+        try
+        {
+            await Task.Run(() =>
+            {
+                var svg = QrCodeEncoder.RenderToSvg(qr, fg, bg, 4, b64, ratio);
+                AtomicFileWriter.WriteTextAtomic(path, svg);
+            });
+        }
+        catch (Exception ex)
+        {
+            if (TopLevel.GetTopLevel(this) is Window w)
+                await UiHelpers.ShowInfoAsync(w, "SVG Kaydetme Hatası", ex.Message);
+        }
     }
 
     public void Dispose()
     {
         _previewBitmap?.Dispose();
         _previewBitmap = null;
+        GC.SuppressFinalize(this);
     }
 }

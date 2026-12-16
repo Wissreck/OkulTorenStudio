@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-linux:
@@ -24,15 +24,24 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('Directory.Build.props', '**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Restore & Test
         run: |
           dotnet restore OkulTorenStudio.sln
-          dotnet test OkulTorenStudio.sln -c Release --verbosity normal
+          dotnet test OkulTorenStudio.sln -c Release --no-restore --verbosity normal
 
       - name: Publish Self-Contained Linux x64 Portable + Media Tools
         run: |
           dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj \
             -c Release -r linux-x64 --self-contained true \
+            -p:PublishReadyToRun=true \
             -o dist/OkulTorenStudio-Linux-x64
           cp README.md dist/OkulTorenStudio-Linux-x64/
 
@@ -57,6 +66,9 @@ jobs:
 
       - name: Build Pardus / Debian (.deb) Package
         run: |
+          APP_VER=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' Directory.Build.props | head -n1 | tr -d '[:space:]')
+          [ -n "$APP_VER" ] || APP_VER="2.12.0"
+
           mkdir -p deb_pkg/DEBIAN \
                    deb_pkg/opt/okultorenstudio \
                    deb_pkg/usr/bin \
@@ -77,7 +89,7 @@ jobs:
           [Desktop Entry]
           Version=1.0
           Type=Application
-          Name=OkulTorenStudio
+          Name=Okul Stüdyo
           Comment=Okul Tören, Zil, Sunum ve İdare Stüdyosu
           Exec=/usr/bin/okultorenstudio %f
           Icon=okultorenstudio
@@ -86,16 +98,16 @@ jobs:
           MimeType=application/x-okultoren;
           EOF
 
-          cat > deb_pkg/DEBIAN/control << 'EOF'
+          cat > deb_pkg/DEBIAN/control << EOF
           Package: okultorenstudio
-          Version: 2.12.0
+          Version: ${APP_VER}
           Section: education
           Priority: optional
           Architecture: amd64
           Maintainer: Wissreck <noreply@github.com>
           Depends: libc6, libx11-6, libfontconfig1
           Recommends: vlc, libvlc5, ffmpeg
-          Description: Okul Toren, Zil Planlama, Sunum ve Idare Studyosu (.NET 8)
+          Description: Okul Studyo - Okul Toren, Zil Planlama, Sunum ve Idare Studyosu (.NET 8)
            Okul idaresi ve konferans salonu gorevlileri icin capraz platform
            okul zil sistemi, cift ekranli toren konsolu ve belge uretim araci.
           EOF
@@ -120,7 +132,7 @@ jobs:
           cat > AppDir/okultorenstudio.desktop << 'EOF'
           [Desktop Entry]
           Type=Application
-          Name=OkulTorenStudio
+          Name=Okul Stüdyo
           Comment=Okul Tören, Zil ve İdare Stüdyosu
           Exec=OkulTorenStudio %f
           Icon=okultorenstudio
@@ -158,19 +170,33 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('Directory.Build.props', '**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Restore & Test
         shell: pwsh
         run: |
           dotnet restore OkulTorenStudio.sln
-          dotnet test OkulTorenStudio.sln -c Release --verbosity normal
+          dotnet test OkulTorenStudio.sln -c Release --no-restore --verbosity normal
 
       - name: Publish Self-Contained Windows x64 Portable + Media Tools
         shell: pwsh
         run: |
           dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj `
             -c Release -r win-x64 --self-contained true `
+            -p:PublishReadyToRun=true `
             -o dist\OkulTorenStudio-Windows-x64
           Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
+
+          # Prune unused 32-bit LibVLC native binaries from x64 portable package
+          if (Test-Path "dist\OkulTorenStudio-Windows-x64\libvlc\win-x86") {
+            Remove-Item -Recurse -Force "dist\OkulTorenStudio-Windows-x64\libvlc\win-x86"
+          }
 
           if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe")) {
             throw "OkulTorenStudio.exe missing from publish output!"
@@ -238,6 +264,8 @@ jobs:
     needs: [build-linux, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Download Built Packages
         uses: actions/download-artifact@v4

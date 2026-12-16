@@ -181,6 +181,19 @@ public static class HarmonicLoaderMath
         LoaderColorPalette? palette = null)
     {
         int n = Math.Clamp(dotCount, 12, 36);
+        var beads = new HarmonicLoaderBead[n];
+        ComputeBeads(elapsedSeconds, beads.AsSpan(), baseRadius, cycleDurationSeconds, palette);
+        return beads;
+    }
+
+    public static void ComputeBeads(
+        double elapsedSeconds,
+        Span<HarmonicLoaderBead> destination,
+        double baseRadius = 22.0,
+        double cycleDurationSeconds = 1.65,
+        LoaderColorPalette? palette = null)
+    {
+        int n = Math.Clamp(destination.Length, 12, 36);
         double duration = cycleDurationSeconds > 0.1 ? cycleDurationSeconds : 1.65;
         double u = ((elapsedSeconds % duration) + duration) % duration / duration;
         double alpha = 2.0 * Math.PI * u;
@@ -193,7 +206,6 @@ public static class HarmonicLoaderMath
         var (mR, mG, mB) = ParseHexRgb(pal.MidHex, (244, 184, 134));
         var (tR, tG, tB) = ParseHexRgb(pal.TrailHex, (232, 111, 58));
 
-        var beads = new HarmonicLoaderBead[n];
         for (int i = 0; i < n; i++)
         {
             double theta = (2.0 * Math.PI * i / n) + rotOffset;
@@ -226,7 +238,7 @@ public static class HarmonicLoaderMath
                 cB = LerpByte(mB, pB, k);
             }
 
-            beads[i] = new HarmonicLoaderBead(
+            destination[i] = new HarmonicLoaderBead(
                 X: r * Math.Cos(theta),
                 Y: r * Math.Sin(theta),
                 Radius: dotR,
@@ -236,8 +248,6 @@ public static class HarmonicLoaderMath
                 B: cB,
                 Energy: energy);
         }
-
-        return beads;
     }
 
     public static LoaderColorPalette CreateCustomPalette(byte r, byte g, byte b, bool onDarkSurface = true)
@@ -276,7 +286,8 @@ public static class HarmonicLoaderMath
     private static (byte R, byte G, byte B) ParseHexRgb(string? hex, (byte R, byte G, byte B) fallback)
     {
         if (string.IsNullOrWhiteSpace(hex)) return fallback;
-        var s = hex.Trim().TrimStart('#');
+        ReadOnlySpan<char> s = hex.AsSpan().Trim();
+        if (s.Length > 0 && s[0] == '#') s = s[1..];
         if (s.Length == 8) s = s[2..];
         if (s.Length != 6) return fallback;
         if (byte.TryParse(s[0..2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte r) &&

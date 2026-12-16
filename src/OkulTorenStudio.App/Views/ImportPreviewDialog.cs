@@ -19,6 +19,9 @@ public sealed record BulkClassDialogResult(ImportPreviewAction Action, List<stri
 
 public static class ImportPreviewDialog
 {
+    private static readonly char[] LineAndDelimiterChars = { '\r', '\n', ',', ';' };
+    private static readonly char[] SectionDelimiterChars = { ',', ';', ' ', '\t' };
+
     public static async Task<ImportPreviewResult> ShowAsync(
         Window owner,
         string title,
@@ -181,7 +184,7 @@ public static class ImportPreviewDialog
                 if (list.Count == 0)
                 {
                     list = pasteBox.Text
-                        .Split(new[] { '\r', '\n', ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Split(LineAndDelimiterChars, StringSplitOptions.RemoveEmptyEntries)
                         .Select(s => s.Trim())
                         .Where(s => s.Length > 0)
                         .Distinct(StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true))
@@ -194,7 +197,7 @@ public static class ImportPreviewDialog
                 int e = (int)(endUp.Value ?? 12);
                 if (s > e) (s, e) = (e, s);
                 var secs = (secBox.Text ?? string.Empty)
-                    .Split(new[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Split(SectionDelimiterChars, StringSplitOptions.RemoveEmptyEntries)
                     .Select(x => x.Trim().ToUpper(CultureInfo.GetCultureInfo("tr-TR")))
                     .Where(x => x.Length > 0)
                     .Distinct()
@@ -222,9 +225,9 @@ public static class ImportPreviewDialog
         RefreshPreview();
 
         var genRow = UiHelpers.MakeWrapRow(10, 6,
-            MakeLabeled("Başlangıç Sınıfı:", startUp),
-            MakeLabeled("Bitiş Sınıfı:", endUp),
-            MakeLabeled("Şube Harfleri:", secBox));
+            UiHelpers.MakeLabeled("Başlangıç Sınıfı:", startUp),
+            UiHelpers.MakeLabeled("Bitiş Sınıfı:", endUp),
+            UiHelpers.MakeLabeled("Şube Harfleri:", secBox));
 
         var previewBorder = new Border
         {
@@ -275,14 +278,4 @@ public static class ImportPreviewDialog
         await dlg.ShowDialog(owner);
         return new BulkClassDialogResult(action, generated);
     }
-
-    private static StackPanel MakeLabeled(string label, Control ctrl) => new()
-    {
-        Spacing = 3,
-        Children =
-        {
-            new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" } },
-            ctrl
-        }
-    };
 }

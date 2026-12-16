@@ -60,7 +60,20 @@ public static class ThemeManager
         _ => TexturedGradientPreset.None
     };
 
-    public static LoaderColorPalette GetActiveLoaderPalette(AppTheme theme, bool onDarkBackdrop = false) => theme switch
+    private static readonly Dictionary<(AppTheme Theme, bool Dark), LoaderColorPalette> LoaderPaletteCache = CreateLoaderPaletteCache();
+
+    private static Dictionary<(AppTheme Theme, bool Dark), LoaderColorPalette> CreateLoaderPaletteCache()
+    {
+        var map = new Dictionary<(AppTheme Theme, bool Dark), LoaderColorPalette>(32);
+        foreach (AppTheme t in Enum.GetValues<AppTheme>())
+        {
+            map[(t, false)] = BuildLoaderPalette(t, false);
+            map[(t, true)] = BuildLoaderPalette(t, true);
+        }
+        return map;
+    }
+
+    private static LoaderColorPalette BuildLoaderPalette(AppTheme theme, bool onDarkBackdrop) => theme switch
     {
         AppTheme.IndigoHour => LoaderColorPalette.IndigoHour,
         AppTheme.KyotoDusk => LoaderColorPalette.KyotoDusk,
@@ -91,6 +104,11 @@ public static class ThemeManager
             ? new LoaderColorPalette("Aydınlık Stüdyo", "#EFF6FF", "#60A5FA", "#2563EB", "#0F172A")
             : new LoaderColorPalette("Aydınlık Stüdyo", "#1E3A8A", "#2563EB", "#60A5FA", "#F1F5F9")
     };
+
+    public static LoaderColorPalette GetActiveLoaderPalette(AppTheme theme, bool onDarkBackdrop = false) =>
+        LoaderPaletteCache.TryGetValue((theme, onDarkBackdrop), out var cached)
+            ? cached
+            : LoaderPaletteCache[(AppTheme.CleanLight, onDarkBackdrop)];
 
     public static void ApplyTheme(AppTheme theme)
     {
@@ -141,11 +159,16 @@ public static class ThemeManager
         var selectedBg = Color.FromArgb((byte)(isDark ? 72 : 34), accentColor.R, accentColor.G, accentColor.B);
         var selectedBorder = Color.FromArgb((byte)(isDark ? 175 : 135), accentColor.R, accentColor.G, accentColor.B);
         var hoverBg = Color.FromArgb((byte)(isDark ? 36 : 18), accentColor.R, accentColor.G, accentColor.B);
-        var inputBg = isDark
-            ? Color.FromArgb(228, Blend(Color.FromArgb(255, cardColor.R, cardColor.G, cardColor.B), winColor, 0.35).R,
-                Blend(Color.FromArgb(255, cardColor.R, cardColor.G, cardColor.B), winColor, 0.35).G,
-                Blend(Color.FromArgb(255, cardColor.R, cardColor.G, cardColor.B), winColor, 0.35).B)
-            : (gradPreset != TexturedGradientPreset.None ? Color.FromArgb(245, 252, 248, 245) : Colors.White);
+        Color inputBg;
+        if (isDark)
+        {
+            var darkInputBlend = Blend(Color.FromArgb(255, cardColor.R, cardColor.G, cardColor.B), winColor, 0.35);
+            inputBg = Color.FromArgb(228, darkInputBlend.R, darkInputBlend.G, darkInputBlend.B);
+        }
+        else
+        {
+            inputBg = gradPreset != TexturedGradientPreset.None ? Color.FromArgb(245, 252, 248, 245) : Colors.White;
+        }
 
         var successColor = Color.Parse(isDark ? "#22C55E" : "#16A34A");
         var warningColor = Color.Parse(isDark ? "#F59E0B" : "#D97706");

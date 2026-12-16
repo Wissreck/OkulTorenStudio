@@ -8,8 +8,8 @@ public sealed record ImportedTeacherRecord(string Name, string Branch, int? Nume
 
 public static partial class SchoolListImportParser
 {
-    private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
-    private static readonly StringComparer TrIgnoreCase = StringComparer.Create(TrCulture, ignoreCase: true);
+    private static readonly CultureInfo TrCulture = TurkishTextHelper.TrCulture;
+    private static readonly StringComparer TrIgnoreCase = TurkishTextHelper.TrIgnoreCase;
 
     private static readonly string[] KnownMebBranches =
     {
@@ -89,27 +89,35 @@ public static partial class SchoolListImportParser
         "DK", "SN", "PT", "PX", "KG", "CM", "MM", "GB", "MB", "KB", "TL", "AD", "SA", "ST"
     };
 
+    private static readonly char[] ClassPartSeps = { '-', '/', ' ' };
+    private static readonly char[] FileTokenSeps = { '_', ' ', ';', ',' };
+    private static readonly char[] CellSplitSeps = { ',', ';', '\t', ' ' };
+    private static readonly string[] TeacherBranchDelims = { " - ", " – ", " — ", " / ", " | ", ", " };
+
     // Matches tokens like "9-A", "9/A", "9A", "10-MF-A", "11/TM/B", "5.C"
-    [GeneratedRegex(@"^(?<grade>1[0-2]|[1-9])\s*(?<sep>[-/.\s]?)\s*(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü]{1,4}(?:\s*[-/]\s*[A-Za-zÇĞİÖŞÜçğıöşü]{1,2})?)$", RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^(?<grade>1[0-2]|[1-9])\s*(?<sep>[-/.\s]?)\s*(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü]{1,4}(?:\s*[-/]\s*[A-Za-zÇĞİÖŞÜçğıöşü]{1,2})?)$", RegexOptions.None, 250)]
     private static partial Regex ClassTokenRegex();
 
-    [GeneratedRegex(@"^(?:HAZIRLIK|HAZ|HZ)\s*[-/.\s]?\s*(?<sec>[A-Ha-h])$", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^(?:HAZIRLIK|HAZ|HZ)\s*[-/.\s]?\s*(?<sec>[A-Ha-h])$", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex PrepClassTokenRegex();
 
-    [GeneratedRegex(@"^(?:ANASINIF[Iİ]?|ANA\s+SINIF[Iİ]?)\s*[-/.\s]?\s*(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü])$", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^(?:ANASINIF[Iİ]?|ANA\s+SINIF[Iİ]?)\s*[-/.\s]?\s*(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü])$", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex KindergartenClassTokenRegex();
 
     // Matches section headers like "9 / A Sınıfı Öğrenci Listesi", "10. Sınıf B Şubesi", "Şube: 7-A", "8A Sınıfı"
-    [GeneratedRegex(@"(?:(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*[:\-]?\s*)?(?<grade>1[0-2]|[1-9])\s*(?:\.?\s*Sınıf\s*[/\-:\s]*|\s*[/\-\.]\s*|\s+)(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü]{1,4}(?:\s*[/\-]\s*[A-Za-zÇĞİÖŞÜçğıöşü]{1,2})?)\s*(?:Sınıf(?:ı)?|Şube(?:si)?|Sınıf\s*Listesi)?", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?:(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*[:\-]?\s*)?(?<grade>1[0-2]|[1-9])\s*(?:\.?\s*Sınıf\s*[/\-:\s]*|\s*[/\-\.]\s*|\s+)(?<sec>[A-Za-zÇĞİÖŞÜçğıöşü]{1,4}(?:\s*[/\-]\s*[A-Za-zÇĞİÖŞÜçğıöşü]{1,2})?)\s*(?:Sınıf(?:ı)?|Şube(?:si)?|Sınıf\s*Listesi)?", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex SectionHeaderRegex();
 
-    [GeneratedRegex(@"(?:(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*[:\-]?\s*)?(?:HAZIRLIK|HAZ|HZ)\s*[-/.\s]?\s*(?<sec>[A-Ha-h])\s*(?:Sınıf(?:ı)?|Şube(?:si)?)", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?:(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*[:\-]?\s*)?(?:HAZIRLIK|HAZ|HZ)\s*[-/.\s]?\s*(?<sec>[A-Ha-h])\s*(?:Sınıf(?:ı)?|Şube(?:si)?)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex PrepSectionHeaderRegex();
 
-    [GeneratedRegex(@"^(\d{1,3}\s*[\.\)\-]|[\-\•\*])\s*", RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Sınıf\s*(?:Rehber\s*)?Öğretmen|Şube\s*(?:Rehber\s*)?Öğretmen|Danışman\s*Öğretmen|Toplam))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 200)]
+    private static partial Regex ExplicitClassLabelRegex();
+
+    [GeneratedRegex(@"^(\d{1,3}\s*[\.\)\-]|[\-\•\*])\s*", RegexOptions.None, 250)]
     private static partial Regex LeadingListMarkerRegex();
 
-    [GeneratedRegex(@"^\d{1,2}\.\d{1,2}\.\d{2,4}$|^\d{1,2}/\d{1,2}/\d{2,4}$|^\d{1,2}:\d{2}$", RegexOptions.Compiled, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^\d{1,2}\.\d{1,2}\.\d{2,4}$|^\d{1,2}/\d{1,2}/\d{2,4}$|^\d{1,2}:\d{2}$", RegexOptions.None, 250)]
     private static partial Regex DateOrTimeRegex();
 
     public static bool TryNormalizeClassToken(string? raw, out string normalizedClass)
@@ -172,7 +180,7 @@ public static partial class SchoolListImportParser
             if (NonSectionSuffixes.Contains(secRaw)) return false;
 
             var parts = secRaw
-                .Split(new[] { '-', '/', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Split(ClassPartSeps, StringSplitOptions.RemoveEmptyEntries)
                 .Select(p => p.Trim().ToUpper(TrCulture))
                 .ToArray();
 
@@ -196,14 +204,16 @@ public static partial class SchoolListImportParser
         if (TryNormalizeClassToken(s, out normalizedClass)) return true;
 
         // Priority check for explicit "Sınıf: ..." / "Şube: ..." labels (e.g. "Sınıf: HAZA (Hazırlık A)")
-        var labelMatch = Regex.Match(
-            s,
-            @"^(?:Sınıf(?:ı)?(?:\s*/\s*Şube(?:si)?)?|Şube(?:si)?)\s*:\s*(?<val>.+?)(?=\s*(?:\||$|Sınıf\s*(?:Rehber\s*)?Öğretmen|Şube\s*(?:Rehber\s*)?Öğretmen|Danışman\s*Öğretmen|Toplam))",
-            RegexOptions.IgnoreCase,
-            TimeSpan.FromMilliseconds(200));
-        if (labelMatch.Success && TryNormalizeClassToken(labelMatch.Groups["val"].Value, out normalizedClass))
+        try
         {
-            return true;
+            var labelMatch = ExplicitClassLabelRegex().Match(s);
+            if (labelMatch.Success && TryNormalizeClassToken(labelMatch.Groups["val"].Value, out normalizedClass))
+            {
+                return true;
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
         }
 
         var upper = s.ToUpper(TrCulture);
@@ -240,7 +250,7 @@ public static partial class SchoolListImportParser
         var baseName = Path.GetFileNameWithoutExtension(filePath);
         if (string.IsNullOrWhiteSpace(baseName)) return false;
 
-        var tokens = baseName.Split(new[] { '_', ' ', ';', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        var tokens = baseName.Split(FileTokenSeps, StringSplitOptions.RemoveEmptyEntries);
         foreach (var tok in tokens)
         {
             if (TryNormalizeClassToken(tok, out normalizedClass)) return true;
@@ -413,7 +423,7 @@ public static partial class SchoolListImportParser
 
         var seen = new HashSet<string>(TrIgnoreCase);
         bool hasHeader = false;
-        int colSeq = -1, colTc = -1, colFirst = -1, colLast = -1, colFull = -1, colBranch = -1, colNum = -1;
+        int colFirst = -1, colLast = -1, colFull = -1, colBranch = -1, colNum = -1;
 
         foreach (var rawRow in rows)
         {
@@ -426,13 +436,13 @@ public static partial class SchoolListImportParser
             if (TabularImportHelper.LooksLikeHeaderRow(trimmed))
             {
                 hasHeader = true;
-                DetectTeacherHeaderColumns(trimmed, out colSeq, out colTc, out colFirst, out colLast, out colFull, out colBranch, out colNum);
+                DetectTeacherHeaderColumns(trimmed, out colFirst, out colLast, out colFull, out colBranch, out colNum);
                 continue;
             }
 
             if (IsInstitutionalNoiseRow(nonEmpty, joined)) continue;
 
-            if (hasHeader && TryParseTeacherByHeader(trimmed, colSeq, colTc, colFirst, colLast, colFull, colBranch, colNum, out var mappedTeacher))
+            if (hasHeader && TryParseTeacherByHeader(trimmed, colFirst, colLast, colFull, colBranch, colNum, out var mappedTeacher))
             {
                 AddUniqueTeacher(list, seen, mappedTeacher);
                 continue;
@@ -469,15 +479,14 @@ public static partial class SchoolListImportParser
             }
             else if (candidates.Count == 2)
             {
-                // Could be [Name, Branch] or [FirstName, LastName]
-                if (LooksLikeKnownBranch(candidates[1]))
+                // Standard 2-col export is [Name, Branch], or reversed [Branch, Name]
+                if (!LooksLikeKnownBranch(candidates[1]) && LooksLikeKnownBranch(candidates[0]))
                 {
-                    name = candidates[0];
-                    branch = candidates[1];
+                    name = candidates[1];
+                    branch = candidates[0];
                 }
                 else
                 {
-                    // Check if second cell is branch-like vs surname: in standard 2-col export it's Name;Branch
                     name = candidates[0];
                     branch = candidates[1];
                 }
@@ -548,7 +557,7 @@ public static partial class SchoolListImportParser
                     continue;
                 }
 
-                foreach (var part in cell.Split(new[] { ',', ';', '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                foreach (var part in cell.Split(CellSplitSeps, StringSplitOptions.RemoveEmptyEntries))
                 {
                     if (TryNormalizeClassToken(part, out var tokCls))
                     {
@@ -679,24 +688,20 @@ public static partial class SchoolListImportParser
 
     private static void DetectTeacherHeaderColumns(
         string[] header,
-        out int colSeq,
-        out int colTc,
         out int colFirst,
         out int colLast,
         out int colFull,
         out int colBranch,
         out int colNum)
     {
-        colSeq = -1; colTc = -1; colFirst = -1; colLast = -1; colFull = -1; colBranch = -1; colNum = -1;
+        colFirst = -1; colLast = -1; colFull = -1; colBranch = -1; colNum = -1;
 
         for (int i = 0; i < header.Length; i++)
         {
             var h = header[i].Trim().ToUpper(TrCulture);
             if (h.Length == 0) continue;
 
-            if (h is "S.NO" or "S NO" or "SIRA" or "SIRA NO") colSeq = i;
-            else if (h.Contains("TC") || h.Contains("T.C.")) colTc = i;
-            else if (h is "AD" or "ADI") colFirst = i;
+            if (h is "AD" or "ADI") colFirst = i;
             else if (h is "SOYAD" or "SOYADI") colLast = i;
             else if (h is "AD SOYAD" or "ADI SOYADI" or "AD-SOYAD" or "ADI VE SOYADI" or "ÖĞRETMEN" or "ÖĞRETMEN ADI" or "ÖĞRETMEN ADI SOYADI" or "DERSİN ÖĞRETMENİ" or "DERSIN ÖĞRETMENİ" or "DERS ÖĞRETMENİ" or "OGRETMEN" or "PERSONEL" or "PERSONEL ADI" or "NAME" or "TEACHER") colFull = i;
             else if (h is "BRANŞ" or "BRANŞI" or "BRANS" or "ALAN" or "ALANI" or "BRANCH") colBranch = i;
@@ -706,8 +711,6 @@ public static partial class SchoolListImportParser
 
     private static bool TryParseTeacherByHeader(
         string[] row,
-        int colSeq,
-        int colTc,
         int colFirst,
         int colLast,
         int colFull,
@@ -785,7 +788,7 @@ public static partial class SchoolListImportParser
         }
 
         // 2) Explicit delimiter: "Ahmet Yılmaz - Matematik", "Ahmet Yılmaz / Türkçe", "Ahmet Yılmaz, Fizik"
-        foreach (var sep in new[] { " - ", " – ", " — ", " / ", " | ", ", " })
+        foreach (var sep in TeacherBranchDelims)
         {
             int idx = s.IndexOf(sep, StringComparison.Ordinal);
             if (idx > 1)
@@ -867,7 +870,7 @@ public static partial class SchoolListImportParser
         return false;
     }
 
-    private static bool IsAllDigits(string s) => s.Length > 0 && s.All(char.IsDigit);
+    private static bool IsAllDigits(string s) => TurkishTextHelper.IsAllDigits(s);
 
     private static void AddUniqueStudent(List<ExamStudent> list, HashSet<string> seen, ExamStudent st)
     {

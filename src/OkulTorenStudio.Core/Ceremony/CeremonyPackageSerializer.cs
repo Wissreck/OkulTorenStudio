@@ -63,10 +63,11 @@ public static class CeremonyPackageSerializer
                 cue.AnthemAudioPath = BundlePath(cue.AnthemAudioPath);
             }
 
-            var tempZip = fullPath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-            using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
-            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            AtomicFileWriter.WriteWithTempFile(fullPath, tempZip =>
             {
+                using var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write);
+                using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+
                 var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
                 using (var sw = new StreamWriter(manifestEntry.Open(), new UTF8Encoding(false)))
                 {
@@ -77,9 +78,7 @@ public static class CeremonyPackageSerializer
                 {
                     zip.CreateEntryFromFile(src, entryName, CompressionLevel.NoCompression);
                 }
-            }
-
-            File.Move(tempZip, fullPath, overwrite: true);
+            });
             return true;
         }
         catch (Exception ex)
@@ -99,6 +98,7 @@ public static class CeremonyPackageSerializer
         rundown = new CeremonyRundown();
         extractedWorkDir = string.Empty;
         errorMessage = string.Empty;
+        string? workDir = null;
 
         try
         {
@@ -129,11 +129,10 @@ public static class CeremonyPackageSerializer
 
             foreach (var entry in zip.Entries)
             {
-                var norm = entry.FullName.Replace('\\', '/').TrimStart('/');
-                if (string.IsNullOrEmpty(norm) || norm.EndsWith('/')) continue;
+                var raw = entry.FullName.Replace('\\', '/').TrimStart('/');
+                if (string.IsNullOrEmpty(raw) || raw.EndsWith('/')) continue;
 
-                var segments = norm.Split('/', StringSplitOptions.RemoveEmptyEntries);
-                if (segments.Any(s => s == ".." || s == ".") || Path.IsPathRooted(norm))
+                if (!ArchiveSecurityHelper.IsSafeRelativeEntryPath(raw, out var segments))
                 {
                     errorMessage = "Güvenlik hatası: Tören paketinde geçersiz arşiv yolu tespit edildi.";
                     return false;
@@ -158,7 +157,7 @@ public static class CeremonyPackageSerializer
             var rootSessions = string.IsNullOrWhiteSpace(sessionsRootDir)
                 ? Path.Combine(AppStoragePaths.GetDataDirectory(), "ceremony_sessions")
                 : Path.GetFullPath(sessionsRootDir);
-            var workDir = Path.GetFullPath(Path.Combine(rootSessions, Guid.NewGuid().ToString("N")[..10]));
+            workDir = Path.GetFullPath(Path.Combine(rootSessions, Guid.NewGuid().ToString("N")[..10]));
             Directory.CreateDirectory(workDir);
             var workPrefix = workDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -171,15 +170,16 @@ public static class CeremonyPackageSerializer
             }
             if (loaded is null)
             {
+                TryDeleteDirectory(workDir);
                 errorMessage = "manifest.json okunamadı.";
                 return false;
             }
 
             foreach (var (entry, rel) in entriesToExtract)
             {
-                var dest = Path.GetFullPath(Path.Combine(workDir, rel));
-                if (!dest.StartsWith(workPrefix, cmp))
+                if (!ArchiveSecurityHelper.TryResolveSafeExtractPath(workDir, rel, out var dest))
                 {
+                    TryDeleteDirectory(workDir);
                     errorMessage = "Güvenlik hatası: Hedef klasör dışına çıkarım engellendi.";
                     return false;
                 }
@@ -223,8 +223,20 @@ public static class CeremonyPackageSerializer
         }
         catch (Exception ex)
         {
+            if (!string.IsNullOrEmpty(workDir)) TryDeleteDirectory(workDir);
             errorMessage = "Tören paketi açılamadı: " + ex.Message;
             return false;
+        }
+    }
+
+    private static void TryDeleteDirectory(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+        catch
+        {
         }
     }
 

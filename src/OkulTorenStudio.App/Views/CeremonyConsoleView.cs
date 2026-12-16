@@ -117,10 +117,10 @@ public class CeremonyConsoleView : UserControl, IDisposable
         var presetMenu = new ContextMenu();
         presetMenu.ItemsSource = new Control[]
         {
-            MakeMenuItem("Resmî Bayram (29 Ekim / 23 Nisan / 19 Mayıs)", () => _ = LoadPresetWithConfirmAsync("resmi_bayram")),
-            MakeMenuItem("10 Kasım Atatürk'ü Anma (120 sn)", () => _ = LoadPresetWithConfirmAsync("10_kasim")),
-            MakeMenuItem("Konferans / Veli Bilgilendirme", () => _ = LoadPresetWithConfirmAsync("veli_konferans")),
-            MakeMenuItem("Boş Tören Akışı", () => _ = LoadPresetWithConfirmAsync("bos"))
+            UiHelpers.MakeMenuItem("Resmî Bayram (29 Ekim / 23 Nisan / 19 Mayıs)", () => _ = LoadPresetWithConfirmAsync("resmi_bayram")),
+            UiHelpers.MakeMenuItem("10 Kasım Atatürk'ü Anma (120 sn)", () => _ = LoadPresetWithConfirmAsync("10_kasim")),
+            UiHelpers.MakeMenuItem("Konferans / Veli Bilgilendirme", () => _ = LoadPresetWithConfirmAsync("veli_konferans")),
+            UiHelpers.MakeMenuItem("Boş Tören Akışı", () => _ = LoadPresetWithConfirmAsync("bos"))
         };
         btnPreset.Click += (_, _) => presetMenu.Open(btnPreset);
         leftTop.Children.Add(btnPreset);
@@ -152,13 +152,13 @@ public class CeremonyConsoleView : UserControl, IDisposable
         var addCueMenu = new ContextMenu();
         addCueMenu.ItemsSource = new Control[]
         {
-            MakeMenuItem("Logo Bekleme Ekranı", () => AddQuickCue(CeremonyCueType.LogoHold)),
-            MakeMenuItem("Saygı Duruşu & İstiklal Marşı", () => AddQuickCue(CeremonyCueType.MomentOfSilenceAndAnthem)),
-            MakeMenuItem("Aktif Tasarımdan Slayt Ekle", InsertFromActiveDesign),
-            MakeMenuItem("PPTX / .toren Dosyasından Slayt Ekle...", () => _ = ImportSlidesFileAsync()),
-            MakeMenuItem("Video Ekle (MP4 / WEBM / MKV)...", () => _ = PickAndAddMediaCueAsync(isVideo: true)),
-            MakeMenuItem("Ses / Fon Müziği Ekle (MP3 / WAV)...", () => _ = PickAndAddMediaCueAsync(isVideo: false)),
-            MakeMenuItem("Ekran Karartma", () => AddQuickCue(CeremonyCueType.Blackout))
+            UiHelpers.MakeMenuItem("Logo Bekleme Ekranı", () => AddQuickCue(CeremonyCueType.LogoHold)),
+            UiHelpers.MakeMenuItem("Saygı Duruşu & İstiklal Marşı", () => AddQuickCue(CeremonyCueType.MomentOfSilenceAndAnthem)),
+            UiHelpers.MakeMenuItem("Aktif Tasarımdan Slayt Ekle", InsertFromActiveDesign),
+            UiHelpers.MakeMenuItem("PPTX / .toren Dosyasından Slayt Ekle...", () => _ = ImportSlidesFileAsync()),
+            UiHelpers.MakeMenuItem("Video Ekle (MP4 / WEBM / MKV)...", () => _ = PickAndAddMediaCueAsync(isVideo: true)),
+            UiHelpers.MakeMenuItem("Ses / Fon Müziği Ekle (MP3 / WAV)...", () => _ = PickAndAddMediaCueAsync(isVideo: false)),
+            UiHelpers.MakeMenuItem("Ekran Karartma", () => AddQuickCue(CeremonyCueType.Blackout))
         };
         btnAddCue.Click += (_, _) => addCueMenu.Open(btnAddCue);
         DockPanel.SetDock(btnAddCue, Dock.Right);
@@ -427,7 +427,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
         }, 12));
 
         // Dual Audio Mixer Card
-        bool nativeOk = _audio.IsNativeMixerAvailable;
+        bool nativeOk = AudioEngine.IsNativeMixerAvailable;
         _mixerBadge.Text = nativeOk ? "● LibVLC Yerleşik Mikser Etkin" : "● Yedek Sistem Ses Oynatıcı";
         _mixerBadge.Foreground = new SolidColorBrush(Color.Parse(nativeOk ? "#16A34A" : "#D97706"));
 
@@ -626,19 +626,12 @@ public class CeremonyConsoleView : UserControl, IDisposable
         _cueListBox.SelectedIndex = _rundown.Cues.Count - 1;
     }
 
-    private static MenuItem MakeMenuItem(string header, Action act)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => act();
-        return mi;
-    }
-
     private StackPanel MakeAudioPickerRow(string label, TextBox box)
     {
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         var btnPick = UiHelpers.MakeButton("Seç", null, async () =>
         {
-            var path = await UiHelpers.PickOpenFileAsync(this, label, ("Ses Dosyaları", new[] { "*.wav", "*.mp3", "*.m4a", "*.ogg" }));
+            var path = await UiHelpers.PickOpenFileAsync(this, label, ("Ses Dosyaları", UiHelpers.ShortAudioPatterns));
             if (!string.IsNullOrEmpty(path)) box.Text = path;
         });
         var btnPlay = UiHelpers.MakeButton("▶", "success", () => _audio.PlayFile(box.Text ?? string.Empty, label));
@@ -1179,7 +1172,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
     private async Task ImportSlidesFileAsync()
     {
         var path = await UiHelpers.PickOpenFileAsync(this, "Sunum Dosyası Ekle (.toren / .pptx)",
-            ("Sunumlar", new[] { "*.toren", "*.pptx" }));
+            ("Sunumlar", UiHelpers.SlideDeckPatterns));
         if (string.IsNullOrEmpty(path)) return;
 
         if (CeremonyPackageSerializer.ImportSlidesIntoCue(path, out var cue, out var err))
@@ -1197,8 +1190,8 @@ public class CeremonyConsoleView : UserControl, IDisposable
     private async Task PickAndAddMediaCueAsync(bool isVideo)
     {
         var filters = isVideo
-            ? ("Video Dosyaları", new[] { "*.mp4", "*.webm", "*.mkv", "*.avi", "*.mov" })
-            : ("Ses Dosyaları", new[] { "*.mp3", "*.wav", "*.m4a", "*.ogg", "*.flac" });
+            ? ("Video Dosyaları", UiHelpers.VideoPatterns)
+            : ("Ses Dosyaları", UiHelpers.AudioPatterns);
 
         var path = await UiHelpers.PickOpenFileAsync(this, isVideo ? "Video Seç" : "Ses Dosyası Seç", filters);
         if (string.IsNullOrEmpty(path)) return;
@@ -1208,7 +1201,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
     private async Task PickAndPlayAudioAsync(bool isBg)
     {
         var path = await UiHelpers.PickOpenFileAsync(this, isBg ? "Fon Müziği Seç" : "Ses Dosyası Seç",
-            ("Ses Dosyaları", new[] { "*.mp3", "*.wav", "*.m4a", "*.ogg", "*.flac" }));
+            ("Ses Dosyaları", UiHelpers.AudioPatterns));
         if (string.IsNullOrEmpty(path)) return;
 
         if (isBg) _audio.PlayBackgroundMusic(path, Path.GetFileName(path), loop: true);
@@ -1274,7 +1267,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
 
         var btnPickMedia = UiHelpers.MakeButton("Dosya Seç...", null, async () =>
         {
-            var p = await UiHelpers.PickOpenFileAsync(dlg, "Medya Seç", ("Medya", new[] { "*.mp4", "*.webm", "*.mkv", "*.mp3", "*.wav", "*.m4a", "*.ogg" }));
+            var p = await UiHelpers.PickOpenFileAsync(dlg, "Medya Seç", ("Medya", UiHelpers.MediaPatterns));
             if (!string.IsNullOrEmpty(p)) mediaBox.Text = p;
         });
         var mediaRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -1363,7 +1356,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
     private async Task OpenPackageAsync()
     {
         var path = await UiHelpers.PickOpenFileAsync(this, "Tören Paketi Aç",
-            ("Tören Paketi", new[] { "*.torenpak", "*.zip", "*.json" }));
+            ("Tören Paketi", UiHelpers.PackagePatterns));
         if (string.IsNullOrEmpty(path)) return;
 
         if (CeremonyPackageSerializer.LoadPackage(path, out var loaded, out _, out var err))
@@ -1428,5 +1421,6 @@ public class CeremonyConsoleView : UserControl, IDisposable
         _audio.Dispose();
         _previewBitmap?.Dispose();
         _previewBitmap = null;
+        GC.SuppressFinalize(this);
     }
 }

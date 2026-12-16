@@ -13,21 +13,14 @@ public class TexturedGradientBackdrop : Control
     public static readonly StyledProperty<TexturedGradientPreset> PresetProperty =
         AvaloniaProperty.Register<TexturedGradientBackdrop, TexturedGradientPreset>(nameof(Preset), TexturedGradientPreset.None);
 
-    public static readonly StyledProperty<double> TextureOpacityProperty =
-        AvaloniaProperty.Register<TexturedGradientBackdrop, double>(nameof(TextureOpacity), 1.0);
-
-    public static readonly StyledProperty<double> CornerRadiusProperty =
-        AvaloniaProperty.Register<TexturedGradientBackdrop, double>(nameof(CornerRadius), 0.0);
-
     private Bitmap? _cachedBitmap;
     private TexturedGradientPreset _cachedPreset = TexturedGradientPreset.None;
     private int _cachedW;
     private int _cachedH;
-    private double _cachedOp = -1;
 
     static TexturedGradientBackdrop()
     {
-        AffectsRender<TexturedGradientBackdrop>(PresetProperty, TextureOpacityProperty, CornerRadiusProperty);
+        AffectsRender<TexturedGradientBackdrop>(PresetProperty);
     }
 
     public TexturedGradientBackdrop()
@@ -41,18 +34,6 @@ public class TexturedGradientBackdrop : Control
         set => SetValue(PresetProperty, value);
     }
 
-    public double TextureOpacity
-    {
-        get => GetValue(TextureOpacityProperty);
-        set => SetValue(TextureOpacityProperty, value);
-    }
-
-    public double CornerRadius
-    {
-        get => GetValue(CornerRadiusProperty);
-        set => SetValue(CornerRadiusProperty, value);
-    }
-
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
@@ -62,7 +43,7 @@ public class TexturedGradientBackdrop : Control
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == PresetProperty || change.Property == TextureOpacityProperty)
+        if (change.Property == PresetProperty)
         {
             if (Preset == TexturedGradientPreset.None)
             {
@@ -81,29 +62,26 @@ public class TexturedGradientBackdrop : Control
         var bounds = Bounds;
         if (bounds.Width < 2 || bounds.Height < 2) return;
 
-        // Bucket dimensions in 64px steps (capped at 1440px wide) to avoid re-rendering during smooth window resizes
+        // Bucket dimensions in 64px steps to avoid re-rendering during smooth window resizes
         int rawW = (int)Math.Ceiling(bounds.Width);
-        int rawH = (int)Math.Ceiling(bounds.Height);
         int targetW = Math.Clamp(((rawW + 63) / 64) * 64, 64, 1440);
         double aspect = bounds.Height / Math.Max(1.0, bounds.Width);
-        int targetH = Math.Clamp((int)Math.Round(targetW * aspect), 48, 1200);
-        double op = Math.Clamp(TextureOpacity, 0.0, 1.5);
+        int rawTargetH = (int)Math.Round(targetW * aspect);
+        int targetH = Math.Clamp(((rawTargetH + 63) / 64) * 64, 64, 1200);
 
         if (_cachedBitmap is null ||
             _cachedPreset != preset ||
             _cachedW != targetW ||
-            _cachedH != targetH ||
-            Math.Abs(_cachedOp - op) > 0.02)
+            _cachedH != targetH)
         {
             float scale = Math.Clamp((float)targetW / Math.Max(220f, rawW), 0.55f, 1.25f);
-            using var sk = TexturedGradientRenderer.RenderToBitmap(preset, targetW, targetH, (float)op, scale);
+            using var sk = TexturedGradientRenderer.RenderToBitmap(preset, targetW, targetH, 1.0f, scale);
             var next = UiHelpers.ToAvaloniaBitmap(sk);
             var prev = _cachedBitmap;
             _cachedBitmap = next;
             _cachedPreset = preset;
             _cachedW = targetW;
             _cachedH = targetH;
-            _cachedOp = op;
             prev?.Dispose();
         }
 
@@ -111,17 +89,7 @@ public class TexturedGradientBackdrop : Control
 
         var destRect = new Rect(0, 0, bounds.Width, bounds.Height);
         var srcRect = new Rect(0, 0, _cachedBitmap.PixelSize.Width, _cachedBitmap.PixelSize.Height);
-
-        double cr = CornerRadius;
-        if (cr > 0.5)
-        {
-            using var clip = context.PushClip(new RoundedRect(destRect, cr));
-            context.DrawImage(_cachedBitmap, srcRect, destRect);
-        }
-        else
-        {
-            context.DrawImage(_cachedBitmap, srcRect, destRect);
-        }
+        context.DrawImage(_cachedBitmap, srcRect, destRect);
     }
 
     private void ReleaseCache()
@@ -131,7 +99,6 @@ public class TexturedGradientBackdrop : Control
         _cachedPreset = TexturedGradientPreset.None;
         _cachedW = 0;
         _cachedH = 0;
-        _cachedOp = -1;
         prev?.Dispose();
     }
 }

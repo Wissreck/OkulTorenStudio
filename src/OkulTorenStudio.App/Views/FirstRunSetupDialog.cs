@@ -21,7 +21,7 @@ public static class FirstRunSetupDialog
 
         var dlg = new Window
         {
-            Title = "OkulTorenStudio — İlk Kurulum Sihirbazı",
+            Title = "Okul Stüdyo — İlk Kurulum Sihirbazı",
             Width = 760,
             Height = 560,
             MinWidth = 580,
@@ -30,20 +30,7 @@ public static class FirstRunSetupDialog
             CanResize = true
         };
 
-        dlg.Opened += (_, _) =>
-        {
-            var screen = dlg.Screens.ScreenFromWindow(dlg) ?? dlg.Screens.Primary;
-            if (screen is not null && screen.WorkingArea.Width > 0 && screen.WorkingArea.Height > 0)
-            {
-                double scale = screen.Scaling > 0 ? screen.Scaling : 1.0;
-                double maxW = Math.Max(480, screen.WorkingArea.Width / scale - 32);
-                double maxH = Math.Max(380, screen.WorkingArea.Height / scale - 32);
-                if (dlg.MinWidth > maxW) dlg.MinWidth = maxW;
-                if (dlg.MinHeight > maxH) dlg.MinHeight = maxH;
-                if (dlg.Width > maxW) dlg.Width = maxW;
-                if (dlg.Height > maxH) dlg.Height = maxH;
-            }
-        };
+        dlg.Opened += (_, _) => UiHelpers.ClampToWorkingArea(dlg, 480, 380, 32);
 
         // ─── Step Header Badges ───
         var stepBadges = new Border[3];

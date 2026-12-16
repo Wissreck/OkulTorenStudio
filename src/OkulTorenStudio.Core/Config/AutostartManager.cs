@@ -132,8 +132,8 @@ public static class AutostartManager
                     var content =
                         "[Desktop Entry]\n" +
                         "Type=Application\n" +
-                        "Name=OkulTorenStudio\n" +
-                        "Comment=Okul Zil ve Tören Stüdyosu\n" +
+                        "Name=Okul Stüdyo\n" +
+                        "Comment=Okul Stüdyo — Okul Yönetim, Tören ve Tasarım Platformu\n" +
                         $"Exec=\"{exePath}\" --minimized-tray\n" +
                         "Terminal=false\n" +
                         "Categories=Education;Office;\n" +

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using OkulTorenStudio.Core.IO;
 
 namespace OkulTorenStudio.Core.Config;
 
@@ -20,6 +21,24 @@ public class SchoolProfile
     public string LogoBase64 { get; set; } = string.Empty;
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(SchoolName);
+
+    public SchoolProfile Clone() => new()
+    {
+        SchoolName = SchoolName,
+        Province = Province,
+        District = District,
+        InstitutionHeader = InstitutionHeader,
+        PrincipalName = PrincipalName,
+        PrincipalTitle = PrincipalTitle,
+        VicePrincipalName = VicePrincipalName,
+        AcademicYear = AcademicYear,
+        Phone = Phone,
+        Email = Email,
+        Address = Address,
+        Website = Website,
+        Motto = Motto,
+        LogoBase64 = LogoBase64
+    };
 
     public static string GetDefaultAcademicYear()
     {
@@ -46,13 +65,25 @@ public class SchoolProfile
 
 public static class SchoolProfileStore
 {
-    private static readonly HashSet<string> AllowedConfigFiles = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> AllowedConfigFiles =
+        new(AppStoragePaths.BackupConfigFiles, StringComparer.OrdinalIgnoreCase);
+
+    private static readonly object CacheLock = new();
+    private static string? _cachedPath;
+    private static DateTime _cachedMtimeUtc;
+    private static long _cachedLength;
+    private static SchoolProfile? _cachedProfile;
+
+    public static void InvalidateCache()
     {
-        "school_profile.json",
-        "app_settings.json",
-        "bell_schedule.json",
-        "petitions.json"
-    };
+        lock (CacheLock)
+        {
+            _cachedPath = null;
+            _cachedMtimeUtc = DateTime.MinValue;
+            _cachedLength = -1;
+            _cachedProfile = null;
+        }
+    }
 
     public static string GetProfilePath(string? dataDir = null)
     {
@@ -60,11 +91,57 @@ public static class SchoolProfileStore
         return Path.Combine(dir, "school_profile.json");
     }
 
-    public static SchoolProfile Load(string? dataDir = null) =>
-        AppStoragePaths.ReadJsonOrDefault(GetProfilePath(dataDir), () => new SchoolProfile());
+    public static SchoolProfile Load(string? dataDir = null)
+    {
+        var path = Path.GetFullPath(GetProfilePath(dataDir));
+        bool exists = File.Exists(path);
+        DateTime mtime = DateTime.MinValue;
+        long len = -1;
+        if (exists)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                mtime = fi.LastWriteTimeUtc;
+                len = fi.Length;
+            }
+            catch
+            {
+                exists = false;
+            }
+        }
 
-    public static void Save(SchoolProfile profile, string? dataDir = null) =>
+        lock (CacheLock)
+        {
+            if (_cachedProfile is not null &&
+                string.Equals(_cachedPath, path, StringComparison.Ordinal) &&
+                _cachedMtimeUtc == mtime &&
+                _cachedLength == len)
+            {
+                return _cachedProfile.Clone();
+            }
+        }
+
+        var loaded = exists
+            ? AppStoragePaths.ReadJsonOrDefault(path, () => new SchoolProfile())
+            : new SchoolProfile();
+
+        lock (CacheLock)
+        {
+            _cachedPath = path;
+            _cachedMtimeUtc = mtime;
+            _cachedLength = len;
+            _cachedProfile = loaded.Clone();
+        }
+
+        return loaded;
+    }
+
+    public static void Save(SchoolProfile profile, string? dataDir = null)
+    {
         AppStoragePaths.WriteJsonAtomic(GetProfilePath(dataDir), profile);
+        InvalidateCache();
+    }
 
     public static bool ExportBackupZip(string zipPath, out string errorMessage) =>
         ExportBackupZip(zipPath, null, out errorMessage);
@@ -78,14 +155,11 @@ public static class SchoolProfileStore
                 ? AppStoragePaths.GetDataDirectory()
                 : Path.GetFullPath(sourceDataDir);
 
-            var fullZip = Path.GetFullPath(zipPath);
-            var zipParent = Path.GetDirectoryName(fullZip);
-            if (!string.IsNullOrEmpty(zipParent)) Directory.CreateDirectory(zipParent);
-
-            var tempZip = fullZip + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-            using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
-            using (var archive = new ZipArchive(fs, ZipArchiveMode.Create))
+            AtomicFileWriter.WriteWithTempFile(zipPath, tempZip =>
             {
+                using var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write);
+                using var archive = new ZipArchive(fs, ZipArchiveMode.Create);
+
                 foreach (var fileName in AllowedConfigFiles)
                 {
                     var full = Path.Combine(srcDir, fileName);
@@ -104,9 +178,8 @@ public static class SchoolProfileStore
                         archive.CreateEntryFromFile(file, rel, CompressionLevel.Optimal);
                     }
                 }
-            }
+            });
 
-            File.Move(tempZip, fullZip, overwrite: true);
             return true;
         }
         catch (Exception ex)
@@ -135,20 +208,16 @@ public static class SchoolProfileStore
                 : Path.GetFullPath(targetDataDir);
             Directory.CreateDirectory(dstDir);
             var dstSoundsDir = Path.GetFullPath(Path.Combine(dstDir, "sounds"));
-            var dstDirPrefix = dstDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var dstSoundsPrefix = dstSoundsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
             using var archive = ZipFile.OpenRead(zipPath);
             var validEntries = new List<(ZipArchiveEntry Entry, string TargetPath)>();
 
             foreach (var entry in archive.Entries)
             {
-                var normalized = entry.FullName.Replace('\\', '/').TrimStart('/');
-                if (string.IsNullOrEmpty(normalized) || normalized.EndsWith('/')) continue;
+                var raw = entry.FullName.Replace('\\', '/').TrimStart('/');
+                if (string.IsNullOrEmpty(raw) || raw.EndsWith('/')) continue;
 
-                var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-                if (segments.Any(s => s == ".." || s == ".") || Path.IsPathRooted(normalized))
+                if (!ArchiveSecurityHelper.IsSafeRelativeEntryPath(raw, out var segments))
                 {
                     errorMessage = "Güvenlik hatası: Arşivde geçersiz yol tespit edildi.";
                     return false;
@@ -156,8 +225,7 @@ public static class SchoolProfileStore
 
                 if (segments.Length == 1 && AllowedConfigFiles.Contains(segments[0]))
                 {
-                    var dest = Path.GetFullPath(Path.Combine(dstDir, segments[0]));
-                    if (!dest.StartsWith(dstDirPrefix, cmp))
+                    if (!ArchiveSecurityHelper.TryResolveSafeExtractPath(dstDir, segments[0], out var dest))
                     {
                         errorMessage = "Güvenlik hatası: Hedef dizin dışına yazım engellendi.";
                         return false;
@@ -166,9 +234,8 @@ public static class SchoolProfileStore
                 }
                 else if (segments.Length >= 2 && string.Equals(segments[0], "sounds", StringComparison.OrdinalIgnoreCase))
                 {
-                    var subRel = Path.Combine(segments.Skip(1).ToArray());
-                    var dest = Path.GetFullPath(Path.Combine(dstSoundsDir, subRel));
-                    if (!dest.StartsWith(dstSoundsPrefix, cmp))
+                    var subRel = Path.Combine(segments[1..]);
+                    if (!ArchiveSecurityHelper.TryResolveSafeExtractPath(dstSoundsDir, subRel, out var dest))
                     {
                         errorMessage = "Güvenlik hatası: Ses klasörü dışına yazım engellendi.";
                         return false;
@@ -185,18 +252,15 @@ public static class SchoolProfileStore
 
             foreach (var (entry, targetPath) in validEntries)
             {
-                var parent = Path.GetDirectoryName(targetPath);
-                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-
-                var tempFile = targetPath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-                using (var es = entry.Open())
-                using (var fs = new FileStream(tempFile, FileMode.Create, FileAccess.Write))
+                AtomicFileWriter.WriteWithTempFile(targetPath, tempFile =>
                 {
+                    using var es = entry.Open();
+                    using var fs = new FileStream(tempFile, FileMode.Create, FileAccess.Write);
                     es.CopyTo(fs);
-                }
-                File.Move(tempFile, targetPath, overwrite: true);
+                });
             }
 
+            InvalidateCache();
             return true;
         }
         catch (Exception ex)

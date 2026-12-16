@@ -14,17 +14,8 @@ public static class ProjectSerializer
         errorMessage = string.Empty;
         try
         {
-            var fullPath = Path.GetFullPath(filePath);
-            var dir = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            var tempPath = fullPath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
             var json = JsonSerializer.Serialize(project, StudioJsonOptions.Default);
-            File.WriteAllText(tempPath, json, System.Text.Encoding.UTF8);
-            File.Move(tempPath, fullPath, overwrite: true);
+            AtomicFileWriter.WriteTextAtomic(filePath, json, System.Text.Encoding.UTF8);
             return true;
         }
         catch (Exception ex)

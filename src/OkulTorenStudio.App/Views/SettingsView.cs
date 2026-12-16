@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -663,7 +661,7 @@ public class SettingsView : UserControl, IDisposable
         var actionRow = UiHelpers.MakeWrapRow(8, 4,
             _btnCheckUpdates,
             _btnApplyUpdate,
-            UiHelpers.MakeButton("GitHub Releases Sayfasını Aç", null, () => OpenUrl(_latestCheck?.HtmlUrl ?? AppUpdateService.ReleasesPageUrl)));
+            UiHelpers.MakeButton("GitHub Releases Sayfasını Aç", null, () => UiHelpers.OpenUrl(_latestCheck?.HtmlUrl ?? AppUpdateService.ReleasesPageUrl)));
 
         var updateCard = UiHelpers.CreateCard(new StackPanel
         {
@@ -690,7 +688,7 @@ public class SettingsView : UserControl, IDisposable
                 new Separator { Margin = new Thickness(0, 4) },
                 new TextBlock
                 {
-                    Text = $"OkulTorenStudio v{AppUpdateService.CurrentVersion} (.NET 8 • Avalonia UI 11 • SkiaSharp • PdfPig)  •  Açık kaynaklı okul tören ve yönetim stüdyosu.",
+                    Text = $"Okul Stüdyo v{AppUpdateService.CurrentVersion} (.NET 8 • Avalonia UI 11 • SkiaSharp • PdfPig)  •  Açık kaynaklı okul tören ve yönetim stüdyosu.",
                     Classes = { "muted" },
                     FontSize = 11.5,
                     TextWrapping = TextWrapping.Wrap
@@ -827,7 +825,7 @@ public class SettingsView : UserControl, IDisposable
             if (owner is not null)
             {
                 var confirm = await UiHelpers.ShowChoiceAsync(owner, "Güncellemeyi Uygula ve Yeniden Başlat",
-                    $"OkulTorenStudio v{staged.Version} kurulumu hazırlandı.\nOkul ayarlarınız, verileriniz ve indirilen araçlar (tools/libvlc) korunacaktır.\n\nUygulama kapatılıp güncellenerek yeniden başlatılsın mı?",
+                    $"Okul Stüdyo v{staged.Version} kurulumu hazırlandı.\nOkul ayarlarınız, verileriniz ve indirilen araçlar (tools/libvlc) korunacaktır.\n\nUygulama kapatılıp güncellenerek yeniden başlatılsın mı?",
                     "Şimdi Yeniden Başlat", "Daha Sonra");
                 if (confirm != "Şimdi Yeniden Başlat") return;
             }
@@ -971,7 +969,7 @@ public class SettingsView : UserControl, IDisposable
     private async Task PickLogoAsync()
     {
         var path = await UiHelpers.PickOpenFileAsync(this, "Okul Logosu Seç",
-            ("Görsel Dosyaları", new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp" }));
+            ("Görsel Dosyaları", UiHelpers.ImagePatterns));
         if (string.IsNullOrEmpty(path)) return;
 
         try
@@ -986,29 +984,29 @@ public class SettingsView : UserControl, IDisposable
 
             const int maxSide = 512;
             SKBitmap target = src;
-            bool ownsTarget = false;
-            if (src.Width > maxSide || src.Height > maxSide)
-            {
-                double scale = Math.Min((double)maxSide / src.Width, (double)maxSide / src.Height);
-                int nw = Math.Max(1, (int)Math.Round(src.Width * scale));
-                int nh = Math.Max(1, (int)Math.Round(src.Height * scale));
-                target = new SKBitmap(nw, nh, SKColorType.Bgra8888, SKAlphaType.Unpremul);
-                ownsTarget = true;
-                using var canvas = new SKCanvas(target);
-                using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-                canvas.Clear(SKColors.Transparent);
-                canvas.DrawBitmap(src, new SKRect(0, 0, nw, nh), paint);
-            }
-
+            SKBitmap? resized = null;
             try
             {
+                if (src.Width > maxSide || src.Height > maxSide)
+                {
+                    double scale = Math.Min((double)maxSide / src.Width, (double)maxSide / src.Height);
+                    int nw = Math.Max(1, (int)Math.Round(src.Width * scale));
+                    int nh = Math.Max(1, (int)Math.Round(src.Height * scale));
+                    resized = new SKBitmap(nw, nh, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+                    using var canvas = new SKCanvas(resized);
+                    using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+                    canvas.Clear(SKColors.Transparent);
+                    canvas.DrawBitmap(src, new SKRect(0, 0, nw, nh), paint);
+                    target = resized;
+                }
+
                 var png = ImageProcessor.EncodePng(target);
                 _logoBase64 = Convert.ToBase64String(png);
                 RefreshLogoPreview();
             }
             finally
             {
-                if (ownsTarget) target.Dispose();
+                resized?.Dispose();
             }
         }
         catch (Exception ex)
@@ -1073,7 +1071,7 @@ public class SettingsView : UserControl, IDisposable
 
     private async Task ExportBackupAsync()
     {
-        var suggested = $"OkulToren_Yedek_{DateTime.Now:yyyyMMdd}.zip";
+        var suggested = $"OkulStudyo_Yedek_{DateTime.Now:yyyyMMdd}.zip";
         var path = await UiHelpers.PickSaveFileAsync(this, "Okul Ayarlarını Yedekle", suggested, "zip", "ZIP Yedek Paketi", "*.zip");
         if (string.IsNullOrEmpty(path)) return;
 
@@ -1092,7 +1090,7 @@ public class SettingsView : UserControl, IDisposable
             "Dosya Seç ve Geri Yükle", "İptal");
         if (confirm != "Dosya Seç ve Geri Yükle") return;
 
-        var path = await UiHelpers.PickOpenFileAsync(this, "Yedek Paketi Seç (.zip)", ("ZIP Yedek", new[] { "*.zip" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Yedek Paketi Seç (.zip)", ("ZIP Yedek", UiHelpers.ZipOnlyPatterns));
         if (string.IsNullOrEmpty(path)) return;
 
         if (SchoolProfileStore.ImportBackupZip(path, out var err))
@@ -1226,45 +1224,7 @@ public class SettingsView : UserControl, IDisposable
         try
         {
             Directory.CreateDirectory(path);
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
-                var psi = new ProcessStartInfo("open") { UseShellExecute = false };
-                psi.ArgumentList.Add(path);
-                Process.Start(psi);
-            }
-            else
-            {
-                var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
-                psi.ArgumentList.Add(path);
-                Process.Start(psi);
-            }
-        }
-        catch { }
-    }
-
-    private static void OpenUrl(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
-        try
-        {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
-                var psi = new ProcessStartInfo("open") { UseShellExecute = false };
-                psi.ArgumentList.Add(url);
-                Process.Start(psi);
-            }
-            else
-            {
-                var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
-                psi.ArgumentList.Add(url);
-                Process.Start(psi);
-            }
+            UiHelpers.OpenInShell(path);
         }
         catch { }
     }
@@ -1277,5 +1237,6 @@ public class SettingsView : UserControl, IDisposable
         var prevBmp = _logoPreview.Source as Bitmap;
         _logoPreview.Source = null;
         prevBmp?.Dispose();
+        GC.SuppressFinalize(this);
     }
 }

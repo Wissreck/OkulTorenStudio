@@ -18,6 +18,9 @@ public class TimetableView : UserControl, IDisposable
     private static readonly string[] DayShorts = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
     private static readonly string[] BlockPatternPresets = { "Otomatik", "2+2+2", "2+2+1", "2+2", "2+1", "2", "1+1", "1" };
 
+    private static readonly char[] GuidanceExcludedDelimiters = { ',', ';', ' ', '-', '/' };
+    private static readonly string[] TtProjPatterns = { "*.ttproj" };
+
     private TimetableDataset _dataset;
     private TimetableSolution _solution = new();
     private string _selectedClass = string.Empty;
@@ -27,7 +30,9 @@ public class TimetableView : UserControl, IDisposable
     private double _previewZoom = 1.0;
     private bool _suppressEvents;
     private bool _isSolving;
+    private bool _previewDirty;
     private bool _disposed;
+    private readonly TabControl _tabs = new() { Margin = new Thickness(0, 4, 0, 0) };
 
     // Busy Overlay
     private readonly HarmonicDotLoader _solveLoader = new()
@@ -138,10 +143,10 @@ public class TimetableView : UserControl, IDisposable
 
         // Top Toolbar
         var presetFlyout = new MenuFlyout();
-        presetFlyout.Items.Add(MakeMenuItem("MEB Ortaokul (5-8. Sınıflar • 40 Saat)", () => LoadPreset(TimetableDataset.CreateMebMiddleSchoolSample())));
-        presetFlyout.Items.Add(MakeMenuItem("MEB Anadolu Lisesi (9-12. Sınıflar • 40 Saat)", () => LoadPreset(TimetableDataset.CreateMebHighSchoolSample())));
+        presetFlyout.Items.Add(UiHelpers.MakeMenuItem("MEB Ortaokul (5-8. Sınıflar • 40 Saat)", () => LoadPreset(TimetableDataset.CreateMebMiddleSchoolSample())));
+        presetFlyout.Items.Add(UiHelpers.MakeMenuItem("MEB Anadolu Lisesi (9-12. Sınıflar • 40 Saat)", () => LoadPreset(TimetableDataset.CreateMebHighSchoolSample())));
         presetFlyout.Items.Add(new Separator());
-        presetFlyout.Items.Add(MakeMenuItem("Boş 8 Derslik Taslak", () => LoadPreset(new TimetableDataset
+        presetFlyout.Items.Add(UiHelpers.MakeMenuItem("Boş 8 Derslik Taslak", () => LoadPreset(new TimetableDataset
         {
             Title = "Yeni Haftalık Ders Programı",
             NumDays = 5,
@@ -150,8 +155,8 @@ public class TimetableView : UserControl, IDisposable
         })));
 
         var fileFlyout = new MenuFlyout();
-        fileFlyout.Items.Add(MakeMenuItem("Proje Aç (.ttproj)...", () => _ = OpenProjectAsync()));
-        fileFlyout.Items.Add(MakeMenuItem("Proje Kaydet (.ttproj)...", () => _ = SaveProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Aç (.ttproj)...", () => _ = OpenProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Kaydet (.ttproj)...", () => _ = SaveProjectAsync()));
 
         var importProgramBtn = UiHelpers.MakeButton("📥 PDF / Program Al", null, () => _ = ImportFullTimetableFromFileAsync());
         ToolTip.SetTip(importProgramBtn, "Ders programı özetinden (PDF, Excel, CSV) sınıfları, sınıf öğretmenlerini, öğretmenleri ve dersleri tek tıkla içe aktar");
@@ -196,18 +201,22 @@ public class TimetableView : UserControl, IDisposable
         root.Children.Add(_statusBanner);
 
         // Tabs (concise labels stay on 1 line even at 1024px)
-        var tabs = new TabControl { Margin = new Thickness(0, 4, 0, 0) };
-        tabs.Items.Add(new TabItem { Header = "📚 Sınıflar & Dersler", Content = BuildClassesCoursesTab() });
-        tabs.Items.Add(new TabItem { Header = "👨‍🏫 Öğretmenler", Content = BuildTeachersTab() });
-        tabs.Items.Add(new TabItem { Header = "📅 Haftalık Program", Content = BuildInteractiveGridTab() });
-        tabs.Items.Add(new TabItem { Header = "🖨 Canlı Önizleme", Content = BuildLivePreviewTab() });
-        tabs.Items.Add(new TabItem { Header = "🏫 Derslik & Ayarlar", Content = BuildRoomsSettingsTab() });
-        tabs.SelectionChanged += (_, _) =>
+        _tabs.Items.Add(new TabItem { Header = "📚 Sınıflar & Dersler", Content = BuildClassesCoursesTab() });
+        _tabs.Items.Add(new TabItem { Header = "👨‍🏫 Öğretmenler", Content = BuildTeachersTab() });
+        _tabs.Items.Add(new TabItem { Header = "📅 Haftalık Program", Content = BuildInteractiveGridTab() });
+        _tabs.Items.Add(new TabItem { Header = "🖨 Canlı Önizleme", Content = BuildLivePreviewTab() });
+        _tabs.Items.Add(new TabItem { Header = "🏫 Derslik & Ayarlar", Content = BuildRoomsSettingsTab() });
+        _tabs.SelectionChanged += (_, _) =>
         {
-            if (tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
+            if (_tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
         };
-        Grid.SetRow(tabs, 2);
-        root.Children.Add(tabs);
+        EffectiveViewportChanged += (_, _) =>
+        {
+            if (_previewDirty && _tabs.SelectedIndex == 3 && IsEffectivelyVisible)
+                RefreshLivePreviewBitmap();
+        };
+        Grid.SetRow(_tabs, 2);
+        root.Children.Add(_tabs);
 
         Grid.SetRow(_busyOverlay, 0);
         Grid.SetRowSpan(_busyOverlay, 3);
@@ -217,6 +226,12 @@ public class TimetableView : UserControl, IDisposable
 
         SyncAllFromDataset();
         RunSolve(preserveLocks: false);
+    }
+
+    public void SelectTab(int index)
+    {
+        if (index >= 0 && index < _tabs.ItemCount)
+            _tabs.SelectedIndex = index;
     }
 
     // ─── Tab 1: Classes & Courses ───
@@ -726,7 +741,7 @@ public class TimetableView : UserControl, IDisposable
             _dataset.GuidanceRule.Day = (_guidanceDayCombo.SelectedItem as ComboBoxItem)?.Tag is int d ? d : 1;
             _dataset.GuidanceRule.Hour = Math.Max(0, (int)(_guidanceHourUpDown.Value ?? 6) - 1);
             var excl = new List<int>();
-            foreach (var tok in (_guidanceExcludedBox.Text ?? string.Empty).Split(new[] { ',', ';', ' ', '-', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var tok in (_guidanceExcludedBox.Text ?? string.Empty).Split(GuidanceExcludedDelimiters, StringSplitOptions.RemoveEmptyEntries))
             {
                 if (int.TryParse(tok.Trim(), out int g) && g is >= 1 and <= 12 && !excl.Contains(g))
                     excl.Add(g);
@@ -1881,6 +1896,13 @@ public class TimetableView : UserControl, IDisposable
     private void RefreshLivePreviewBitmap()
     {
         if (_disposed) return;
+        if (_tabs.SelectedIndex != 3 || !IsEffectivelyVisible)
+        {
+            _previewDirty = true;
+            return;
+        }
+        _previewDirty = false;
+
         var profile = SchoolProfileStore.Load();
         string scope = (_previewTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "All";
         int pageIdx = (_previewPageCombo.SelectedItem as ComboBoxItem)?.Tag is int p ? p : 0;
@@ -1969,13 +1991,8 @@ public class TimetableView : UserControl, IDisposable
         RefreshLivePreviewBitmap();
     }
 
-    private void SetStatusBanner(string msg, bool ok)
-    {
-        _statusText.Text = msg;
-        _statusBanner.Background = new SolidColorBrush(Color.Parse(ok ? "#ECFDF5" : "#FEF2F2"));
-        _statusBanner.BorderBrush = new SolidColorBrush(Color.Parse(ok ? "#6EE7B7" : "#FCA5A5"));
-        _statusText.Foreground = new SolidColorBrush(Color.Parse(ok ? "#065F46" : "#991B1B"));
-    }
+    private void SetStatusBanner(string msg, bool ok) =>
+        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, msg, ok ? StatusBannerKind.Success : StatusBannerKind.Error);
 
     private void LoadPreset(TimetableDataset ds)
     {
@@ -2167,7 +2184,7 @@ public class TimetableView : UserControl, IDisposable
     private async Task ImportTeachersFromFileAsync()
     {
         var paths = await UiHelpers.PickOpenFilesAsync(this, "Öğretmen Listesi İçe Aktar",
-            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+            ("PDF / Excel / CSV / TXT", UiHelpers.TabularImportPatterns));
         if (paths.Count == 0) return;
         try
         {
@@ -2280,7 +2297,7 @@ public class TimetableView : UserControl, IDisposable
     private async Task ImportFullTimetableFromFileAsync()
     {
         var paths = await UiHelpers.PickOpenFilesAsync(this, "Ders Programı Özeti İçe Aktar (PDF / Excel / CSV)",
-            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+            ("PDF / Excel / CSV / TXT", UiHelpers.TabularImportPatterns));
         if (paths.Count == 0) return;
 
         try
@@ -2495,7 +2512,7 @@ public class TimetableView : UserControl, IDisposable
     private async Task ImportClassesFromFileAsync()
     {
         var paths = await UiHelpers.PickOpenFilesAsync(this, "Sınıf / Şube Listesi İçe Aktar (PDF / Excel / CSV)",
-            ("PDF / Excel / CSV / TXT", new[] { "*.pdf", "*.xlsx", "*.csv", "*.tsv", "*.txt" }));
+            ("PDF / Excel / CSV / TXT", UiHelpers.TabularImportPatterns));
         if (paths.Count == 0) return;
 
         try
@@ -2611,15 +2628,16 @@ public class TimetableView : UserControl, IDisposable
 
     private async Task OpenProjectAsync()
     {
-        var path = await UiHelpers.PickOpenFileAsync(this, "Ders Programı Aç", ("Ders Programı Projesi", new[] { "*.ttproj" }));
+        var path = await UiHelpers.PickOpenFileAsync(this, "Ders Programı Aç", ("Ders Programı Projesi", TtProjPatterns));
         if (string.IsNullOrEmpty(path)) return;
-        if (TimetableDataset.LoadFromFile(path, out var loaded, out var err))
+        var res = await Task.Run(() => (Ok: TimetableDataset.LoadFromFile(path, out var loaded, out var err), Loaded: loaded, Err: err));
+        if (res.Ok)
         {
-            LoadPreset(loaded);
+            LoadPreset(res.Loaded);
         }
         else if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", err);
+            await UiHelpers.ShowInfoAsync(w, "Açma Hatası", res.Err);
         }
     }
 
@@ -2627,37 +2645,42 @@ public class TimetableView : UserControl, IDisposable
     {
         var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programı Kaydet", "DersProgrami.ttproj", "ttproj", "Ders Programı Projesi", "*.ttproj");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = TimetableDataset.SaveToFile(_dataset, path, out var err);
+        var ds = _dataset;
+        var res = await Task.Run(() => (Ok: TimetableDataset.SaveToFile(ds, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Kaydedildi" : "Hata", ok ? $"Proje kaydedildi:\n{path}" : err);
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Kaydedildi" : "Hata", res.Ok ? $"Proje kaydedildi:\n{path}" : res.Err);
         }
     }
 
     private async Task ExportPdfAsync()
     {
-        if (_solution.Placements.Count == 0) RunSolve(preserveLocks: true);
+        if (_solution.Placements.Count == 0) await RunSolveAsync(preserveLocks: true);
         var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programı PDF İndir", "HaftalikDersProgrami.pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
         string scope = (_previewTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "All";
         var profile = SchoolProfileStore.Load();
-        bool ok = OfficialDocumentPdfRenderer.ExportTimetablePdf(profile, _dataset, _solution, scope, path);
+        var ds = _dataset;
+        var sol = _solution;
+        var res = await Task.Run(() => (Ok: OfficialDocumentPdfRenderer.ExportTimetablePdf(profile, ds, sol, scope, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Ders programı PDF kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "PDF Oluşturuldu" : "Hata", res.Ok ? $"Ders programı PDF kaydedildi:\n{path}" : res.Err);
         }
     }
 
     private async Task ExportDocxAsync()
     {
-        if (_solution.Placements.Count == 0) RunSolve(preserveLocks: true);
+        if (_solution.Placements.Count == 0) await RunSolveAsync(preserveLocks: true);
         var path = await UiHelpers.PickSaveFileAsync(this, "Ders Programı Word İndir", "HaftalikDersProgrami.docx", "docx", "Word Belgesi", "*.docx");
         if (string.IsNullOrEmpty(path)) return;
 
         int days = Math.Clamp(_dataset.NumDays, 1, 7);
         int hours = Math.Clamp(_dataset.HoursPerDay, 1, 12);
         var tMap = _dataset.Teachers.ToDictionary(t => t.Id, t => t.Name);
-        var headers = new[] { "Ders" }.Concat(Enumerable.Range(0, days).Select(d => DayNames[d % DayNames.Length])).ToList();
+        var headers = new List<string>(days + 1) { "Ders" };
+        for (int d = 0; d < days; d++)
+            headers.Add(DayNames[d % DayNames.Length]);
         var sections = new List<DocxTableSection>();
 
         foreach (var cls in _dataset.Classes)
@@ -2683,23 +2706,16 @@ public class TimetableView : UserControl, IDisposable
         }
 
         var profile = SchoolProfileStore.Load();
-        bool ok = DocxExporter.ExportTabularDocumentDocx(profile, _dataset.Title, "Sınıf Haftalık Ders Programları", sections, landscape: true, path, out var err);
+        var title = _dataset.Title;
+        var res = await Task.Run(() => (Ok: DocxExporter.ExportTabularDocumentDocx(profile, title, "Sınıf Haftalık Ders Programları", sections, landscape: true, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Word Oluşturuldu" : "Hata", ok ? $"Word belgesi kaydedildi:\n{path}" : err);
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Word Oluşturuldu" : "Hata", res.Ok ? $"Word belgesi kaydedildi:\n{path}" : res.Err);
         }
     }
 
-    private static StackPanel MakeLabeled(string label, Control ctrl) => new()
-    {
-        Spacing = 4,
-        Margin = new Thickness(0, 0, 12, 6),
-        Children =
-        {
-            new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" } },
-            ctrl
-        }
-    };
+    private static StackPanel MakeLabeled(string label, Control ctrl) =>
+        UiHelpers.MakeLabeled(label, ctrl, 4).Also(p => p.Margin = new Thickness(0, 0, 12, 6));
 
     private static Border MakeKpiBadge(string title, TextBlock valueTb) => new()
     {
@@ -2725,13 +2741,6 @@ public class TimetableView : UserControl, IDisposable
         }
     };
 
-    private static MenuItem MakeMenuItem(string header, Action onClick)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => onClick();
-        return mi;
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -2739,5 +2748,6 @@ public class TimetableView : UserControl, IDisposable
         _previewImage.Source = null;
         _previewBitmap?.Dispose();
         _previewBitmap = null;
+        GC.SuppressFinalize(this);
     }
 }

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OkulTorenStudio.Core.Config;
+using OkulTorenStudio.Core.IO;
 
 namespace OkulTorenStudio.Core.Timetable;
 
@@ -118,6 +119,8 @@ public class TimetableCourse
     [JsonConverter(typeof(SlotSetJsonConverter))]
     public HashSet<(int Day, int Hour)> PinnedSlots { get; set; } = new();
 
+    private static readonly char[] BlockPatternSeparators = { '+', ',', '-', ';', ' ', '/' };
+
     public List<int> ResolveBlockLengths(int maxHoursPerDay)
     {
         int cap = Math.Clamp(maxHoursPerDay, 1, 14);
@@ -126,7 +129,7 @@ public class TimetableCourse
 
         if (!string.IsNullOrWhiteSpace(BlockPattern))
         {
-            var tokens = BlockPattern.Split(new[] { '+', ',', '-', ';', ' ', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            var tokens = BlockPattern.Split(BlockPatternSeparators, StringSplitOptions.RemoveEmptyEntries);
             foreach (var tok in tokens)
             {
                 if (int.TryParse(tok.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int len) && len >= 1)
@@ -184,7 +187,7 @@ public class TimetableCourse
             return (explicitHex.Trim(), "#1E293B");
         }
 
-        var lower = (subjectName ?? string.Empty).ToLower(CultureInfo.GetCultureInfo("tr-TR"));
+        var lower = (subjectName ?? string.Empty).ToLower(TurkishTextHelper.TrCulture);
         if (lower.Contains("türkçe") || lower.Contains("türk dili") || lower.Contains("edebiyat") || lower.Contains("okuma") || lower.Contains("osmanlı"))
             return ("#DBEAFE", "#1D4ED8");
         if (lower.Contains("mat"))
@@ -213,8 +216,8 @@ public class TimetableCourse
             ("#DCFCE7", "#166534"),
             ("#FEE2E2", "#B91C1C")
         };
-        int h = Math.Abs((subjectName ?? string.Empty).GetHashCode(StringComparison.OrdinalIgnoreCase));
-        return fallback[h % fallback.Length];
+        uint h = (uint)(subjectName ?? string.Empty).GetHashCode(StringComparison.OrdinalIgnoreCase);
+        return fallback[h % (uint)fallback.Length];
     }
 }
 
@@ -229,11 +232,9 @@ public class TimetableGuidanceRule
     public bool MatchesCourse(TimetableCourse course)
     {
         if (!Enabled || string.IsNullOrWhiteSpace(SubjectKeyword)) return false;
-        var tr = CultureInfo.GetCultureInfo("tr-TR");
         var keyword = SubjectKeyword.Trim();
         var subj = (course.SubjectName ?? string.Empty).Trim();
-        if (subj.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0 &&
-            !subj.ToLower(tr).Contains(keyword.ToLower(tr)))
+        if (TurkishTextHelper.TrCulture.CompareInfo.IndexOf(subj, keyword, CompareOptions.IgnoreCase) < 0)
         {
             return false;
         }
@@ -268,10 +269,9 @@ public class TimetableDataset
         if (ClassHomeroomTeachers.TryGetValue(key, out var exact))
             return exact ?? string.Empty;
 
-        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
         foreach (var kv in ClassHomeroomTeachers)
         {
-            if (trIgnore.Equals(kv.Key.Trim(), key))
+            if (TurkishTextHelper.TrIgnoreCase.Equals(kv.Key.Trim(), key))
                 return kv.Value ?? string.Empty;
         }
         return string.Empty;
@@ -281,8 +281,7 @@ public class TimetableDataset
     {
         if (string.IsNullOrWhiteSpace(className)) return;
         var key = className.Trim();
-        var trIgnore = StringComparer.Create(CultureInfo.GetCultureInfo("tr-TR"), true);
-        foreach (var existingKey in ClassHomeroomTeachers.Keys.Where(k => trIgnore.Equals(k.Trim(), key)).ToList())
+        foreach (var existingKey in ClassHomeroomTeachers.Keys.Where(k => TurkishTextHelper.TrIgnoreCase.Equals(k.Trim(), key)).ToList())
         {
             ClassHomeroomTeachers.Remove(existingKey);
         }
@@ -451,47 +450,11 @@ public class TimetableDataset
         return ds;
     }
 
-    public static bool SaveToFile(TimetableDataset ds, string filePath, out string errorMessage)
-    {
-        errorMessage = string.Empty;
-        try
-        {
-            AppStoragePaths.WriteJsonAtomic(filePath, ds);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = "Ders programı kaydedilemedi: " + ex.Message;
-            return false;
-        }
-    }
+    public static bool SaveToFile(TimetableDataset ds, string filePath, out string errorMessage) =>
+        IO.JsonDatasetHelper.SaveToFile(ds, filePath, "Ders programı kaydedilemedi", out errorMessage);
 
-    public static bool LoadFromFile(string filePath, out TimetableDataset dataset, out string errorMessage)
-    {
-        dataset = new TimetableDataset();
-        errorMessage = string.Empty;
-        try
-        {
-            if (!File.Exists(filePath))
-            {
-                errorMessage = "Dosya bulunamadı: " + filePath;
-                return false;
-            }
-            var parsed = AppStoragePaths.ReadJsonOrDefault<TimetableDataset?>(filePath, () => null);
-            if (parsed is null)
-            {
-                errorMessage = "Geçersiz ders programı dosyası.";
-                return false;
-            }
-            dataset = parsed;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = "Ders programı açılamadı: " + ex.Message;
-            return false;
-        }
-    }
+    public static bool LoadFromFile(string filePath, out TimetableDataset dataset, out string errorMessage) =>
+        IO.JsonDatasetHelper.LoadFromFile(filePath, () => new TimetableDataset(), "Ders programı açılamadı", out dataset, out errorMessage);
 
     public static List<TimetableTeacher> ParseTeachersFromRows(IReadOnlyList<string[]> rows)
     {
@@ -504,9 +467,6 @@ public class TimetableDataset
             MaxDailyHours = r.NumericHint is >= 1 and <= 12 ? r.NumericHint.Value : 6
         }).ToList();
     }
-
-    public static IO.TimetableImportResult ImportTimetableFromRows(IReadOnlyList<string[]> rows, string? fileNameHint = null) =>
-        IO.TimetableImportParser.Parse(rows, fileNameHint);
 }
 
 public record TimetablePlacement(string ClassName, string SubjectName, string TeacherId, int Day, int Hour)
@@ -523,8 +483,6 @@ public class TimetableSolution
     public string Message { get; set; } = string.Empty;
     public int PlacedHours { get; set; }
     public int TotalRequestedHours { get; set; }
-    public int PlacedBlocks { get; set; }
-    public int TotalBlocks { get; set; }
     public int TeacherGapCount { get; set; }
     public int ClassGapCount { get; set; }
     public int SameDayViolations { get; set; }
@@ -536,7 +494,7 @@ public class TimetableSolution
 
 public static class TimetableSolver
 {
-    private static readonly string[] DayNamesTr = { "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar" };
+    private static readonly string[] DayNamesTr = IO.TurkishTextHelper.DayNames;
 
     private sealed class BlockTask
     {
@@ -545,6 +503,7 @@ public static class TimetableSolver
         public int ClassIdx;
         public int TeacherIdx;
         public int RoomIdx; // -1 if none
+        public int SubjectId;
         public string ClassName = string.Empty;
         public string SubjectName = string.Empty;
         public string TeacherId = string.Empty;
@@ -554,7 +513,6 @@ public static class TimetableSolver
         public bool Placed;
         public int Day = -1;
         public int StartHour = -1;
-        public int LegalOptionsCache;
     }
 
     private sealed class ScheduleState
@@ -563,56 +521,54 @@ public static class TimetableSolver
         public readonly int HoursPerDay;
         public readonly int ClassCount;
         public readonly int TeacherCount;
-        public readonly int RoomCount;
+        public readonly int SubjectCount;
         public readonly bool[,,] ClassBusy;
         public readonly bool[,,] TeacherBusy;
         public readonly bool[,,] RoomBusy;
         public readonly int[,] TeacherDayLoad;
+        public readonly int[] TeacherActiveDays;
+        public readonly int[,] ClassDayLoad;
+        public readonly int[,,] ClassDaySubjectCount;
         public readonly bool[,,] TeacherClosed;
         public readonly int[] TeacherMaxDaily;
         public readonly int[] TeacherMaxActiveDays;
         public readonly int[] TeacherDesiredMinEmptyDays;
         public readonly BlockTask[] Tasks;
-        public readonly TimetablePlacement?[,,] ClassGrid; // [class, day, hour]
         public readonly BlockTask?[,,] BlockAtClassSlot;
+        public readonly BlockTask?[,,] BlockAtTeacherSlot;
+        public readonly BlockTask?[,,] BlockAtRoomSlot;
 
         public ScheduleState(
-            int days, int hours, int classCount, int teacherCount, int roomCount,
+            int days, int hours, int classCount, int teacherCount, int roomCount, int subjectCount,
             bool[,,] teacherClosed, int[] teacherMaxDaily, int[] teacherMaxActiveDays, int[] teacherDesiredMinEmptyDays, BlockTask[] tasks)
         {
             NumDays = days;
             HoursPerDay = hours;
             ClassCount = classCount;
             TeacherCount = teacherCount;
-            RoomCount = roomCount;
+            SubjectCount = Math.Max(1, subjectCount);
             ClassBusy = new bool[classCount, days, hours];
             TeacherBusy = new bool[teacherCount, days, hours];
             RoomBusy = new bool[Math.Max(1, roomCount), days, hours];
             TeacherDayLoad = new int[teacherCount, days];
+            TeacherActiveDays = new int[teacherCount];
+            ClassDayLoad = new int[classCount, days];
+            ClassDaySubjectCount = new int[classCount, days, SubjectCount];
             TeacherClosed = teacherClosed;
             TeacherMaxDaily = teacherMaxDaily;
             TeacherMaxActiveDays = teacherMaxActiveDays;
             TeacherDesiredMinEmptyDays = teacherDesiredMinEmptyDays;
             Tasks = tasks;
-            ClassGrid = new TimetablePlacement[classCount, days, hours];
             BlockAtClassSlot = new BlockTask[classCount, days, hours];
-        }
-
-        public int GetTeacherActiveDays(int teacherIdx)
-        {
-            int count = 0;
-            for (int day = 0; day < NumDays; day++)
-            {
-                if (TeacherDayLoad[teacherIdx, day] > 0) count++;
-            }
-            return count;
+            BlockAtTeacherSlot = new BlockTask[teacherCount, days, hours];
+            BlockAtRoomSlot = new BlockTask[Math.Max(1, roomCount), days, hours];
         }
 
         public bool CanPlace(BlockTask t, int d, int h)
         {
             if (d < 0 || d >= NumDays || h < 0 || h + t.Length > HoursPerDay) return false;
             if (TeacherDayLoad[t.TeacherIdx, d] + t.Length > TeacherMaxDaily[t.TeacherIdx]) return false;
-            if (TeacherDayLoad[t.TeacherIdx, d] == 0 && GetTeacherActiveDays(t.TeacherIdx) >= TeacherMaxActiveDays[t.TeacherIdx])
+            if (TeacherDayLoad[t.TeacherIdx, d] == 0 && TeacherActiveDays[t.TeacherIdx] >= TeacherMaxActiveDays[t.TeacherIdx])
                 return false;
 
             for (int k = 0; k < t.Length; k++)
@@ -626,9 +582,9 @@ public static class TimetableSolver
             return true;
         }
 
-        public bool CanPlaceIgnoringExisting(BlockTask t, int d, int h, out List<BlockTask> blockers)
+        public bool TryGetBlockersIgnoringExisting(BlockTask t, int d, int h, List<BlockTask> blockers)
         {
-            blockers = new List<BlockTask>(2);
+            blockers.Clear();
             if (d < 0 || d >= NumDays || h < 0 || h + t.Length > HoursPerDay) return false;
 
             for (int k = 0; k < t.Length; k++)
@@ -637,7 +593,7 @@ public static class TimetableSolver
                 if (TeacherClosed[t.TeacherIdx, d, hh]) return false;
             }
 
-            // Collect conflicting placed tasks across class/teacher/room in [d, h..h+Length-1]
+            // Collect conflicting placed tasks across class/teacher/room in [d, h..h+Length-1] in O(1)
             for (int k = 0; k < t.Length; k++)
             {
                 int hh = h + k;
@@ -645,27 +601,45 @@ public static class TimetableSolver
                 {
                     var blk = BlockAtClassSlot[t.ClassIdx, d, hh];
                     if (blk is null) return false; // locked placement
-                    if (!blockers.Contains(blk)) blockers.Add(blk);
+                    if (!ContainsRef(blockers, blk))
+                    {
+                        if (blockers.Count >= 2) return false;
+                        blockers.Add(blk);
+                    }
                 }
 
                 if (TeacherBusy[t.TeacherIdx, d, hh])
                 {
-                    var blk = FindTaskUsingTeacherSlot(t.TeacherIdx, d, hh);
+                    var blk = BlockAtTeacherSlot[t.TeacherIdx, d, hh];
                     if (blk is null) return false; // locked placement
-                    if (!blockers.Contains(blk)) blockers.Add(blk);
+                    if (!ContainsRef(blockers, blk))
+                    {
+                        if (blockers.Count >= 2) return false;
+                        blockers.Add(blk);
+                    }
                 }
 
                 if (t.RoomIdx >= 0 && RoomBusy[t.RoomIdx, d, hh])
                 {
-                    var blk = FindTaskUsingRoomSlot(t.RoomIdx, d, hh);
+                    var blk = BlockAtRoomSlot[t.RoomIdx, d, hh];
                     if (blk is null) return false; // locked placement
-                    if (!blockers.Contains(blk)) blockers.Add(blk);
+                    if (!ContainsRef(blockers, blk))
+                    {
+                        if (blockers.Count >= 2) return false;
+                        blockers.Add(blk);
+                    }
                 }
-
-                if (blockers.Count > 2) return false;
             }
 
-            int evictedSameTeacherLoad = blockers.Where(b => b.TeacherIdx == t.TeacherIdx && b.Day == d).Sum(b => b.Length);
+            if (blockers.Count == 0) return false;
+
+            int evictedSameTeacherLoad = 0;
+            for (int i = 0; i < blockers.Count; i++)
+            {
+                var b = blockers[i];
+                if (b.TeacherIdx == t.TeacherIdx && b.Day == d)
+                    evictedSameTeacherLoad += b.Length;
+            }
             if (TeacherDayLoad[t.TeacherIdx, d] - evictedSameTeacherLoad + t.Length > TeacherMaxDaily[t.TeacherIdx])
                 return false;
 
@@ -674,7 +648,13 @@ public static class TimetableSolver
                 int activeDaysAfter = 0;
                 for (int day = 0; day < NumDays; day++)
                 {
-                    int evictedOnDay = blockers.Where(b => b.TeacherIdx == t.TeacherIdx && b.Day == day).Sum(b => b.Length);
+                    int evictedOnDay = 0;
+                    for (int i = 0; i < blockers.Count; i++)
+                    {
+                        var b = blockers[i];
+                        if (b.TeacherIdx == t.TeacherIdx && b.Day == day)
+                            evictedOnDay += b.Length;
+                    }
                     int loadAfter = TeacherDayLoad[t.TeacherIdx, day] - evictedOnDay + (day == d ? t.Length : 0);
                     if (loadAfter > 0) activeDaysAfter++;
                 }
@@ -685,24 +665,13 @@ public static class TimetableSolver
             return true;
         }
 
-        private BlockTask? FindTaskUsingTeacherSlot(int teacherIdx, int d, int h)
+        private static bool ContainsRef(List<BlockTask> list, BlockTask item)
         {
-            foreach (var b in Tasks)
+            for (int i = 0; i < list.Count; i++)
             {
-                if (b.Placed && b.TeacherIdx == teacherIdx && b.Day == d && h >= b.StartHour && h < b.StartHour + b.Length)
-                    return b;
+                if (ReferenceEquals(list[i], item)) return true;
             }
-            return null;
-        }
-
-        private BlockTask? FindTaskUsingRoomSlot(int roomIdx, int d, int h)
-        {
-            foreach (var b in Tasks)
-            {
-                if (b.Placed && b.RoomIdx == roomIdx && b.Day == d && h >= b.StartHour && h < b.StartHour + b.Length)
-                    return b;
-            }
-            return null;
+            return false;
         }
 
         public void Place(BlockTask t, int d, int h)
@@ -710,14 +679,23 @@ public static class TimetableSolver
             t.Placed = true;
             t.Day = d;
             t.StartHour = h;
+            if (TeacherDayLoad[t.TeacherIdx, d] == 0)
+                TeacherActiveDays[t.TeacherIdx]++;
             TeacherDayLoad[t.TeacherIdx, d] += t.Length;
+            ClassDayLoad[t.ClassIdx, d] += t.Length;
+            ClassDaySubjectCount[t.ClassIdx, d, t.SubjectId]++;
             for (int k = 0; k < t.Length; k++)
             {
                 int hh = h + k;
                 ClassBusy[t.ClassIdx, d, hh] = true;
                 TeacherBusy[t.TeacherIdx, d, hh] = true;
-                if (t.RoomIdx >= 0) RoomBusy[t.RoomIdx, d, hh] = true;
+                if (t.RoomIdx >= 0)
+                {
+                    RoomBusy[t.RoomIdx, d, hh] = true;
+                    BlockAtRoomSlot[t.RoomIdx, d, hh] = t;
+                }
                 BlockAtClassSlot[t.ClassIdx, d, hh] = t;
+                BlockAtTeacherSlot[t.TeacherIdx, d, hh] = t;
             }
         }
 
@@ -727,13 +705,22 @@ public static class TimetableSolver
             int d = t.Day;
             int h = t.StartHour;
             TeacherDayLoad[t.TeacherIdx, d] -= t.Length;
+            if (TeacherDayLoad[t.TeacherIdx, d] == 0)
+                TeacherActiveDays[t.TeacherIdx]--;
+            ClassDayLoad[t.ClassIdx, d] -= t.Length;
+            ClassDaySubjectCount[t.ClassIdx, d, t.SubjectId]--;
             for (int k = 0; k < t.Length; k++)
             {
                 int hh = h + k;
                 ClassBusy[t.ClassIdx, d, hh] = false;
                 TeacherBusy[t.TeacherIdx, d, hh] = false;
-                if (t.RoomIdx >= 0) RoomBusy[t.RoomIdx, d, hh] = false;
+                if (t.RoomIdx >= 0)
+                {
+                    RoomBusy[t.RoomIdx, d, hh] = false;
+                    BlockAtRoomSlot[t.RoomIdx, d, hh] = null;
+                }
                 BlockAtClassSlot[t.ClassIdx, d, hh] = null;
+                BlockAtTeacherSlot[t.TeacherIdx, d, hh] = null;
             }
             t.Placed = false;
             t.Day = -1;
@@ -792,7 +779,7 @@ public static class TimetableSolver
         // 1. Runtime lockedPlacements (or persisted ds.PinnedPlacements)
         // 2. Course-level PinnedSlots
         // 3. GuidanceRule (e.g. Salı 6. ders Rehberlik, 11. sınıflar hariç)
-        var trCulture = CultureInfo.GetCultureInfo("tr-TR");
+        var trCulture = IO.TurkishTextHelper.TrCulture;
         string MakeLockedKey(string? cls, string? subj, string? tid) =>
             $"{(cls ?? string.Empty).Trim().ToLower(trCulture)}\x1f{(subj ?? string.Empty).Trim().ToLower(trCulture)}\x1f{(tid ?? string.Empty).Trim().ToLowerInvariant()}";
 
@@ -895,7 +882,8 @@ public static class TimetableSolver
             }
         }
 
-        // Build BlockTasks for remaining unlocked hours
+        // Build BlockTasks for remaining unlocked hours and intern subject IDs once
+        var subjectIdMap = new Dictionary<string, int>(IO.TurkishTextHelper.TrIgnoreCase);
         var taskList = new List<BlockTask>();
         int blockSeq = 0;
         int totalRequestedHours = 0;
@@ -925,6 +913,13 @@ public static class TimetableSolver
             }
             if (remainingHours == 0) continue;
 
+            var subjClean = (course.SubjectName ?? string.Empty).Trim();
+            if (!subjectIdMap.TryGetValue(subjClean, out int subjId))
+            {
+                subjId = subjectIdMap.Count;
+                subjectIdMap[subjClean] = subjId;
+            }
+
             var clone = new TimetableCourse
             {
                 ClassName = course.ClassName ?? string.Empty,
@@ -949,6 +944,7 @@ public static class TimetableSolver
                     ClassIdx = cIdx,
                     TeacherIdx = tIdx,
                     RoomIdx = rIdx,
+                    SubjectId = subjId,
                     ClassName = clone.ClassName,
                     SubjectName = clone.SubjectName,
                     TeacherId = clone.TeacherId,
@@ -958,6 +954,8 @@ public static class TimetableSolver
                 });
             }
         }
+
+        int subjectCount = Math.Max(1, subjectIdMap.Count);
 
         // Compute effective hard TeacherMaxActiveDays for MinEmptyDays feasibility
         var teacherMaxActiveDays = new int[Math.Max(1, teacherList.Count)];
@@ -1002,7 +1000,7 @@ public static class TimetableSolver
         // Compute best seed via Stage 1 (Multi-Restart MRV CSP) + Stage 2 (Ejection Chain)
         int bestPlacedCount = -1;
         int bestPenalty = int.MaxValue;
-        (int Day, int Hour)[]? bestSnapshot = null;
+        var bestSnapshot = taskList.Count > 0 ? new (int Day, int Hour)[taskList.Count] : Array.Empty<(int Day, int Hour)>();
 
         var sw = Stopwatch.StartNew();
         const int maxRestarts = 24;
@@ -1011,58 +1009,36 @@ public static class TimetableSolver
             if (r >= 6 && sw.ElapsedMilliseconds > 220 && bestPlacedCount == taskList.Count) break;
             if (r >= 2 && sw.ElapsedMilliseconds > 2500) break;
 
-            var tasksCopy = taskList.Select(t => new BlockTask
-            {
-                Index = t.Index,
-                BlockId = t.BlockId,
-                ClassIdx = t.ClassIdx,
-                TeacherIdx = t.TeacherIdx,
-                RoomIdx = t.RoomIdx,
-                ClassName = t.ClassName,
-                SubjectName = t.SubjectName,
-                TeacherId = t.TeacherId,
-                RoomName = t.RoomName,
-                ColorHex = t.ColorHex,
-                Length = t.Length
-            }).ToArray();
-
-            var state = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, teacherClosed, teacherMaxDaily, teacherMaxActiveDays, teacherDesiredMinEmpty, tasksCopy);
+            var tasksCopy = CloneTasks(taskList);
+            var state = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, subjectCount,
+                teacherClosed, teacherMaxDaily, teacherMaxActiveDays, teacherDesiredMinEmpty, tasksCopy);
             SeedLockedPlacements(state, activeLocked, classIdxMap, teacherIdxMap, roomIdxMap);
 
             var rng = new Random(seed + r * 997);
             RunMrvAndEjectionConstruction(state, rng, randomize: r > 0);
 
-            int placed = tasksCopy.Count(t => t.Placed);
+            int placed = 0;
+            for (int i = 0; i < tasksCopy.Length; i++)
+                if (tasksCopy[i].Placed) placed++;
+
             int pen = ComputePenalty(state, out _, out _, out _);
 
             if (placed > bestPlacedCount || (placed == bestPlacedCount && pen < bestPenalty))
             {
                 bestPlacedCount = placed;
                 bestPenalty = pen;
-                bestSnapshot = tasksCopy.Select(t => (t.Day, t.StartHour)).ToArray();
+                for (int i = 0; i < tasksCopy.Length; i++)
+                    bestSnapshot[i] = (tasksCopy[i].Day, tasksCopy[i].StartHour);
                 if (placed == taskList.Count && pen == 0) break;
             }
         }
 
         // Restore best Stage 1/2 result into working state and run Stage 3 Simulated Annealing
-        var saTasks = taskList.Select(t => new BlockTask
-        {
-            Index = t.Index,
-            BlockId = t.BlockId,
-            ClassIdx = t.ClassIdx,
-            TeacherIdx = t.TeacherIdx,
-            RoomIdx = t.RoomIdx,
-            ClassName = t.ClassName,
-            SubjectName = t.SubjectName,
-            TeacherId = t.TeacherId,
-            RoomName = t.RoomName,
-            ColorHex = t.ColorHex,
-            Length = t.Length
-        }).ToArray();
-
-        var saState = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, teacherClosed, teacherMaxDaily, teacherMaxActiveDays, teacherDesiredMinEmpty, saTasks);
+        var saTasks = CloneTasks(taskList);
+        var saState = new ScheduleState(days, hours, Math.Max(1, classList.Count), Math.Max(1, teacherList.Count), roomList.Count, subjectCount,
+            teacherClosed, teacherMaxDaily, teacherMaxActiveDays, teacherDesiredMinEmpty, saTasks);
         SeedLockedPlacements(saState, activeLocked, classIdxMap, teacherIdxMap, roomIdxMap);
-        if (bestSnapshot is not null)
+        if (bestPlacedCount >= 0)
         {
             for (int i = 0; i < saTasks.Length; i++)
             {
@@ -1072,12 +1048,15 @@ public static class TimetableSolver
             }
         }
 
-        // Stage 3: 3,500-iteration Simulated Annealing soft-constraint optimizer
+        // Stage 3: 3,500-iteration Simulated Annealing soft-constraint optimizer (delta-penalty evaluated)
         var saRng = new Random(seed + 1337);
         OptimizeWithSimulatedAnnealing(saState, saRng, iterations: 3500);
 
         int finalPenalty = ComputePenalty(saState, out int tGaps, out int cGaps, out int sameDayViol);
-        var placements = new List<TimetablePlacement>(activeLocked.Count + saTasks.Sum(t => t.Length));
+        int requestedTaskHours = 0;
+        for (int i = 0; i < saTasks.Length; i++) requestedTaskHours += saTasks[i].Length;
+
+        var placements = new List<TimetablePlacement>(activeLocked.Count + requestedTaskHours);
         placements.AddRange(activeLocked);
 
         var unplaced = new List<string>();
@@ -1123,8 +1102,6 @@ public static class TimetableSolver
             Message = summaryMsg,
             PlacedHours = placedHours,
             TotalRequestedHours = Math.Max(placedHours, totalRequestedHours),
-            PlacedBlocks = placedBlocks,
-            TotalBlocks = totalBlocks,
             TeacherGapCount = tGaps,
             ClassGapCount = cGaps,
             SameDayViolations = sameDayViol,
@@ -1133,6 +1110,31 @@ public static class TimetableSolver
             UnplacedCourses = unplaced,
             Placements = placements.OrderBy(p => p.ClassName).ThenBy(p => p.Day).ThenBy(p => p.Hour).ToList()
         };
+    }
+
+    private static BlockTask[] CloneTasks(List<BlockTask> source)
+    {
+        var arr = new BlockTask[source.Count];
+        for (int i = 0; i < source.Count; i++)
+        {
+            var t = source[i];
+            arr[i] = new BlockTask
+            {
+                Index = t.Index,
+                BlockId = t.BlockId,
+                ClassIdx = t.ClassIdx,
+                TeacherIdx = t.TeacherIdx,
+                RoomIdx = t.RoomIdx,
+                SubjectId = t.SubjectId,
+                ClassName = t.ClassName,
+                SubjectName = t.SubjectName,
+                TeacherId = t.TeacherId,
+                RoomName = t.RoomName,
+                ColorHex = t.ColorHex,
+                Length = t.Length
+            };
+        }
+        return arr;
     }
 
     private static void SeedLockedPlacements(
@@ -1150,21 +1152,28 @@ public static class TimetableSolver
             state.ClassBusy[c, lp.Day, lp.Hour] = true;
             state.TeacherBusy[t, lp.Day, lp.Hour] = true;
             if (r >= 0) state.RoomBusy[r, lp.Day, lp.Hour] = true;
+            if (state.TeacherDayLoad[t, lp.Day] == 0)
+                state.TeacherActiveDays[t]++;
             state.TeacherDayLoad[t, lp.Day]++;
-            state.ClassGrid[c, lp.Day, lp.Hour] = lp;
+            state.ClassDayLoad[c, lp.Day]++;
         }
     }
 
     private static void RunMrvAndEjectionConstruction(ScheduleState state, Random rng, bool randomize)
     {
-        var unplaced = state.Tasks.ToList();
+        var unplaced = new List<BlockTask>(state.Tasks);
+        var visited = new HashSet<int>();
+        var undoLog = new List<(BlockTask Task, bool PlacedBefore, int DayBefore, int HourBefore)>(16);
+
         while (unplaced.Count > 0)
         {
+            int bestIdx = -1;
             BlockTask? bestTask = null;
             int minOptions = int.MaxValue;
 
-            foreach (var task in unplaced)
+            for (int i = 0; i < unplaced.Count; i++)
             {
+                var task = unplaced[i];
                 int opts = 0;
                 for (int d = 0; d < state.NumDays; d++)
                 {
@@ -1173,12 +1182,13 @@ public static class TimetableSolver
                         if (state.CanPlace(task, d, h)) opts++;
                     }
                 }
-                task.LegalOptionsCache = opts;
 
                 if (opts < minOptions || (opts == minOptions && bestTask is not null && task.Length > bestTask.Length))
                 {
                     minOptions = opts;
                     bestTask = task;
+                    bestIdx = i;
+                    if (opts == 0) break;
                 }
             }
 
@@ -1186,7 +1196,10 @@ public static class TimetableSolver
 
             if (minOptions > 0)
             {
-                var candidates = new List<(int Day, int Hour, int Score)>(minOptions);
+                int bestDay = -1;
+                int bestHour = -1;
+                int bestScore = int.MaxValue;
+
                 for (int d = 0; d < state.NumDays; d++)
                 {
                     for (int h = 0; h <= state.HoursPerDay - bestTask.Length; h++)
@@ -1194,28 +1207,33 @@ public static class TimetableSolver
                         if (!state.CanPlace(bestTask, d, h)) continue;
                         int score = ScoreLocalPlacement(state, bestTask, d, h);
                         if (randomize) score += rng.Next(0, 28);
-                        candidates.Add((d, h, score));
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            bestDay = d;
+                            bestHour = h;
+                        }
                     }
                 }
 
-                var pick = candidates.OrderBy(c => c.Score).First();
-                state.Place(bestTask, pick.Day, pick.Hour);
-                unplaced.Remove(bestTask);
+                if (bestDay >= 0)
+                {
+                    state.Place(bestTask, bestDay, bestHour);
+                }
             }
             else
             {
-                // Stage 2: FET-style depth-3 recursive ejection chain
-                var visited = new HashSet<int> { bestTask.Index };
-                if (TryEjectAndPlace(state, bestTask, depth: 3, visited, rng))
-                {
-                    unplaced.Remove(bestTask);
-                }
-                else
-                {
-                    // Could not place even with ejection chain; leave unplaced and continue others
-                    unplaced.Remove(bestTask);
-                }
+                // Stage 2: FET-style depth-3 recursive ejection chain with incremental undo log
+                visited.Clear();
+                visited.Add(bestTask.Index);
+                undoLog.Clear();
+                TryEjectAndPlace(state, bestTask, depth: 3, visited, undoLog, rng);
             }
+
+            // O(1) swap-remove from unplaced
+            int last = unplaced.Count - 1;
+            unplaced[bestIdx] = unplaced[last];
+            unplaced.RemoveAt(last);
         }
     }
 
@@ -1224,14 +1242,11 @@ public static class TimetableSolver
         int penalty = 0;
 
         // Heavy penalty for putting the same subject twice on the same day for the class
-        bool sameSubjectToday = state.Tasks.Any(o =>
-            o.Placed && o.ClassIdx == t.ClassIdx && o.Day == d &&
-            string.Equals(o.SubjectName, t.SubjectName, StringComparison.OrdinalIgnoreCase));
-        if (sameSubjectToday) penalty += 500;
+        if (state.ClassDaySubjectCount[t.ClassIdx, d, t.SubjectId] > 0)
+            penalty += 500;
 
         // Reward period 0 & early filling; avoid isolated late hours if morning slots are open
-        if (h > 0 && !state.ClassBusy[t.ClassIdx, d, 0] &&
-            !Enumerable.Range(0, state.HoursPerDay).Any(x => state.ClassBusy[t.ClassIdx, d, x]))
+        if (h > 0 && !state.ClassBusy[t.ClassIdx, d, 0] && state.ClassDayLoad[t.ClassIdx, d] == 0)
         {
             penalty += 35;
         }
@@ -1259,10 +1274,16 @@ public static class TimetableSolver
         return penalty;
     }
 
-    private static bool TryEjectAndPlace(ScheduleState state, BlockTask target, int depth, HashSet<int> visited, Random rng)
+    private static bool TryEjectAndPlace(
+        ScheduleState state,
+        BlockTask target,
+        int depth,
+        HashSet<int> visited,
+        List<(BlockTask Task, bool PlacedBefore, int DayBefore, int HourBefore)> undoLog,
+        Random rng)
     {
         // First check if a direct placement opened up
-        var direct = new List<(int D, int H)>();
+        var direct = new List<(int D, int H)>(8);
         for (int d = 0; d < state.NumDays; d++)
         {
             for (int h = 0; h <= state.HoursPerDay - target.Length; h++)
@@ -1273,91 +1294,114 @@ public static class TimetableSolver
         if (direct.Count > 0)
         {
             var pick = direct[rng.Next(direct.Count)];
+            undoLog.Add((target, false, -1, -1));
             state.Place(target, pick.D, pick.H);
             return true;
         }
 
         if (depth <= 0) return false;
 
-        var candidateSlots = new List<(int D, int H, List<BlockTask> Blockers)>();
+        var candidateSlots = new List<(int D, int H, BlockTask B0, BlockTask? B1, int Count)>();
+        var probeBlockers = new List<BlockTask>(2);
+
         for (int d = 0; d < state.NumDays; d++)
         {
             for (int h = 0; h <= state.HoursPerDay - target.Length; h++)
             {
-                if (state.CanPlaceIgnoringExisting(target, d, h, out var blockers)
-                    && blockers.Count is >= 1 and <= 2
-                    && blockers.All(b => !visited.Contains(b.Index)))
+                if (!state.TryGetBlockersIgnoringExisting(target, d, h, probeBlockers)) continue;
+                bool allUnvisited = true;
+                for (int i = 0; i < probeBlockers.Count; i++)
                 {
-                    candidateSlots.Add((d, h, blockers));
+                    if (visited.Contains(probeBlockers[i].Index))
+                    {
+                        allUnvisited = false;
+                        break;
+                    }
                 }
+                if (!allUnvisited) continue;
+
+                candidateSlots.Add((d, h, probeBlockers[0], probeBlockers.Count > 1 ? probeBlockers[1] : null, probeBlockers.Count));
             }
         }
 
-        foreach (var (d, h, blockers) in candidateSlots.OrderBy(c => c.Blockers.Count).ThenBy(_ => rng.Next()).Take(16))
+        foreach (var slot in candidateSlots.OrderBy(c => c.Count).ThenBy(_ => rng.Next()).Take(16))
         {
-            var stateSnapshot = state.Tasks
-                .Where(x => x.Placed)
-                .Select(x => (Task: x, x.Day, x.StartHour))
-                .ToArray();
+            int mark = undoLog.Count;
 
-            foreach (var b in blockers)
+            undoLog.Add((slot.B0, true, slot.B0.Day, slot.B0.StartHour));
+            state.Unplace(slot.B0);
+            visited.Add(slot.B0.Index);
+
+            if (slot.B1 is not null)
             {
-                state.Unplace(b);
-                visited.Add(b.Index);
+                undoLog.Add((slot.B1, true, slot.B1.Day, slot.B1.StartHour));
+                state.Unplace(slot.B1);
+                visited.Add(slot.B1.Index);
             }
 
-            if (!state.CanPlace(target, d, h))
+            if (!state.CanPlace(target, slot.D, slot.H))
             {
-                RestoreSnapshot(state, stateSnapshot);
-                foreach (var b in blockers) visited.Remove(b.Index);
+                RollbackUndoLog(state, undoLog, mark);
+                visited.Remove(slot.B0.Index);
+                if (slot.B1 is not null) visited.Remove(slot.B1.Index);
                 continue;
             }
 
-            state.Place(target, d, h);
+            undoLog.Add((target, false, -1, -1));
+            state.Place(target, slot.D, slot.H);
 
-            bool allRescued = true;
-            foreach (var b in blockers)
+            bool rescued = TryEjectAndPlace(state, slot.B0, depth - 1, visited, undoLog, rng);
+            if (rescued && slot.B1 is not null)
             {
-                if (!TryEjectAndPlace(state, b, depth - 1, visited, rng))
-                {
-                    allRescued = false;
-                    break;
-                }
+                rescued = TryEjectAndPlace(state, slot.B1, depth - 1, visited, undoLog, rng);
             }
 
-            if (allRescued)
+            if (rescued)
             {
                 return true;
             }
 
-            RestoreSnapshot(state, stateSnapshot);
-            foreach (var b in blockers) visited.Remove(b.Index);
+            RollbackUndoLog(state, undoLog, mark);
+            visited.Remove(slot.B0.Index);
+            if (slot.B1 is not null) visited.Remove(slot.B1.Index);
         }
 
         return false;
     }
 
-    private static void RestoreSnapshot(ScheduleState state, (BlockTask Task, int Day, int StartHour)[] snapshot)
+    private static void RollbackUndoLog(
+        ScheduleState state,
+        List<(BlockTask Task, bool PlacedBefore, int DayBefore, int HourBefore)> undoLog,
+        int targetCount)
     {
-        foreach (var t in state.Tasks)
+        for (int i = undoLog.Count - 1; i >= targetCount; i--)
         {
-            if (t.Placed) state.Unplace(t);
+            var (task, placedBefore, dayBefore, hourBefore) = undoLog[i];
+            if (placedBefore)
+                state.Place(task, dayBefore, hourBefore);
+            else
+                state.Unplace(task);
         }
-        foreach (var (t, d, h) in snapshot)
-        {
-            if (d >= 0 && h >= 0 && state.CanPlace(t, d, h))
-                state.Place(t, d, h);
-        }
+        undoLog.RemoveRange(targetCount, undoLog.Count - targetCount);
     }
 
     private static void OptimizeWithSimulatedAnnealing(ScheduleState state, Random rng, int iterations)
     {
-        var placedTasks = state.Tasks.Where(t => t.Placed).ToArray();
-        if (placedTasks.Length < 2) return;
+        int placedCount = 0;
+        for (int i = 0; i < state.Tasks.Length; i++)
+            if (state.Tasks[i].Placed) placedCount++;
+        if (placedCount < 2) return;
+
+        var placedTasks = new BlockTask[placedCount];
+        int pi = 0;
+        for (int i = 0; i < state.Tasks.Length; i++)
+            if (state.Tasks[i].Placed) placedTasks[pi++] = state.Tasks[i];
 
         int currentPenalty = ComputePenalty(state, out _, out _, out _);
         int bestPenalty = currentPenalty;
-        var bestCoords = state.Tasks.Select(t => (t.Placed, t.Day, t.StartHour)).ToArray();
+        var bestCoords = new (bool Placed, int Day, int StartHour)[state.Tasks.Length];
+        for (int i = 0; i < state.Tasks.Length; i++)
+            bestCoords[i] = (state.Tasks[i].Placed, state.Tasks[i].Day, state.Tasks[i].StartHour);
 
         double temp = 80.0;
         const double cooling = 0.9985;
@@ -1378,6 +1422,16 @@ public static class TimetableSolver
                 int newH = rng.Next(maxH + 1);
                 if (newD == oldD && newH == oldH) continue;
 
+                int c = t.ClassIdx;
+                int ti = t.TeacherIdx;
+                int sid = t.SubjectId;
+
+                int beforeLocal = ComputeClassDayPenalty(state, c, oldD, out _)
+                    + (newD != oldD ? ComputeClassDayPenalty(state, c, newD, out _) : 0)
+                    + ComputeSubjectDayPenalty(state, c, oldD, sid)
+                    + (newD != oldD ? ComputeSubjectDayPenalty(state, c, newD, sid) : 0)
+                    + ComputeTeacherPenalty(state, ti, out _);
+
                 state.Unplace(t);
                 if (!state.CanPlace(t, newD, newH))
                 {
@@ -1387,16 +1441,21 @@ public static class TimetableSolver
                 }
 
                 state.Place(t, newD, newH);
-                int newPen = ComputePenalty(state, out _, out _, out _);
-                int delta = newPen - currentPenalty;
+                int afterLocal = ComputeClassDayPenalty(state, c, oldD, out _)
+                    + (newD != oldD ? ComputeClassDayPenalty(state, c, newD, out _) : 0)
+                    + ComputeSubjectDayPenalty(state, c, oldD, sid)
+                    + (newD != oldD ? ComputeSubjectDayPenalty(state, c, newD, sid) : 0)
+                    + ComputeTeacherPenalty(state, ti, out _);
 
+                int delta = afterLocal - beforeLocal;
                 if (delta <= 0 || rng.NextDouble() < Math.Exp(-delta / Math.Max(0.4, temp)))
                 {
-                    currentPenalty = newPen;
+                    currentPenalty += delta;
                     if (currentPenalty < bestPenalty)
                     {
                         bestPenalty = currentPenalty;
-                        bestCoords = state.Tasks.Select(x => (x.Placed, x.Day, x.StartHour)).ToArray();
+                        for (int i = 0; i < state.Tasks.Length; i++)
+                            bestCoords[i] = (state.Tasks[i].Placed, state.Tasks[i].Day, state.Tasks[i].StartHour);
                     }
                 }
                 else
@@ -1417,6 +1476,9 @@ public static class TimetableSolver
 
                 int d1 = a.Day, h1 = a.StartHour;
                 int d2 = b.Day, h2 = b.StartHour;
+
+                int beforeLocal = ComputeSwapLocalPenalty(state, a, d1, d2, b);
+
                 state.Unplace(a);
                 state.Unplace(b);
 
@@ -1426,15 +1488,16 @@ public static class TimetableSolver
                     if (state.CanPlace(b, d1, h1))
                     {
                         state.Place(b, d1, h1);
-                        int newPen = ComputePenalty(state, out _, out _, out _);
-                        int delta = newPen - currentPenalty;
+                        int afterLocal = ComputeSwapLocalPenalty(state, a, d1, d2, b);
+                        int delta = afterLocal - beforeLocal;
                         if (delta <= 0 || rng.NextDouble() < Math.Exp(-delta / Math.Max(0.4, temp)))
                         {
-                            currentPenalty = newPen;
+                            currentPenalty += delta;
                             if (currentPenalty < bestPenalty)
                             {
                                 bestPenalty = currentPenalty;
-                                bestCoords = state.Tasks.Select(x => (x.Placed, x.Day, x.StartHour)).ToArray();
+                                for (int i = 0; i < state.Tasks.Length; i++)
+                                    bestCoords[i] = (state.Tasks[i].Placed, state.Tasks[i].Day, state.Tasks[i].StartHour);
                             }
                         }
                         else
@@ -1474,6 +1537,117 @@ public static class TimetableSolver
         }
     }
 
+    private static int ComputeSwapLocalPenalty(ScheduleState state, BlockTask a, int d1, int d2, BlockTask b)
+    {
+        int sum = 0;
+
+        // Distinct (class, day) pairs from {(a.ClassIdx, d1), (a.ClassIdx, d2), (b.ClassIdx, d1), (b.ClassIdx, d2)}
+        int c0 = a.ClassIdx, cd0 = d1;
+        sum += ComputeClassDayPenalty(state, c0, cd0, out _);
+
+        if (a.ClassIdx != c0 || d2 != cd0)
+            sum += ComputeClassDayPenalty(state, a.ClassIdx, d2, out _);
+
+        if ((b.ClassIdx != c0 || d1 != cd0) && (b.ClassIdx != a.ClassIdx || d1 != d2))
+            sum += ComputeClassDayPenalty(state, b.ClassIdx, d1, out _);
+
+        if (b.ClassIdx != a.ClassIdx && d2 != d1)
+            sum += ComputeClassDayPenalty(state, b.ClassIdx, d2, out _);
+
+        // Distinct (class, day, subject) triples
+        int sc0 = a.ClassIdx, sd0 = d1, ss0 = a.SubjectId;
+        int sc1 = a.ClassIdx, sd1 = d2, ss1 = a.SubjectId;
+        int sc2 = b.ClassIdx, sd2 = d1, ss2 = b.SubjectId;
+        int sc3 = b.ClassIdx, sd3 = d2, ss3 = b.SubjectId;
+
+        sum += ComputeSubjectDayPenalty(state, sc0, sd0, ss0);
+        if (sc1 != sc0 || sd1 != sd0 || ss1 != ss0)
+            sum += ComputeSubjectDayPenalty(state, sc1, sd1, ss1);
+        if ((sc2 != sc0 || sd2 != sd0 || ss2 != ss0) && (sc2 != sc1 || sd2 != sd1 || ss2 != ss1))
+            sum += ComputeSubjectDayPenalty(state, sc2, sd2, ss2);
+        if ((sc3 != sc0 || sd3 != sd0 || ss3 != ss0) && (sc3 != sc1 || sd3 != sd1 || ss3 != ss1) && (sc3 != sc2 || sd3 != sd2 || ss3 != ss2))
+            sum += ComputeSubjectDayPenalty(state, sc3, sd3, ss3);
+
+        // Distinct teachers
+        sum += ComputeTeacherPenalty(state, a.TeacherIdx, out _);
+        if (b.TeacherIdx != a.TeacherIdx)
+            sum += ComputeTeacherPenalty(state, b.TeacherIdx, out _);
+
+        return sum;
+    }
+
+    private static int ComputeSubjectDayPenalty(ScheduleState state, int c, int d, int subjId)
+    {
+        int cnt = state.ClassDaySubjectCount[c, d, subjId];
+        return cnt > 1 ? (cnt - 1) * 180 : 0;
+    }
+
+    private static int ComputeClassDayPenalty(ScheduleState state, int c, int d, out int gaps)
+    {
+        int first = -1, last = -1, active = 0;
+        for (int h = 0; h < state.HoursPerDay; h++)
+        {
+            if (state.ClassBusy[c, d, h])
+            {
+                if (first < 0) first = h;
+                last = h;
+                active++;
+            }
+        }
+        if (active == 0)
+        {
+            gaps = 0;
+            return 0;
+        }
+        gaps = (last - first + 1) - active;
+        int pen = gaps * 50;
+        if (!state.ClassBusy[c, d, 0]) pen += 25;
+        return pen;
+    }
+
+    private static int ComputeTeacherPenalty(ScheduleState state, int t, out int teacherGaps)
+    {
+        int pen = 0;
+        teacherGaps = 0;
+        int activeDays = 0;
+        for (int d = 0; d < state.NumDays; d++)
+        {
+            int first = -1, last = -1, active = 0;
+            for (int h = 0; h < state.HoursPerDay; h++)
+            {
+                if (state.TeacherBusy[t, d, h])
+                {
+                    if (first < 0) first = h;
+                    last = h;
+                    active++;
+                }
+            }
+            if (active == 0) continue;
+            activeDays++;
+            int gaps = (last - first + 1) - active;
+            if (gaps > 0)
+            {
+                teacherGaps += gaps;
+                pen += gaps * 30;
+            }
+            if (active > 4)
+            {
+                int over = active - 4;
+                pen += 12 * over * over;
+            }
+        }
+
+        if (state.TeacherDesiredMinEmptyDays[t] > 0)
+        {
+            int maxDesiredActive = Math.Max(1, state.NumDays - state.TeacherDesiredMinEmptyDays[t]);
+            if (activeDays > maxDesiredActive)
+            {
+                pen += (activeDays - maxDesiredActive) * 400;
+            }
+        }
+        return pen;
+    }
+
     private static int ComputePenalty(ScheduleState state, out int teacherGaps, out int classGaps, out int sameDayViolations)
     {
         int penalty = 0;
@@ -1482,17 +1656,19 @@ public static class TimetableSolver
         sameDayViolations = 0;
 
         // 1. Same-day subject repeat (+180 per extra block of same subject in same class & day)
-        var trCulture = CultureInfo.GetCultureInfo("tr-TR");
-        var byClassDay = state.Tasks
-            .Where(t => t.Placed)
-            .GroupBy(t => (t.ClassIdx, t.Day, Key: t.SubjectName.Trim().ToLower(trCulture)));
-        foreach (var grp in byClassDay)
+        for (int c = 0; c < state.ClassCount; c++)
         {
-            int extra = grp.Count() - 1;
-            if (extra > 0)
+            for (int d = 0; d < state.NumDays; d++)
             {
-                sameDayViolations += extra;
-                penalty += extra * 180;
+                for (int s = 0; s < state.SubjectCount; s++)
+                {
+                    int extra = state.ClassDaySubjectCount[c, d, s] - 1;
+                    if (extra > 0)
+                    {
+                        sameDayViolations += extra;
+                        penalty += extra * 180;
+                    }
+                }
             }
         }
 
@@ -1501,71 +1677,16 @@ public static class TimetableSolver
         {
             for (int d = 0; d < state.NumDays; d++)
             {
-                int first = -1, last = -1, active = 0;
-                for (int h = 0; h < state.HoursPerDay; h++)
-                {
-                    if (state.ClassBusy[c, d, h])
-                    {
-                        if (first < 0) first = h;
-                        last = h;
-                        active++;
-                    }
-                }
-                if (active == 0) continue;
-                int span = last - first + 1;
-                int gaps = span - active;
-                if (gaps > 0)
-                {
-                    classGaps += gaps;
-                    penalty += gaps * 50;
-                }
-                if (!state.ClassBusy[c, d, 0])
-                {
-                    penalty += 25;
-                }
+                penalty += ComputeClassDayPenalty(state, c, d, out int cg);
+                classGaps += cg;
             }
         }
 
         // 3. Teacher gaps (+30 per idle gap), daily overload (+12 * extra^2 above 4 hours), & MinEmptyDays soft penalty
         for (int t = 0; t < state.TeacherCount; t++)
         {
-            int activeDays = 0;
-            for (int d = 0; d < state.NumDays; d++)
-            {
-                int first = -1, last = -1, active = 0;
-                for (int h = 0; h < state.HoursPerDay; h++)
-                {
-                    if (state.TeacherBusy[t, d, h])
-                    {
-                        if (first < 0) first = h;
-                        last = h;
-                        active++;
-                    }
-                }
-                if (active == 0) continue;
-                activeDays++;
-                int span = last - first + 1;
-                int gaps = span - active;
-                if (gaps > 0)
-                {
-                    teacherGaps += gaps;
-                    penalty += gaps * 30;
-                }
-                if (active > 4)
-                {
-                    int over = active - 4;
-                    penalty += 12 * over * over;
-                }
-            }
-
-            if (state.TeacherDesiredMinEmptyDays[t] > 0)
-            {
-                int maxDesiredActive = Math.Max(1, state.NumDays - state.TeacherDesiredMinEmptyDays[t]);
-                if (activeDays > maxDesiredActive)
-                {
-                    penalty += (activeDays - maxDesiredActive) * 400;
-                }
-            }
+            penalty += ComputeTeacherPenalty(state, t, out int tg);
+            teacherGaps += tg;
         }
 
         return penalty;
@@ -1662,8 +1783,8 @@ public static class TimetableSolver
             return false;
         }
 
-        var p1 = sol.Placements.FirstOrDefault(p => p.ClassName == className && p.Day == day1 && p.Hour == hour1);
-        var p2 = sol.Placements.FirstOrDefault(p => p.ClassName == className && p.Day == day2 && p.Hour == hour2);
+        var p1 = sol.Placements.FirstOrDefault(p => string.Equals(p.ClassName, className, StringComparison.OrdinalIgnoreCase) && p.Day == day1 && p.Hour == hour1);
+        var p2 = sol.Placements.FirstOrDefault(p => string.Equals(p.ClassName, className, StringComparison.OrdinalIgnoreCase) && p.Day == day2 && p.Hour == hour2);
 
         if (p1 is null && p2 is null)
         {
@@ -1694,7 +1815,7 @@ public static class TimetableSolver
             bool teacherBusy = sol.Placements.Any(x =>
                 !ReferenceEquals(x, item) &&
                 !ReferenceEquals(x, ignoringItem) &&
-                x.TeacherId == item.TeacherId &&
+                string.Equals(x.TeacherId, item.TeacherId, StringComparison.OrdinalIgnoreCase) &&
                 x.Day == targetDay &&
                 x.Hour == targetHour);
             if (teacherBusy)
@@ -1723,7 +1844,7 @@ public static class TimetableSolver
                 int targetDayHours = sol.Placements.Count(x =>
                     !ReferenceEquals(x, item) &&
                     !ReferenceEquals(x, ignoringItem) &&
-                    x.TeacherId == item.TeacherId &&
+                    string.Equals(x.TeacherId, item.TeacherId, StringComparison.OrdinalIgnoreCase) &&
                     x.Day == targetDay);
                 if (targetDayHours + 1 > Math.Max(1, teacher.MaxDailyHours))
                 {

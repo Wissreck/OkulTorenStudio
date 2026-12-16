@@ -1,7 +1,5 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json.Serialization;
-using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 
 namespace OkulTorenStudio.Core.School;
@@ -56,10 +54,26 @@ public class ExamHall
     }
 
     [JsonIgnore]
-    public int EffectiveCols => EffectiveColumnRows.Count;
-
-    [JsonIgnore]
     public int MaxRows => EffectiveColumnRows.Count > 0 ? EffectiveColumnRows.Max() : Math.Max(0, Rows);
+
+    internal HashSet<(int Col, int Row, int Seat)> BuildDisabledSeatSet()
+    {
+        var set = new HashSet<(int, int, int)>();
+        if (DisabledSeats is null || DisabledSeats.Count == 0) return set;
+        foreach (var key in DisabledSeats)
+        {
+            if (string.IsNullOrWhiteSpace(key)) continue;
+            var parts = key.Split(',');
+            if (parts.Length == 3 &&
+                int.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int c) &&
+                int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) &&
+                int.TryParse(parts[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int s))
+            {
+                set.Add((c, r, s));
+            }
+        }
+        return set;
+    }
 
     [JsonIgnore]
     public int ActiveCapacity
@@ -70,21 +84,18 @@ public class ExamHall
             int spd = EffectiveSeatsPerDesk;
             int count = 0;
             for (int c = 0; c < colRows.Count; c++)
+                count += colRows[c] * spd;
+            if (DisabledSeats is null || DisabledSeats.Count == 0)
+                return count;
+            var disabled = BuildDisabledSeatSet();
+            foreach (var (c, r, s) in disabled)
             {
-                for (int r = 0; r < colRows[c]; r++)
-                {
-                    for (int s = 0; s < spd; s++)
-                    {
-                        if (!IsSeatDisabled(c, r, s)) count++;
-                    }
-                }
+                if (c >= 0 && c < colRows.Count && r >= 0 && r < colRows[c] && s >= 0 && s < spd)
+                    count--;
             }
             return count;
         }
     }
-
-    [JsonIgnore]
-    public int Capacity => ActiveCapacity;
 
     [JsonIgnore]
     public string DisplayTitle =>
@@ -145,6 +156,9 @@ public class ExamHall
         Rows = parsed.Max();
     }
 
+    private static readonly char[] XPatternSeps = { 'x', '×', '*' };
+    private static readonly char[] TokenPatternSeps = { '-', ',', ';', ' ', '+', '/' };
+
     public static List<int> ParseColumnPattern(string? pattern)
     {
         var result = new List<int>();
@@ -152,7 +166,7 @@ public class ExamHall
 
         var trimmed = pattern.Trim().ToLowerInvariant();
         // Handle "5x4" or "5×4" (rows x cols)
-        var xParts = trimmed.Split(new[] { 'x', '×', '*' }, StringSplitOptions.RemoveEmptyEntries);
+        var xParts = trimmed.Split(XPatternSeps, StringSplitOptions.RemoveEmptyEntries);
         if (xParts.Length == 2 &&
             int.TryParse(xParts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int p1) &&
             int.TryParse(xParts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int p2) &&
@@ -161,7 +175,7 @@ public class ExamHall
             return Enumerable.Repeat(p1, p2).ToList();
         }
 
-        var tokens = trimmed.Split(new[] { '-', ',', ';', ' ', '+', '/' }, StringSplitOptions.RemoveEmptyEntries);
+        var tokens = trimmed.Split(TokenPatternSeps, StringSplitOptions.RemoveEmptyEntries);
         foreach (var tok in tokens)
         {
             if (int.TryParse(tok.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int val) && val is >= 1 and <= 25)
@@ -193,47 +207,11 @@ public class ExamSeatingDataset
         };
     }
 
-    public static bool SaveToFile(ExamSeatingDataset ds, string filePath, out string errorMessage)
-    {
-        errorMessage = string.Empty;
-        try
-        {
-            AppStoragePaths.WriteJsonAtomic(filePath, ds);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = "Sınav projesi kaydedilemedi: " + ex.Message;
-            return false;
-        }
-    }
+    public static bool SaveToFile(ExamSeatingDataset ds, string filePath, out string errorMessage) =>
+        JsonDatasetHelper.SaveToFile(ds, filePath, "Sınav projesi kaydedilemedi", out errorMessage);
 
-    public static bool LoadFromFile(string filePath, out ExamSeatingDataset dataset, out string errorMessage)
-    {
-        dataset = new ExamSeatingDataset();
-        errorMessage = string.Empty;
-        try
-        {
-            if (!File.Exists(filePath))
-            {
-                errorMessage = "Dosya bulunamadı: " + filePath;
-                return false;
-            }
-            var parsed = AppStoragePaths.ReadJsonOrDefault<ExamSeatingDataset?>(filePath, () => null);
-            if (parsed is null)
-            {
-                errorMessage = "Geçersiz sınav projesi dosyası.";
-                return false;
-            }
-            dataset = parsed;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = "Sınav projesi açılamadı: " + ex.Message;
-            return false;
-        }
-    }
+    public static bool LoadFromFile(string filePath, out ExamSeatingDataset dataset, out string errorMessage) =>
+        JsonDatasetHelper.LoadFromFile(filePath, static () => new ExamSeatingDataset(), "Sınav projesi açılamadı", out dataset, out errorMessage);
 }
 
 public record ExamSeatAssignment(
@@ -253,9 +231,6 @@ public record ExamClassRoutingEntry(
 
 public class ExamSeatingResult
 {
-    private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
-    private static readonly StringComparer TrIgnoreCase = StringComparer.Create(TrCulture, ignoreCase: true);
-
     public bool Success { get; set; }
     public int AdjacentConflicts { get; set; }
     public string Message { get; set; } = string.Empty;
@@ -265,7 +240,7 @@ public class ExamSeatingResult
     {
         int seq = 0;
         return Assignments
-            .Where(a => TrIgnoreCase.Equals(a.HallName, hall.Name))
+            .Where(a => TurkishTextHelper.TrIgnoreCase.Equals(a.HallName, hall.Name))
             .OrderBy(a => a.SeatNumber > 0 ? a.SeatNumber : int.MaxValue)
             .ThenBy(a => a.Row)
             .ThenBy(a => a.Col)
@@ -285,20 +260,20 @@ public class ExamSeatingResult
         return Assignments
             .Select(a => (a.Student.ClassName ?? string.Empty).Trim())
             .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(TrIgnoreCase)
+            .Distinct(TurkishTextHelper.TrIgnoreCase)
             .OrderBy(c => ExamSeatingSolver.ExtractGradeLevel(c))
-            .ThenBy(c => c, TrIgnoreCase)
+            .ThenBy(c => c, TurkishTextHelper.TrIgnoreCase)
             .ToList();
     }
 
     public List<ExamClassRoutingEntry> GetClassRoutingList(string className, IReadOnlyList<ExamHall> halls)
     {
-        var hallMap = new Dictionary<string, ExamHall>(TrIgnoreCase);
+        var hallMap = new Dictionary<string, ExamHall>(TurkishTextHelper.TrIgnoreCase);
         foreach (var h in halls)
             hallMap.TryAdd(h.Name, h);
 
         return Assignments
-            .Where(a => TrIgnoreCase.Equals((a.Student.ClassName ?? string.Empty).Trim(), (className ?? string.Empty).Trim()))
+            .Where(a => TurkishTextHelper.TrIgnoreCase.Equals((a.Student.ClassName ?? string.Empty).Trim(), (className ?? string.Empty).Trim()))
             .Select(a =>
             {
                 hallMap.TryGetValue(a.HallName, out var hall);
@@ -310,53 +285,8 @@ public class ExamSeatingResult
             })
             .OrderBy(e => int.TryParse((e.Student.Number ?? string.Empty).Trim(), out int n) ? n : int.MaxValue)
             .ThenBy(e => e.Student.Number ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(e => e.Student.Name ?? string.Empty, TrIgnoreCase)
+            .ThenBy(e => e.Student.Name ?? string.Empty, TurkishTextHelper.TrIgnoreCase)
             .ToList();
-    }
-
-    public string FormatReport(IReadOnlyList<ExamHall> halls)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("MEB KELEBEK ORTAK SINAV OTURMA PLANI");
-        sb.AppendLine(Message);
-        sb.AppendLine(new string('=', 68));
-        foreach (var hall in halls)
-        {
-            var seats = Assignments.Where(a => TrIgnoreCase.Equals(a.HallName, hall.Name)).ToList();
-            sb.AppendLine($"\n>>> {hall.DisplayTitle} — {hall.LayoutSummary} ({seats.Count}/{hall.ActiveCapacity} öğrenci)");
-            sb.AppendLine(new string('-', 60));
-            var colRows = hall.EffectiveColumnRows;
-            int maxR = hall.MaxRows;
-            int spd = hall.EffectiveSeatsPerDesk;
-            for (int r = 0; r < maxR; r++)
-            {
-                var rowCells = new List<string>();
-                for (int c = 0; c < colRows.Count; c++)
-                {
-                    if (r >= colRows[c])
-                    {
-                        rowCells.Add("   ---   ");
-                        continue;
-                    }
-                    var deskParts = new List<string>();
-                    for (int s = 0; s < spd; s++)
-                    {
-                        if (hall.IsSeatDisabled(c, r, s))
-                        {
-                            deskParts.Add("[Pasif]");
-                        }
-                        else
-                        {
-                            var found = seats.FirstOrDefault(x => x.Row == r && x.Col == c && x.SeatIndex == s);
-                            deskParts.Add(found is not null ? $"[{found.Student.ClassName} {found.Student.Name}]" : "[Boş]");
-                        }
-                    }
-                    rowCells.Add(string.Join(" / ", deskParts));
-                }
-                sb.AppendLine($"Sıra {r + 1}: " + string.Join("  |  ", rowCells));
-            }
-        }
-        return sb.ToString();
     }
 }
 
@@ -390,13 +320,43 @@ public static class ExamSeatingSolver
         return (halls, students);
     }
 
-    private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
-    private static readonly StringComparer TrIgnoreCase = StringComparer.Create(TrCulture, ignoreCase: true);
+    private sealed class ClassPool
+    {
+        public int ClassId;
+        public ExamStudent[] Students = Array.Empty<ExamStudent>();
+        public int Head;
+        public int Remaining => Students.Length - Head;
+    }
 
     public static ExamSeatingResult Solve(IReadOnlyList<ExamHall> halls, IReadOnlyList<ExamStudent> students, int seed = 42)
     {
-        var validHalls = halls.Where(h => h.ActiveCapacity > 0).ToList();
-        int totalCap = validHalls.Sum(h => h.ActiveCapacity);
+        var validHalls = new List<(ExamHall Hall, int Capacity, List<int> ColRows, int MaxRows, int Spd, HashSet<(int Col, int Row, int Seat)> Disabled)>(halls.Count);
+        int totalCap = 0;
+        foreach (var h in halls)
+        {
+            var colRows = h.EffectiveColumnRows;
+            int spd = h.EffectiveSeatsPerDesk;
+            var disabled = h.BuildDisabledSeatSet();
+            int cap = 0;
+            for (int c = 0; c < colRows.Count; c++)
+            {
+                for (int r = 0; r < colRows[c]; r++)
+                {
+                    for (int s = 0; s < spd; s++)
+                    {
+                        if (!disabled.Contains((c, r, s)))
+                            cap++;
+                    }
+                }
+            }
+            if (cap > 0)
+            {
+                int maxRows = colRows.Count > 0 ? colRows.Max() : Math.Max(0, h.Rows);
+                validHalls.Add((h, cap, colRows, maxRows, spd, disabled));
+                totalCap += cap;
+            }
+        }
+
         if (students.Count > totalCap)
         {
             return new ExamSeatingResult
@@ -407,101 +367,133 @@ public static class ExamSeatingSolver
         }
 
         var rng = new Random(seed);
-        var pools = students
-            .GroupBy(s => (s.ClassName ?? string.Empty).Trim(), TrIgnoreCase)
-            .ToDictionary(g => g.Key, g => new Queue<ExamStudent>(g.OrderBy(_ => rng.Next())), TrIgnoreCase);
-
-        var assignments = new List<ExamSeatAssignment>();
-        int conflicts = 0;
-
-        foreach (var hall in validHalls)
+        var classPoolsByName = new Dictionary<string, List<ExamStudent>>(TurkishTextHelper.TrIgnoreCase);
+        foreach (var st in students)
         {
-            var colRows = hall.EffectiveColumnRows;
-            int maxRows = hall.MaxRows;
-            int spd = hall.EffectiveSeatsPerDesk;
-            var grid = new Dictionary<(int Col, int Row, int SeatIdx), ExamStudent>();
+            var key = (st.ClassName ?? string.Empty).Trim();
+            if (!classPoolsByName.TryGetValue(key, out var list))
+            {
+                list = new List<ExamStudent>();
+                classPoolsByName[key] = list;
+            }
+            list.Add(st);
+        }
+
+        var pools = new ClassPool[classPoolsByName.Count];
+        int classId = 0;
+        foreach (var list in classPoolsByName.Values)
+        {
+            var arr = list.ToArray();
+            for (int i = arr.Length - 1; i > 0; i--)
+            {
+                int j = rng.Next(i + 1);
+                (arr[i], arr[j]) = (arr[j], arr[i]);
+            }
+            pools[classId] = new ClassPool
+            {
+                ClassId = classId,
+                Students = arr
+            };
+            classId++;
+        }
+
+        var assignments = new List<ExamSeatAssignment>(students.Count);
+        int conflicts = 0;
+        int remainingStudents = students.Count;
+
+        foreach (var (hall, _, colRows, maxRows, spd, disabled) in validHalls)
+        {
+            if (remainingStudents == 0) break;
+
+            var grid = new (ExamStudent Student, int ClassId)?[colRows.Count, maxRows, spd];
             int seatNum = 0;
 
-            for (int r = 0; r < maxRows; r++)
+            for (int r = 0; r < maxRows && remainingStudents > 0; r++)
             {
-                for (int c = 0; c < colRows.Count; c++)
+                for (int c = 0; c < colRows.Count && remainingStudents > 0; c++)
                 {
                     if (r >= colRows[c]) continue;
-                    for (int s = 0; s < spd; s++)
+                    for (int s = 0; s < spd && remainingStudents > 0; s++)
                     {
-                        if (hall.IsSeatDisabled(c, r, s)) continue;
+                        if (disabled.Contains((c, r, s))) continue;
                         seatNum++;
-                        if (pools.Values.All(q => q.Count == 0)) continue;
 
-                        var nonEmpty = pools.Where(kv => kv.Value.Count > 0)
-                            .OrderByDescending(kv => kv.Value.Count)
-                            .ToList();
+                        Array.Sort(pools, static (a, b) =>
+                        {
+                            int cmp = b.Remaining.CompareTo(a.Remaining);
+                            return cmp != 0 ? cmp : a.ClassId.CompareTo(b.ClassId);
+                        });
 
-                        string? chosenKey = null;
+                        ClassPool? chosenPool = null;
                         int bestPenalty = int.MaxValue;
                         bool bestHardConflict = false;
 
-                        foreach (var kv in nonEmpty)
+                        for (int p = 0; p < pools.Length; p++)
                         {
-                            var cand = kv.Value.Peek();
+                            var pool = pools[p];
+                            if (pool.Remaining <= 0) break;
+
+                            var cand = pool.Students[pool.Head];
+                            int candClassId = pool.ClassId;
                             int pen = 0;
                             bool hardConflict = false;
 
                             // 1. Same double desk partner (highest priority to avoid)
-                            if (spd == 2 && s == 1 && grid.TryGetValue((c, r, 0), out var deskPartner))
+                            if (spd == 2 && s == 1 && grid[c, r, 0] is { } deskPartner)
                             {
-                                if (TrIgnoreCase.Equals(deskPartner.ClassName?.Trim(), cand.ClassName?.Trim()))
+                                if (deskPartner.ClassId == candClassId)
                                 {
                                     pen += 250;
                                     hardConflict = true;
                                 }
-                                else if (deskPartner.GradeLevel == cand.GradeLevel)
+                                else if (deskPartner.Student.GradeLevel == cand.GradeLevel)
                                 {
                                     pen += 70;
                                 }
                             }
 
                             // 2. Directly in front (same column, row - 1, same seat side)
-                            if (r > 0 && grid.TryGetValue((c, r - 1, s), out var front))
+                            if (r > 0 && grid[c, r - 1, s] is { } front)
                             {
-                                if (TrIgnoreCase.Equals(front.ClassName?.Trim(), cand.ClassName?.Trim()))
+                                if (front.ClassId == candClassId)
                                 {
                                     pen += 120;
                                     hardConflict = true;
                                 }
-                                else if (front.GradeLevel == cand.GradeLevel)
+                                else if (front.Student.GradeLevel == cand.GradeLevel)
                                 {
                                     pen += 30;
                                 }
                             }
 
                             // 3. Diagonal partner in front double desk
-                            if (spd == 2 && r > 0 && grid.TryGetValue((c, r - 1, 1 - s), out var frontDiag))
+                            if (spd == 2 && r > 0 && grid[c, r - 1, 1 - s] is { } frontDiag)
                             {
-                                if (TrIgnoreCase.Equals(frontDiag.ClassName?.Trim(), cand.ClassName?.Trim())) pen += 35;
-                                else if (frontDiag.GradeLevel == cand.GradeLevel) pen += 10;
+                                if (frontDiag.ClassId == candClassId) pen += 35;
+                                else if (frontDiag.Student.GradeLevel == cand.GradeLevel) pen += 10;
                             }
 
                             // 4. Across aisle (previous column, same row)
-                            if (s == 0 && c > 0 && grid.TryGetValue((c - 1, r, spd - 1), out var leftAisle))
+                            if (s == 0 && c > 0 && grid[c - 1, r, spd - 1] is { } leftAisle)
                             {
-                                if (TrIgnoreCase.Equals(leftAisle.ClassName?.Trim(), cand.ClassName?.Trim())) pen += 40;
-                                else if (leftAisle.GradeLevel == cand.GradeLevel) pen += 10;
+                                if (leftAisle.ClassId == candClassId) pen += 40;
+                                else if (leftAisle.Student.GradeLevel == cand.GradeLevel) pen += 10;
                             }
 
                             if (pen < bestPenalty)
                             {
                                 bestPenalty = pen;
                                 bestHardConflict = hardConflict;
-                                chosenKey = kv.Key;
+                                chosenPool = pool;
                                 if (pen == 0) break;
                             }
                         }
 
-                        if (chosenKey is not null)
+                        if (chosenPool is not null)
                         {
-                            var st = pools[chosenKey].Dequeue();
-                            grid[(c, r, s)] = st;
+                            var st = chosenPool.Students[chosenPool.Head++];
+                            remainingStudents--;
+                            grid[c, r, s] = (st, chosenPool.ClassId);
                             if (bestHardConflict) conflicts++;
                             assignments.Add(new ExamSeatAssignment(hall.Name, r, c, st, s, seatNum));
                         }
@@ -520,16 +512,6 @@ public static class ExamSeatingSolver
                 : $"Dağıtım tamamlandı ({assignments.Count} öğrenci, {conflicts} yakın şube uyarısı)."
         };
     }
-
-    public static bool TrySwapSeats(
-        ExamSeatingResult result,
-        string hallName,
-        int r1,
-        int c1,
-        int r2,
-        int c2,
-        out string message) =>
-        TrySwapSeats(result, hallName, r1, c1, 0, r2, c2, 0, null, out message);
 
     public static bool TrySwapSeats(
         ExamSeatingResult result,
@@ -559,8 +541,8 @@ public static class ExamSeatingSolver
             return false;
         }
 
-        var a1 = result.Assignments.FirstOrDefault(a => TrIgnoreCase.Equals(a.HallName, hallName) && a.Row == r1 && a.Col == c1 && a.SeatIndex == s1);
-        var a2 = result.Assignments.FirstOrDefault(a => TrIgnoreCase.Equals(a.HallName, hallName) && a.Row == r2 && a.Col == c2 && a.SeatIndex == s2);
+        var a1 = result.Assignments.FirstOrDefault(a => TurkishTextHelper.TrIgnoreCase.Equals(a.HallName, hallName) && a.Row == r1 && a.Col == c1 && a.SeatIndex == s1);
+        var a2 = result.Assignments.FirstOrDefault(a => TurkishTextHelper.TrIgnoreCase.Equals(a.HallName, hallName) && a.Row == r2 && a.Col == c2 && a.SeatIndex == s2);
 
         if (a1 is null && a2 is null)
         {
@@ -615,7 +597,7 @@ public static class ExamSeatingSolver
     private static int CountAdjacentConflicts(IReadOnlyList<ExamSeatAssignment> assignments)
     {
         int conflicts = 0;
-        foreach (var grp in assignments.GroupBy(a => a.HallName, TrIgnoreCase))
+        foreach (var grp in assignments.GroupBy(a => a.HallName, TurkishTextHelper.TrIgnoreCase))
         {
             var map = new Dictionary<(int Col, int Row, int SeatIdx), ExamStudent>();
             foreach (var a in grp)
@@ -625,12 +607,12 @@ public static class ExamSeatingSolver
             {
                 bool clash = false;
                 if (a.SeatIndex == 1 && map.TryGetValue((a.Col, a.Row, 0), out var partner) &&
-                    TrIgnoreCase.Equals(partner.ClassName?.Trim(), a.Student.ClassName?.Trim()))
+                    TurkishTextHelper.TrIgnoreCase.Equals(partner.ClassName?.Trim(), a.Student.ClassName?.Trim()))
                 {
                     clash = true;
                 }
                 if (map.TryGetValue((a.Col, a.Row - 1, a.SeatIndex), out var front) &&
-                    TrIgnoreCase.Equals(front.ClassName?.Trim(), a.Student.ClassName?.Trim()))
+                    TurkishTextHelper.TrIgnoreCase.Equals(front.ClassName?.Trim(), a.Student.ClassName?.Trim()))
                 {
                     clash = true;
                 }
@@ -693,7 +675,7 @@ public static class ExamSeatingSolver
             bool looksHeader = false;
             for (int c = 0; c < r.Length; c++)
             {
-                var cell = (r[c] ?? string.Empty).Trim().ToLower(TrCulture);
+                var cell = (r[c] ?? string.Empty).Trim().ToLower(TurkishTextHelper.TrCulture);
                 if (string.IsNullOrWhiteSpace(cell)) continue;
                 if (cell.Contains("derslik") || cell.Contains("salon") || cell.Contains("oda") || cell == "sınıf" || cell == "sinif")
                 {
@@ -835,7 +817,7 @@ public static class ExamSeatingSolver
     private static int ParseSeatsPerDesk(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return 1;
-        var lower = raw.Trim().ToLower(TrCulture);
+        var lower = raw.Trim().ToLower(TurkishTextHelper.TrCulture);
         if (lower.Contains("çift") || lower.Contains("cift") || lower.Contains("ikili") || lower == "2")
             return 2;
         return 1;
@@ -849,36 +831,6 @@ public static class ExamSeatingSolver
         return ParseStudentsFromRows(rows);
     }
 
-    public static bool ImportStudentsFromFile(string filePath, out List<ExamStudent> students, out string errorMessage)
-    {
-        students = new List<ExamStudent>();
-        errorMessage = string.Empty;
-        try
-        {
-            if (!File.Exists(filePath))
-            {
-                errorMessage = "Dosya bulunamadı: " + filePath;
-                return false;
-            }
-            var rows = TabularImportHelper.ReadRowsFromFile(filePath, out var readErr);
-            SchoolListImportParser.TryExtractClassFromFileName(filePath, out var fallbackClass);
-            students = SchoolListImportParser.ParseStudents(rows, string.IsNullOrWhiteSpace(fallbackClass) ? null : fallbackClass);
-            if (students.Count == 0)
-            {
-                errorMessage = !string.IsNullOrWhiteSpace(readErr)
-                    ? readErr
-                    : "Dosyada geçerli öğrenci satırı bulunamadı.";
-                return false;
-            }
-            return true;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = "Öğrenci listesi okunamadı: " + ex.Message;
-            return false;
-        }
-    }
-
     public static List<ExamStudent> ParseStudentsFromRows(IReadOnlyList<string[]> rows, string? fallbackClassName = null)
     {
         return SchoolListImportParser.ParseStudents(rows, fallbackClassName);
@@ -888,7 +840,7 @@ public static class ExamSeatingSolver
     {
         if (string.IsNullOrWhiteSpace(className)) return 9;
         var s = className.Trim();
-        var upper = s.ToUpper(TrCulture);
+        var upper = s.ToUpper(TurkishTextHelper.TrCulture);
         if (upper.StartsWith("ANASINIF", StringComparison.Ordinal) ||
             upper.StartsWith("ANA SINIF", StringComparison.Ordinal) ||
             upper.StartsWith("HAZIRLIK", StringComparison.Ordinal) ||

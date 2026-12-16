@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 using OkulTorenStudio.Core.Config;
 
@@ -14,8 +13,11 @@ public record RenderedPetitionDocument(
     string SignerTitle,
     string FooterLeftText);
 
-public class PetitionTemplate
+public partial class PetitionTemplate
 {
+    [GeneratedRegex(@"\{\{([A-Z0-9_ÇĞİÖŞÜ]+)\}\}", RegexOptions.None, 200)]
+    private static partial Regex PlaceholderRegex();
+
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Category { get; set; } = "Resmi Yazı";
@@ -46,7 +48,7 @@ public class PetitionTemplate
         foreach (var src in sources)
         {
             if (string.IsNullOrEmpty(src)) continue;
-            foreach (Match m in Regex.Matches(src, @"\{\{([A-Z0-9_ÇĞİÖŞÜ]+)\}\}"))
+            foreach (Match m in PlaceholderRegex().Matches(src))
             {
                 var key = m.Groups[1].Value;
                 if (seen.Add(key)) list.Add(key);
@@ -64,7 +66,7 @@ public class PetitionTemplate
         string ReplaceKeys(string input)
         {
             if (string.IsNullOrEmpty(input)) return string.Empty;
-            return Regex.Replace(input, @"\{\{([A-Z0-9_ÇĞİÖŞÜ]+)\}\}", m =>
+            return PlaceholderRegex().Replace(input, m =>
             {
                 var key = m.Groups[1].Value;
                 if (lookup.TryGetValue(key, out var val))
@@ -88,33 +90,6 @@ public class PetitionTemplate
             SignerName: ReplaceKeys(SignerNameTemplate).Trim(),
             SignerTitle: ReplaceKeys(SignerTitleTemplate).Trim(),
             FooterLeftText: ReplaceKeys(FooterLeftTemplate).Trim());
-    }
-
-    public (string Header, string Body) RenderParts(Dictionary<string, string> values)
-    {
-        var doc = RenderStructured(values);
-        var parts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(doc.SubjectLine))
-            parts.Add(doc.SubjectLine);
-        if (!string.IsNullOrWhiteSpace(doc.BodyText))
-            parts.Add(doc.BodyText);
-
-        var sigBlock = new List<string>();
-        if (!string.IsNullOrWhiteSpace(doc.DateLine)) sigBlock.Add(doc.DateLine);
-        if (!string.IsNullOrWhiteSpace(doc.SignerName)) sigBlock.Add(doc.SignerName);
-        if (!string.IsNullOrWhiteSpace(doc.SignerTitle)) sigBlock.Add(doc.SignerTitle);
-        if (sigBlock.Count > 0) parts.Add(string.Join("\n", sigBlock));
-
-        if (!string.IsNullOrWhiteSpace(doc.FooterLeftText))
-            parts.Add(doc.FooterLeftText);
-
-        return (doc.InstitutionHeader, string.Join("\n\n", parts));
-    }
-
-    public string Render(Dictionary<string, string> values)
-    {
-        var (hdr, body) = RenderParts(values);
-        return string.IsNullOrWhiteSpace(hdr) ? body : $"{hdr}\n\n{body}";
     }
 }
 
@@ -346,18 +321,21 @@ public static class PetitionStore
             }
         }
 
-        if (MergeBuiltInTemplates(loaded) > 0 || updated)
+        if (MergeBuiltInTemplates(loaded, builtIns) > 0 || updated)
         {
             SaveAll(loaded, dataDir);
         }
         return loaded;
     }
 
-    public static int MergeBuiltInTemplates(List<PetitionTemplate> current)
+    public static int MergeBuiltInTemplates(List<PetitionTemplate> current) =>
+        MergeBuiltInTemplates(current, CreateBuiltInTemplates());
+
+    private static int MergeBuiltInTemplates(List<PetitionTemplate> current, IReadOnlyList<PetitionTemplate> builtIns)
     {
         var existingIds = current.Select(t => t.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int added = 0;
-        foreach (var builtIn in CreateBuiltInTemplates())
+        foreach (var builtIn in builtIns)
         {
             if (!existingIds.Contains(builtIn.Id))
             {

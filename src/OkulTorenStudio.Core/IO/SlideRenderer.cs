@@ -1,4 +1,3 @@
-using System.Globalization;
 using OkulTorenStudio.Core.Models;
 using SkiaSharp;
 
@@ -8,6 +7,11 @@ public static class SlideRenderer
 {
     private static readonly object FontLock = new();
     private static readonly Dictionary<string, SKTypeface> TypefaceCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly string[] FallbackFonts =
+    {
+        "Inter", "Liberation Sans", "DejaVu Sans", "Noto Sans",
+        "Ubuntu", "Segoe UI", "Arial", "Calibri", "FreeSans"
+    };
 
     public static SKTypeface ResolveTypeface(string? fontFamily, bool bold, bool italic)
     {
@@ -24,24 +28,28 @@ public static class SlideRenderer
         {
             if (TypefaceCache.TryGetValue(key, out var cached)) return cached;
 
-            var candidates = new List<string>();
-            if (!string.IsNullOrWhiteSpace(fontFamily)) candidates.Add(fontFamily.Trim());
-            candidates.AddRange(new[]
-            {
-                "Inter", "Liberation Sans", "DejaVu Sans", "Noto Sans",
-                "Ubuntu", "Segoe UI", "Arial", "Calibri", "FreeSans"
-            });
-
             SKTypeface? chosen = null;
-            foreach (var name in candidates)
+            if (!string.IsNullOrWhiteSpace(fontFamily))
             {
-                var tf = SKTypeface.FromFamilyName(name, style);
-                if (tf is not null && tf.ContainsGlyph('Ğ') && tf.ContainsGlyph('Ş') && tf.ContainsGlyph('İ'))
+                var explicitTf = SKTypeface.FromFamilyName(fontFamily.Trim(), style);
+                if (explicitTf is not null && explicitTf.ContainsGlyph('Ğ') && explicitTf.ContainsGlyph('Ş') && explicitTf.ContainsGlyph('İ'))
+                    chosen = explicitTf;
+                else
+                    explicitTf?.Dispose();
+            }
+
+            if (chosen is null)
+            {
+                foreach (var name in FallbackFonts)
                 {
-                    chosen = tf;
-                    break;
+                    var tf = SKTypeface.FromFamilyName(name, style);
+                    if (tf is not null && tf.ContainsGlyph('Ğ') && tf.ContainsGlyph('Ş') && tf.ContainsGlyph('İ'))
+                    {
+                        chosen = tf;
+                        break;
+                    }
+                    tf?.Dispose();
                 }
-                tf?.Dispose();
             }
 
             chosen ??= SKTypeface.FromFamilyName(null, style) ?? SKTypeface.Default;
@@ -63,10 +71,19 @@ public static class SlideRenderer
     {
         int w = Math.Max(1, width);
         int h = Math.Max(1, height);
-        var bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var canvas = new SKCanvas(bmp);
-        DrawSlide(canvas, slide, w, h);
-        return bmp;
+        SKBitmap? bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        try
+        {
+            using var canvas = new SKCanvas(bmp);
+            DrawSlide(canvas, slide, w, h);
+            var result = bmp;
+            bmp = null;
+            return result;
+        }
+        finally
+        {
+            bmp?.Dispose();
+        }
     }
 
     public static void DrawSlide(SKCanvas canvas, SlideData slide, int targetW, int targetH)
@@ -92,18 +109,13 @@ public static class SlideRenderer
 
         if (bg.Mode == BackgroundFillMode.Image && !string.IsNullOrWhiteSpace(bg.ImageBase64))
         {
-            try
+            var skImg = DecodedImageCache.GetOrDecode(bg.ImageBase64);
+            if (skImg is not null)
             {
-                var bytes = Convert.FromBase64String(bg.ImageBase64);
-                using var skImg = SKImage.FromEncodedData(bytes);
-                if (skImg is not null)
-                {
-                    using var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-                    DrawImageCover(canvas, skImg, rect, imgPaint);
-                    return;
-                }
+                using var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+                DrawImageCover(canvas, skImg, rect, imgPaint);
+                return;
             }
-            catch { }
         }
 
         if (bg.Mode == BackgroundFillMode.TexturedGradient && bg.GradientPreset != TexturedGradientPreset.None)
@@ -153,8 +165,10 @@ public static class SlideRenderer
 
         if (alpha < 255)
         {
+            float pad = el.ShadowEnabled ? (float)(el.ShadowBlur * uniformScale + Math.Max(Math.Abs(el.ShadowOffsetX), Math.Abs(el.ShadowOffsetY)) * uniformScale + 8f) : 4f;
+            var layerBounds = new SKRect(bounds.Left - pad, bounds.Top - pad, bounds.Right + pad, bounds.Bottom + pad);
             using var layerPaint = new SKPaint { Color = new SKColor(255, 255, 255, alpha) };
-            canvas.SaveLayer(layerPaint);
+            canvas.SaveLayer(layerBounds, layerPaint);
         }
 
         switch (el.Type)
@@ -386,52 +400,47 @@ public static class SlideRenderer
     {
         if (!string.IsNullOrWhiteSpace(el.ImageBase64))
         {
-            try
+            var skImg = DecodedImageCache.GetOrDecode(el.ImageBase64);
+            if (skImg is not null)
             {
-                var bytes = Convert.FromBase64String(el.ImageBase64);
-                using var skImg = SKImage.FromEncodedData(bytes);
-                if (skImg is not null)
+                float cr = (float)(el.CornerRadius * scale);
+                if (shadow is not null)
                 {
-                    float cr = (float)(el.CornerRadius * scale);
-                    if (shadow is not null)
-                    {
-                        using var sh = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Fill, ImageFilter = shadow, IsAntialias = true };
-                        if (cr > 0.5f) canvas.DrawRoundRect(bounds, cr, cr, sh);
-                        else canvas.DrawRect(bounds, sh);
-                    }
-
-                    canvas.Save();
-                    if (cr > 0.5f)
-                    {
-                        using var clipPath = new SKPath();
-                        clipPath.AddRoundRect(bounds, cr, cr);
-                        canvas.ClipPath(clipPath, antialias: true);
-                    }
-                    else
-                    {
-                        canvas.ClipRect(bounds);
-                    }
-                    using (var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High })
-                        DrawImageCover(canvas, skImg, bounds, imgPaint);
-                    canvas.Restore();
-
-                    var st = ParseColor(el.StrokeColor, SKColors.Transparent);
-                    if (st.Alpha > 0 && el.StrokeWidth > 0)
-                    {
-                        using var sp = new SKPaint
-                        {
-                            Color = st,
-                            Style = SKPaintStyle.Stroke,
-                            StrokeWidth = Math.Max(1f, (float)(el.StrokeWidth * scale)),
-                            IsAntialias = true
-                        };
-                        if (cr > 0.5f) canvas.DrawRoundRect(bounds, cr, cr, sp);
-                        else canvas.DrawRect(bounds, sp);
-                    }
-                    return;
+                    using var sh = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Fill, ImageFilter = shadow, IsAntialias = true };
+                    if (cr > 0.5f) canvas.DrawRoundRect(bounds, cr, cr, sh);
+                    else canvas.DrawRect(bounds, sh);
                 }
+
+                canvas.Save();
+                if (cr > 0.5f)
+                {
+                    using var clipPath = new SKPath();
+                    clipPath.AddRoundRect(bounds, cr, cr);
+                    canvas.ClipPath(clipPath, antialias: true);
+                }
+                else
+                {
+                    canvas.ClipRect(bounds);
+                }
+                using (var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High })
+                    DrawImageCover(canvas, skImg, bounds, imgPaint);
+                canvas.Restore();
+
+                var st = ParseColor(el.StrokeColor, SKColors.Transparent);
+                if (st.Alpha > 0 && el.StrokeWidth > 0)
+                {
+                    using var sp = new SKPaint
+                    {
+                        Color = st,
+                        Style = SKPaintStyle.Stroke,
+                        StrokeWidth = Math.Max(1f, (float)(el.StrokeWidth * scale)),
+                        IsAntialias = true
+                    };
+                    if (cr > 0.5f) canvas.DrawRoundRect(bounds, cr, cr, sp);
+                    else canvas.DrawRect(bounds, sp);
+                }
+                return;
             }
-            catch { }
         }
 
         using var bg = new SKPaint { Color = new SKColor(0xE2, 0xE8, 0xF0), Style = SKPaintStyle.Fill };
@@ -538,7 +547,7 @@ public static class SlideRenderer
                 {
                     var paint = r == 0 ? hdrText : cellText;
                     float pad = Math.Max(4f, 10f * scale);
-                    var trimmed = FitSingleLine(txt, paint, Math.Max(8f, cellW - pad * 2f));
+                    var trimmed = SkiaTextHelper.FitTextWithEllipsis(txt, paint, Math.Max(8f, cellW - pad * 2f));
                     canvas.DrawText(trimmed, cr.Left + pad, cr.MidY + fontSize * 0.35f, paint);
                 }
             }
@@ -561,84 +570,48 @@ public static class SlideRenderer
             TextSize = fontSize,
             ImageFilter = shadow
         };
+        using var ulPaint = el.Underline
+            ? new SKPaint
+            {
+                Color = color,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = Math.Max(1f, fontSize * 0.065f),
+                IsAntialias = true
+            }
+            : null;
 
         float pad = Math.Max(2f, 6f * scale);
         float maxW = Math.Max(10f, bounds.Width - pad * 2f);
         double lhMult = Math.Clamp(el.LineHeight <= 0 ? 1.25 : el.LineHeight, 0.8, 3.0);
         float lineStep = (float)(fontSize * lhMult);
-        var wrapped = WrapLines(el.Text, paint, maxW);
+        var wrapped = SkiaTextHelper.WrapLines(el.Text, paint, maxW);
 
         float startY = centerVertically
             ? bounds.MidY - (wrapped.Count * lineStep) * 0.5f + fontSize * 0.88f
             : bounds.Top + pad + fontSize * 0.90f;
+
+        bool isCenter = string.Equals(el.TextAlignment, "Center", StringComparison.OrdinalIgnoreCase);
+        bool isRight = string.Equals(el.TextAlignment, "Right", StringComparison.OrdinalIgnoreCase);
+        float uyOffset = Math.Max(1.5f, fontSize * 0.12f);
 
         float curY = startY;
         foreach (var line in wrapped)
         {
             if (curY - fontSize > bounds.Bottom) break;
             float lw = paint.MeasureText(line);
-            float tx = (el.TextAlignment ?? "Left").ToLowerInvariant() switch
-            {
-                "center" => bounds.Left + (bounds.Width - lw) * 0.5f,
-                "right" => bounds.Right - pad - lw,
-                _ => bounds.Left + pad
-            };
+            float tx = isCenter
+                ? bounds.Left + (bounds.Width - lw) * 0.5f
+                : (isRight ? bounds.Right - pad - lw : bounds.Left + pad);
 
             canvas.DrawText(line, tx, curY, paint);
-            if (el.Underline && line.Length > 0)
+            if (ulPaint is not null && line.Length > 0)
             {
-                using var ulPaint = new SKPaint
-                {
-                    Color = color,
-                    Style = SKPaintStyle.Stroke,
-                    StrokeWidth = Math.Max(1f, fontSize * 0.065f),
-                    IsAntialias = true
-                };
-                float uy = curY + Math.Max(1.5f, fontSize * 0.12f);
+                float uy = curY + uyOffset;
                 canvas.DrawLine(tx, uy, tx + lw, uy, ulPaint);
             }
 
             curY += lineStep;
         }
-    }
-
-    private static List<string> WrapLines(string text, SKPaint paint, float maxWidth)
-    {
-        var result = new List<string>();
-        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
-        {
-            if (string.IsNullOrEmpty(raw))
-            {
-                result.Add(string.Empty);
-                continue;
-            }
-            var words = raw.Split(' ');
-            var current = words[0];
-            for (int i = 1; i < words.Length; i++)
-            {
-                var candidate = current + " " + words[i];
-                if (paint.MeasureText(candidate) <= maxWidth)
-                {
-                    current = candidate;
-                }
-                else
-                {
-                    result.Add(current);
-                    current = words[i];
-                }
-            }
-            result.Add(current);
-        }
-        return result;
-    }
-
-    private static string FitSingleLine(string text, SKPaint paint, float maxW)
-    {
-        var clean = text.Replace("\r", "").Replace("\n", " ");
-        if (paint.MeasureText(clean) <= maxW) return clean;
-        while (clean.Length > 1 && paint.MeasureText(clean + "…") > maxW)
-            clean = clean[..^1];
-        return clean + "…";
     }
 
     private static void DrawImageCover(SKCanvas canvas, SKImage img, SKRect dest, SKPaint paint)
@@ -659,36 +632,48 @@ public static class SlideRenderer
         return SKColor.TryParse(hex.Trim(), out var parsed) ? parsed : fallback;
     }
 
-    public static bool ExportSlideToPng(SlideData slide, string filePath, int width = 1920, int height = 1080)
+    public static bool ExportSlideToPng(SlideData slide, string filePath, int width, int height, out string errorMessage)
     {
+        errorMessage = string.Empty;
         try
         {
-            var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             using var bmp = RenderSlideToBitmap(slide, width, height);
             using var img = SKImage.FromBitmap(bmp);
             using var data = img.Encode(SKEncodedImageFormat.Png, 100);
-            using var fs = File.Open(filePath, FileMode.Create, FileAccess.Write);
-            data.SaveTo(fs);
+            if (data is null)
+            {
+                errorMessage = "PNG kodlama başarısız oldu.";
+                return false;
+            }
+            AtomicFileWriter.WriteWithTempFile(filePath, temp =>
+            {
+                using var fs = File.Open(temp, FileMode.Create, FileAccess.Write, FileShare.None);
+                data.SaveTo(fs);
+            });
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            errorMessage = "PNG dışa aktarılamadı: " + ex.Message;
             return false;
         }
     }
 
-    public static bool ExportSlidesToPdf(IReadOnlyList<SlideData> slides, string filePath)
+    public static bool ExportSlidesToPdf(IReadOnlyList<SlideData> slides, string filePath, out string errorMessage)
     {
-        if (slides.Count == 0) return false;
+        errorMessage = string.Empty;
+        if (slides.Count == 0)
+        {
+            errorMessage = "Dışa aktarılacak slayt bulunamadı.";
+            return false;
+        }
         try
         {
-            var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-            var temp = filePath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-            using (var doc = SKDocument.CreatePdf(temp))
+            AtomicFileWriter.WriteWithTempFile(filePath, temp =>
             {
+                using var doc = SKDocument.CreatePdf(temp);
+                if (doc is null)
+                    throw new IOException("PDF belgesi oluşturulamadı.");
                 foreach (var slide in slides)
                 {
                     float pw = (float)(Math.Max(320.0, slide.Width) * 0.5);
@@ -698,83 +683,12 @@ public static class SlideRenderer
                     doc.EndPage();
                 }
                 doc.Close();
-            }
-            File.Move(temp, filePath, overwrite: true);
+            });
             return true;
         }
-        catch
+        catch (Exception ex)
         {
-            return false;
-        }
-    }
-
-    public static bool ExportA4TextDocumentToPdf(string title, string subtitle, string bodyText, string filePath)
-    {
-        try
-        {
-            var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-            const float pageW = 595f;
-            const float pageH = 842f;
-            const float margin = 52f;
-
-            string? temp = null;
-            try
-            {
-                temp = filePath + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-                using (var doc = SKDocument.CreatePdf(temp))
-                using (var titlePaint = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A), IsAntialias = true, Typeface = ResolveTypeface(null, true, false), TextSize = 15f })
-                using (var subPaint = new SKPaint { Color = new SKColor(0x47, 0x55, 0x69), IsAntialias = true, Typeface = ResolveTypeface(null, false, false), TextSize = 10.5f })
-                using (var bodyPaint = new SKPaint { Color = new SKColor(0x1E, 0x29, 0x3B), IsAntialias = true, Typeface = ResolveTypeface(null, false, false), TextSize = 11f })
-                using (var linePaint = new SKPaint { Color = new SKColor(0xCB, 0xD5, 0xE1), StrokeWidth = 1f })
-                {
-                    var canvas = doc.BeginPage(pageW, pageH);
-                    try
-                    {
-                        canvas.Clear(SKColors.White);
-                        float y = margin + 12f;
-                        canvas.DrawText(title, margin, y, titlePaint);
-                        y += 18f;
-                        canvas.DrawText(subtitle, margin, y, subPaint);
-                        y += 10f;
-                        canvas.DrawLine(margin, y, pageW - margin, y, linePaint);
-                        y += 22f;
-
-                        var lines = WrapLines(bodyText ?? string.Empty, bodyPaint, pageW - margin * 2f);
-                        foreach (var line in lines)
-                        {
-                            if (y > pageH - margin)
-                            {
-                                doc.EndPage();
-                                canvas.Dispose();
-                                canvas = doc.BeginPage(pageW, pageH);
-                                canvas.Clear(SKColors.White);
-                                y = margin + 12f;
-                            }
-                            canvas.DrawText(line, margin, y, bodyPaint);
-                            y += 16.5f;
-                        }
-
-                        doc.EndPage();
-                    }
-                    finally
-                    {
-                        canvas.Dispose();
-                    }
-                    doc.Close();
-                }
-                File.Move(temp, filePath, overwrite: true);
-                return true;
-            }
-            catch
-            {
-                if (temp is not null) { try { File.Delete(temp); } catch { } }
-                throw;
-            }
-        }
-        catch
-        {
+            errorMessage = "PDF dışa aktarılamadı: " + ex.Message;
             return false;
         }
     }

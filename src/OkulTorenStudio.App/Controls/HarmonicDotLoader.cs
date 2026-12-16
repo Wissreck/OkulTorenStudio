@@ -35,16 +35,13 @@ public class HarmonicDotLoader : Control
     public static readonly StyledProperty<LoaderPaletteMode> PaletteModeProperty =
         AvaloniaProperty.Register<HarmonicDotLoader, LoaderPaletteMode>(nameof(PaletteMode), LoaderPaletteMode.WarmEmber);
 
-    public static readonly StyledProperty<Color?> AccentColorProperty =
-        AvaloniaProperty.Register<HarmonicDotLoader, Color?>(nameof(AccentColor), null);
-
     public static readonly StyledProperty<bool> ShowDarkBackdropProperty =
         AvaloniaProperty.Register<HarmonicDotLoader, bool>(nameof(ShowDarkBackdrop), false);
 
-    public static readonly StyledProperty<double> BackdropCornerRadiusProperty =
-        AvaloniaProperty.Register<HarmonicDotLoader, double>(nameof(BackdropCornerRadius), 14.0);
+    private static readonly ImmutableSolidColorBrush DarkBackdropBrush = new(Color.Parse("#0A0A0A"));
 
     private readonly DispatcherTimer _timer;
+    private readonly HarmonicLoaderBead[] _beadsBuffer = new HarmonicLoaderBead[36];
     private long _startTimestamp = Stopwatch.GetTimestamp();
     private bool _isAttached;
     private bool _subscribedTheme;
@@ -56,9 +53,7 @@ public class HarmonicDotLoader : Control
             DotCountProperty,
             CycleDurationSecondsProperty,
             PaletteModeProperty,
-            AccentColorProperty,
-            ShowDarkBackdropProperty,
-            BackdropCornerRadiusProperty);
+            ShowDarkBackdropProperty);
     }
 
     public HarmonicDotLoader()
@@ -70,7 +65,7 @@ public class HarmonicDotLoader : Control
         };
         _timer.Tick += (_, _) =>
         {
-            if (_isAttached && IsActive && IsVisible)
+            if (_isAttached && IsActive && IsEffectivelyVisible)
                 InvalidateVisual();
         };
     }
@@ -99,22 +94,10 @@ public class HarmonicDotLoader : Control
         set => SetValue(PaletteModeProperty, value);
     }
 
-    public Color? AccentColor
-    {
-        get => GetValue(AccentColorProperty);
-        set => SetValue(AccentColorProperty, value);
-    }
-
     public bool ShowDarkBackdrop
     {
         get => GetValue(ShowDarkBackdropProperty);
         set => SetValue(ShowDarkBackdropProperty, value);
-    }
-
-    public double BackdropCornerRadius
-    {
-        get => GetValue(BackdropCornerRadiusProperty);
-        set => SetValue(BackdropCornerRadiusProperty, value);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -163,7 +146,7 @@ public class HarmonicDotLoader : Control
         if (_isAttached && IsActive && IsVisible)
         {
             if (!_timer.IsEnabled) _timer.Start();
-            InvalidateVisual();
+            if (IsEffectivelyVisible) InvalidateVisual();
         }
         else
         {
@@ -171,28 +154,16 @@ public class HarmonicDotLoader : Control
         }
     }
 
-    private LoaderColorPalette ResolvePalette()
+    private LoaderColorPalette ResolvePalette() => PaletteMode switch
     {
-        if (AccentColor is { } c && (PaletteMode == LoaderPaletteMode.Custom || PaletteMode == LoaderPaletteMode.WarmEmber))
-        {
-            bool darkSurface = ShowDarkBackdrop ||
-                ThemeManager.CurrentTheme is AppTheme.DarkStudio or AppTheme.OceanSlate
-                or AppTheme.IndigoHour or AppTheme.KyotoDusk or AppTheme.AuroraField or AppTheme.ShrineGate;
-            return HarmonicLoaderMath.CreateCustomPalette(c.R, c.G, c.B, darkSurface);
-        }
-
-        return PaletteMode switch
-        {
-            LoaderPaletteMode.ActiveTheme => ThemeManager.GetActiveLoaderPalette(ThemeManager.CurrentTheme, ShowDarkBackdrop),
-            LoaderPaletteMode.IndigoHour => LoaderColorPalette.IndigoHour,
-            LoaderPaletteMode.KyotoDusk => LoaderColorPalette.KyotoDusk,
-            LoaderPaletteMode.AuroraField => LoaderColorPalette.AuroraField,
-            LoaderPaletteMode.FujiMorning => ShowDarkBackdrop ? LoaderColorPalette.FujiMorningDark : LoaderColorPalette.FujiMorning,
-            LoaderPaletteMode.ShrineGate => LoaderColorPalette.ShrineGate,
-            LoaderPaletteMode.Custom when AccentColor is { } cc => HarmonicLoaderMath.CreateCustomPalette(cc.R, cc.G, cc.B, ShowDarkBackdrop),
-            _ => LoaderColorPalette.WarmEmber
-        };
-    }
+        LoaderPaletteMode.ActiveTheme => ThemeManager.GetActiveLoaderPalette(ThemeManager.CurrentTheme, ShowDarkBackdrop),
+        LoaderPaletteMode.IndigoHour => LoaderColorPalette.IndigoHour,
+        LoaderPaletteMode.KyotoDusk => LoaderColorPalette.KyotoDusk,
+        LoaderPaletteMode.AuroraField => LoaderColorPalette.AuroraField,
+        LoaderPaletteMode.FujiMorning => ShowDarkBackdrop ? LoaderColorPalette.FujiMorningDark : LoaderColorPalette.FujiMorning,
+        LoaderPaletteMode.ShrineGate => LoaderColorPalette.ShrineGate,
+        _ => LoaderColorPalette.WarmEmber
+    };
 
     public override void Render(DrawingContext context)
     {
@@ -204,8 +175,7 @@ public class HarmonicDotLoader : Control
         if (ShowDarkBackdrop)
         {
             var bgRect = new Rect(0, 0, bounds.Width, bounds.Height);
-            var bgBrush = new ImmutableSolidColorBrush(Color.Parse("#0A0A0A"));
-            context.DrawRectangle(bgBrush, null, new RoundedRect(bgRect, BackdropCornerRadius));
+            context.DrawRectangle(DarkBackdropBrush, null, new RoundedRect(bgRect, 14.0));
         }
 
         double cx = bounds.Width * 0.5;
@@ -214,7 +184,9 @@ public class HarmonicDotLoader : Control
 
         double elapsed = (Stopwatch.GetTimestamp() - _startTimestamp) / (double)Stopwatch.Frequency;
         var palette = ResolvePalette();
-        var beads = HarmonicLoaderMath.ComputeBeads(elapsed, DotCount, ringRadius, CycleDurationSeconds, palette);
+        int count = Math.Clamp(DotCount, 12, 36);
+        var beads = _beadsBuffer.AsSpan(0, count);
+        HarmonicLoaderMath.ComputeBeads(elapsed, beads, ringRadius, CycleDurationSeconds, palette);
 
         for (int i = 0; i < beads.Length; i++)
         {

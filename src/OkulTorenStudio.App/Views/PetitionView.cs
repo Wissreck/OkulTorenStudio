@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Petition;
@@ -18,7 +19,9 @@ public class PetitionView : UserControl, IDisposable
     private string _searchQuery = string.Empty;
     private double _zoom = 1.0;
     private bool _suppressUiEvents;
+    private bool _previewDirty;
     private bool _disposed;
+    private readonly DispatcherTimer _previewDebounceTimer;
 
     // Left column
     private readonly TextBox _searchBox = new() { Watermark = "Dilekçe veya yazı ara..." };
@@ -49,6 +52,17 @@ public class PetitionView : UserControl, IDisposable
     {
         _zoom = 0.78;
         if (_templates.Count > 0) _active = _templates[0];
+        _previewDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _previewDebounceTimer.Tick += (_, _) =>
+        {
+            _previewDebounceTimer.Stop();
+            RefreshA4Preview();
+        };
+        EffectiveViewportChanged += (_, _) =>
+        {
+            if (_previewDirty && IsEffectivelyVisible)
+                RefreshA4Preview();
+        };
 
         // ─── Left Column: Templates ───
         _searchBox.TextChanged += (_, _) =>
@@ -159,15 +173,15 @@ public class PetitionView : UserControl, IDisposable
                         Spacing = 8,
                         Children =
                         {
-                            MakeField("Şablon Adı:", _tplNameBox),
-                            MakeField("Kategori:", _tplCatBox),
-                            MakeField("Makam Başlığı (Üst Orta - Kalın):", _tplHeaderBox),
-                            MakeField("Konu (Üst Sol):", _tplSubjectBox),
-                            MakeField("Tarih (Sağ Üst & İmza Üstü):", _tplDateBox),
-                            MakeField("Dilekçe Ana Gövde Metni:", _tplBodyBox),
-                            MakeField("İmza Ad Soyad (Sağ Alt):", _tplSignerNameBox),
-                            MakeField("İmza Unvanı (Sağ Alt):", _tplSignerTitleBox),
-                            MakeField("Sol Alt İletişim / Adres / T.C. / Ekler:", _tplFooterLeftBox)
+                            UiHelpers.MakeLabeled("Şablon Adı:", _tplNameBox),
+                            UiHelpers.MakeLabeled("Kategori:", _tplCatBox),
+                            UiHelpers.MakeLabeled("Makam Başlığı (Üst Orta - Kalın):", _tplHeaderBox),
+                            UiHelpers.MakeLabeled("Konu (Üst Sol):", _tplSubjectBox),
+                            UiHelpers.MakeLabeled("Tarih (Sağ Üst & İmza Üstü):", _tplDateBox),
+                            UiHelpers.MakeLabeled("Dilekçe Ana Gövde Metni:", _tplBodyBox),
+                            UiHelpers.MakeLabeled("İmza Ad Soyad (Sağ Alt):", _tplSignerNameBox),
+                            UiHelpers.MakeLabeled("İmza Unvanı (Sağ Alt):", _tplSignerTitleBox),
+                            UiHelpers.MakeLabeled("Sol Alt İletişim / Adres / T.C. / Ekler:", _tplFooterLeftBox)
                         }
                     }
                 }
@@ -176,7 +190,7 @@ public class PetitionView : UserControl, IDisposable
 
         foreach (var box in new[] { _tplHeaderBox, _tplSubjectBox, _tplDateBox, _tplBodyBox, _tplSignerNameBox, _tplSignerTitleBox, _tplFooterLeftBox })
         {
-            box.TextChanged += (_, _) => { if (!_suppressUiEvents) RefreshA4Preview(); };
+            box.TextChanged += (_, _) => { if (!_suppressUiEvents) SchedulePreviewRefresh(); };
         }
 
         var middleTabs = new TabControl();
@@ -369,21 +383,36 @@ public class PetitionView : UserControl, IDisposable
                 Text = val,
                 Watermark = FormatKeyDisplay(key)
             };
-            tb.TextChanged += (_, _) => RefreshA4Preview();
+            tb.TextChanged += (_, _) => { if (!_suppressUiEvents) SchedulePreviewRefresh(); };
             _fieldBoxes[key] = tb;
-            _formFieldsPanel.Children.Add(MakeField(FormatKeyDisplay(key) + $" ({{{{{key}}}}})", tb));
+            _formFieldsPanel.Children.Add(UiHelpers.MakeLabeled(FormatKeyDisplay(key) + $" ({{{{{key}}}}})", tb));
         }
+    }
+
+    private void SchedulePreviewRefresh()
+    {
+        if (_disposed) return;
+        _previewDebounceTimer.Stop();
+        _previewDebounceTimer.Start();
     }
 
     private void FillFromSchoolProfile()
     {
         var defaults = SchoolProfileStore.Load().BuildDefaultPetitionValues();
-        foreach (var (key, tb) in _fieldBoxes)
+        _suppressUiEvents = true;
+        try
         {
-            if (defaults.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v))
+            foreach (var (key, tb) in _fieldBoxes)
             {
-                tb.Text = v;
+                if (defaults.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v))
+                {
+                    tb.Text = v;
+                }
             }
+        }
+        finally
+        {
+            _suppressUiEvents = false;
         }
         RefreshA4Preview();
     }
@@ -421,6 +450,14 @@ public class PetitionView : UserControl, IDisposable
     private void RefreshA4Preview()
     {
         if (_disposed) return;
+        _previewDebounceTimer.Stop();
+        if (!IsEffectivelyVisible)
+        {
+            _previewDirty = true;
+            return;
+        }
+        _previewDirty = false;
+
         var profile = SchoolProfileStore.Load();
         var doc = BuildCurrentDocument();
         bool showLogo = _showLogoCheck.IsChecked == true;
@@ -544,10 +581,12 @@ public class PetitionView : UserControl, IDisposable
         var doc = BuildCurrentDocument();
         var path = await UiHelpers.PickSaveFileAsync(this, "Dilekçeyi PDF Olarak Kaydet", SanitizeFileName(doc.DocumentTitle) + ".pdf", "pdf", "PDF Belgesi", "*.pdf");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(SchoolProfileStore.Load(), doc, path, _showLogoCheck.IsChecked == true);
+        var profile = SchoolProfileStore.Load();
+        bool showLogo = _showLogoCheck.IsChecked == true;
+        var res = await Task.Run(() => (Ok: OfficialDocumentPdfRenderer.ExportOfficialPetitionPdf(profile, doc, path, showLogo, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "PDF Oluşturuldu" : "Hata", ok ? $"Resmi dilekçe PDF olarak kaydedildi:\n{path}" : "PDF oluşturulamadı.");
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "PDF Oluşturuldu" : "Hata", res.Ok ? $"Resmi dilekçe PDF olarak kaydedildi:\n{path}" : res.Err);
         }
     }
 
@@ -556,22 +595,13 @@ public class PetitionView : UserControl, IDisposable
         var doc = BuildCurrentDocument();
         var path = await UiHelpers.PickSaveFileAsync(this, "Dilekçeyi Word (DOCX) Olarak Kaydet", SanitizeFileName(doc.DocumentTitle) + ".docx", "docx", "Word Belgesi", "*.docx");
         if (string.IsNullOrEmpty(path)) return;
-        bool ok = DocxExporter.ExportStructuredPetitionDocx(SchoolProfileStore.Load(), doc, path, out var err);
+        var profile = SchoolProfileStore.Load();
+        var res = await Task.Run(() => (Ok: DocxExporter.ExportStructuredPetitionDocx(profile, doc, path, out var err), Err: err));
         if (TopLevel.GetTopLevel(this) is Window w)
         {
-            await UiHelpers.ShowInfoAsync(w, ok ? "Word Oluşturuldu" : "Hata", ok ? $"Word (DOCX) belgesi kaydedildi:\n{path}" : err);
+            await UiHelpers.ShowInfoAsync(w, res.Ok ? "Word Oluşturuldu" : "Hata", res.Ok ? $"Word (DOCX) belgesi kaydedildi:\n{path}" : res.Err);
         }
     }
-
-    private static StackPanel MakeField(string label, Control input) => new()
-    {
-        Spacing = 3,
-        Children =
-        {
-            new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeight.Medium, Classes = { "muted" } },
-            input
-        }
-    };
 
     private static string FormatKeyDisplay(string key) => key.Replace('_', ' ');
 
@@ -585,8 +615,10 @@ public class PetitionView : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _previewDebounceTimer.Stop();
         _a4PreviewImage.Source = null;
         _previewBitmap?.Dispose();
         _previewBitmap = null;
+        GC.SuppressFinalize(this);
     }
 }

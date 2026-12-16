@@ -18,7 +18,6 @@ public class HomeView : UserControl
     public event Action? OpenProjectRequested;
     public event Action<string>? OpenRecentFileRequested;
     public event Action? ClearRecentFilesRequested;
-    public event Action? OpenSchoolProfileRequested;
     public event Action? OpenSettingsRequested;
     public event Action? OpenUpdatesRequested;
     public event Action<string>? DismissUpdateRequested;
@@ -124,7 +123,7 @@ public class HomeView : UserControl
             Spacing = 3,
             Children =
             {
-                new TextBlock { Text = "OkulTorenStudio", FontSize = 22, FontWeight = FontWeight.ExtraBold },
+                new TextBlock { Text = "Okul Stüdyo", FontSize = 22, FontWeight = FontWeight.ExtraBold },
                 new TextBlock
                 {
                     Text = "Konferans salonu sunum/medya masası ve okul idaresi zil, program, kelebek sınav, nöbet ve dilekçe stüdyosu",
@@ -180,7 +179,7 @@ public class HomeView : UserControl
         _btnRoleAll = UiHelpers.MakeButton("Tümü", "primary", () => SetRoleFilter("All", raiseEvent: true));
         _btnRoleAuditorium = UiHelpers.MakeButton("Konferans Salonu", null, () => SetRoleFilter("Auditorium", raiseEvent: true));
         _btnRoleAdmin = UiHelpers.MakeButton("Okul İdaresi", null, () => SetRoleFilter("Admin", raiseEvent: true));
-        var btnSettingsShortcut = UiHelpers.MakeButton("⚙ Ayarlar", null, () => (OpenSettingsRequested ?? OpenSchoolProfileRequested)?.Invoke());
+        var btnSettingsShortcut = UiHelpers.MakeButton("⚙ Ayarlar", null, () => OpenSettingsRequested?.Invoke());
 
         var statusRight = UiHelpers.MakeWrapRow(6, 4, _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin, btnSettingsShortcut);
         var statusBar = UiHelpers.CreateResponsiveBar(statusLeft, statusRight);
