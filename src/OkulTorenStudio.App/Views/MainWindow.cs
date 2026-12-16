@@ -26,7 +26,6 @@ public class MainWindow : Window
     private readonly HomeView _homeView = new();
     private readonly Menu _menuBar = new();
     private readonly ContextMenu _newTabMenu = new();
-    private readonly ComboBox _themeCombo = new() { MinWidth = 178 };
     private readonly TexturedGradientBackdrop _themeBackdrop = new() { IsVisible = false };
     private readonly HarmonicDotLoader _statusLoader = new()
     {
@@ -49,7 +48,6 @@ public class MainWindow : Window
     private UpdateCheckResult? _latestUpdateCheck;
     private TrayIcon? _trayIcon;
     private bool _trayRegistered;
-    private bool _syncingSettings;
     private bool _forceQuit;
     private bool _closingConfirmed;
     private int _trayTickCounter;
@@ -124,7 +122,7 @@ public class MainWindow : Window
         DockPanel.SetDock(_menuBar, Dock.Top);
         root.Children.Add(_menuBar);
 
-        // 2. SUB-HEADER: "+ Yeni Sekme ▾", "⚙ Ayarlar" & Theme Switcher
+        // 2. SUB-HEADER: "+ Yeni Sekme ▾" & "⚙ Ayarlar"
         var headerBar = new DockPanel { LastChildFill = false, Margin = new Thickness(10, 4, 10, 2) };
 
         var btnNewTab = UiHelpers.MakeButton("+ Yeni Sekme ▾", "primary");
@@ -136,25 +134,8 @@ public class MainWindow : Window
         btnSettingsHeader.Margin = new Thickness(6, 0, 0, 0);
         DockPanel.SetDock(btnSettingsHeader, Dock.Left);
 
-        _syncingSettings = true;
-        for (int i = 0; i <= ThemeManager.MaxThemeIndex; i++)
-            _themeCombo.Items.Add(ThemeManager.GetDisplayName((AppTheme)i));
-        _themeCombo.SelectedIndex = savedThemeIdx;
-        _syncingSettings = false;
-
-        _themeCombo.SelectionChanged += (_, _) =>
-        {
-            if (_syncingSettings || _themeCombo.SelectedIndex < 0) return;
-            ThemeManager.ApplyTheme((AppTheme)_themeCombo.SelectedIndex);
-            _settings.ThemeIndex = _themeCombo.SelectedIndex;
-            AppSettingsStore.Save(_settings);
-            SyncOpenSettingsViews();
-        };
-        DockPanel.SetDock(_themeCombo, Dock.Right);
-
         headerBar.Children.Add(btnNewTab);
         headerBar.Children.Add(btnSettingsHeader);
-        headerBar.Children.Add(_themeCombo);
         DockPanel.SetDock(headerBar, Dock.Top);
         root.Children.Add(headerBar);
 
@@ -199,12 +180,6 @@ public class MainWindow : Window
         {
             _settings.RoleFilter = role;
             AppSettingsStore.Save(_settings);
-        };
-        _homeView.ThemeSelectedRequested += theme =>
-        {
-            int idx = (int)theme;
-            if (idx >= 0 && idx < _themeCombo.Items.Count)
-                _themeCombo.SelectedIndex = idx;
         };
         _homeView.OpenSettingsRequested += () => OpenSettingsTab(SettingsSection.General);
         _homeView.OpenUpdatesRequested += () => OpenSettingsTab(SettingsSection.Updates);
@@ -373,12 +348,6 @@ public class MainWindow : Window
 
         var fileMenu = new MenuItem { Header = "_Dosya", ItemsSource = fileItems };
 
-        var themeMenu = new MenuItem { Header = "_Tema" };
-        themeMenu.ItemsSource = Enum.GetValues<AppTheme>().Select(t => MakeMenuItem(ThemeManager.GetDisplayName(t), () =>
-        {
-            _themeCombo.SelectedIndex = (int)t;
-        })).ToList();
-
         var presItems = new List<Control>();
         if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.CeremonyConsole))
             presItems.Add(MakeMenuItem("Tören ve Sahne Masasını Aç", () => OpenCeremonyConsoleTab()));
@@ -402,7 +371,7 @@ public class MainWindow : Window
         }
         var settingsMenu = new MenuItem { Header = "_Ayarlar", ItemsSource = settingsItems };
 
-        _menuBar.ItemsSource = new[] { fileMenu, themeMenu, presMenu, settingsMenu };
+        _menuBar.ItemsSource = new[] { fileMenu, presMenu, settingsMenu };
     }
 
     private void RebuildNewTabMenu()
@@ -451,10 +420,6 @@ public class MainWindow : Window
         UiHelpers.DefaultExportDirectory = _settings.LastExportDirectory;
 
         int themeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
-        _syncingSettings = true;
-        if (_themeCombo.SelectedIndex != themeIdx)
-            _themeCombo.SelectedIndex = themeIdx;
-        _syncingSettings = false;
         ThemeManager.ApplyTheme((AppTheme)themeIdx);
 
         _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
@@ -1188,7 +1153,7 @@ public class MainWindow : Window
     private async Task CaptureScreenshotsAsync(string outDir)
     {
         Directory.CreateDirectory(outDir);
-        _themeCombo.SelectedIndex = (int)AppTheme.DarkStudio;
+        ThemeManager.ApplyTheme(AppTheme.DarkStudio);
         await Task.Delay(500);
         SaveWindowPng(Path.Combine(outDir, "00_ana_menu.png"));
 
@@ -1224,7 +1189,7 @@ public class MainWindow : Window
         await Task.Delay(350);
         SaveWindowPng(Path.Combine(outDir, "09_ayarlar_guncelleme.png"));
 
-        _themeCombo.SelectedIndex = (int)AppTheme.AuroraField;
+        ThemeManager.ApplyTheme(AppTheme.AuroraField);
         SelectTabFor(ed);
         await Task.Delay(450);
         SaveWindowPng(Path.Combine(outDir, "02_sunum_aurora.png"));

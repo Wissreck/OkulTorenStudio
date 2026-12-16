@@ -15,14 +15,19 @@ public enum AppTheme
     KyotoDusk,
     AuroraField,
     FujiMorning,
-    ShrineGate
+    ShrineGate,
+    ClassicAcademic,
+    VibrantStudent,
+    CalmFocused,
+    EnergeticCreative,
+    PrestigiousTradition
 }
 
 public static class ThemeManager
 {
     public static AppTheme CurrentTheme { get; private set; } = AppTheme.CleanLight;
 
-    public static int MaxThemeIndex => (int)AppTheme.ShrineGate;
+    public static int MaxThemeIndex => (int)AppTheme.PrestigiousTradition;
 
     public static event Action<AppTheme>? ThemeChanged;
 
@@ -37,6 +42,11 @@ public static class ThemeManager
         AppTheme.AuroraField => "Aurora Field (Dokulu)",
         AppTheme.FujiMorning => "Fuji Morning (Dokulu)",
         AppTheme.ShrineGate => "Shrine Gate (Dokulu)",
+        AppTheme.ClassicAcademic => "Klasik Akademik & Güven",
+        AppTheme.VibrantStudent => "Canlı & Genç Öğrenci",
+        AppTheme.CalmFocused => "Sakin, Dengeli & Odaklanmış",
+        AppTheme.EnergeticCreative => "Enerjik & Yaratıcı Eğitim",
+        AppTheme.PrestigiousTradition => "Prestijli & Akademik Gelenek",
         _ => "Aydınlık Stüdyo"
     };
 
@@ -62,6 +72,21 @@ public static class ThemeManager
         AppTheme.WarmPaper => onDarkBackdrop
             ? LoaderColorPalette.WarmEmber
             : new LoaderColorPalette("Sıcak Kağıt", "#78350F", "#D97706", "#F59E0B", "#FAF6EE"),
+        AppTheme.ClassicAcademic => onDarkBackdrop
+            ? new LoaderColorPalette("Klasik Akademik & Güven", "#FEF3C7", "#3B82F6", "#1E3A8A", "#0F172A")
+            : new LoaderColorPalette("Klasik Akademik & Güven", "#1E3A8A", "#3B82F6", "#F59E0B", "#F1F5F9"),
+        AppTheme.VibrantStudent => onDarkBackdrop
+            ? new LoaderColorPalette("Canlı & Genç Öğrenci", "#E0F2FE", "#06B6D4", "#4F46E5", "#1E1B4B")
+            : new LoaderColorPalette("Canlı & Genç Öğrenci", "#4F46E5", "#06B6D4", "#F97316", "#F0F9FF"),
+        AppTheme.CalmFocused => onDarkBackdrop
+            ? new LoaderColorPalette("Sakin, Dengeli & Odaklanmış", "#D1FAE5", "#10B981", "#0D9488", "#111827")
+            : new LoaderColorPalette("Sakin, Dengeli & Odaklanmış", "#0D9488", "#10B981", "#F59E0B", "#F8FAFC"),
+        AppTheme.EnergeticCreative => onDarkBackdrop
+            ? new LoaderColorPalette("Enerjik & Yaratıcı Eğitim", "#FCE7F3", "#EC4899", "#6366F1", "#18181B")
+            : new LoaderColorPalette("Enerjik & Yaratıcı Eğitim", "#6366F1", "#EC4899", "#EAB308", "#FAFAF9"),
+        AppTheme.PrestigiousTradition => onDarkBackdrop
+            ? new LoaderColorPalette("Prestijli & Akademik Gelenek", "#FEF3C7", "#B45309", "#881337", "#27272A")
+            : new LoaderColorPalette("Prestijli & Akademik Gelenek", "#881337", "#B45309", "#059669", "#FFFDF5"),
         _ => onDarkBackdrop
             ? new LoaderColorPalette("Aydınlık Stüdyo", "#EFF6FF", "#60A5FA", "#2563EB", "#0F172A")
             : new LoaderColorPalette("Aydınlık Stüdyo", "#1E3A8A", "#2563EB", "#60A5FA", "#F1F5F9")
@@ -88,6 +113,11 @@ public static class ThemeManager
             AppTheme.AuroraField => ("#0E2816", "#CC11301C", "#DE153B23", "#668FC59B", "#2E8555", "#CCE6D4", "#F4FBF6", "#EB0E2717"),
             AppTheme.FujiMorning => ("#F4EAE2", "#E6EFE3DA", "#EBFCF8F5", "#998B7F8D", "#3E5079", "#475569", "#1E293B", "#F2F7EFE9"),
             AppTheme.ShrineGate => ("#10121E", "#CC1C121D", "#DE251724", "#66C57B71", "#A8323B", "#E6CFCB", "#FAF6F5", "#EB150F1A"),
+            AppTheme.ClassicAcademic => ("#F1F5F9", "#E2E8F0", "#FFFFFF", "#CBD5E1", "#1E3A8A", "#475569", "#0F172A", "#FFFFFF"),
+            AppTheme.VibrantStudent => ("#F0F9FF", "#E0F2FE", "#FFFFFF", "#BAE6FD", "#4F46E5", "#4338CA", "#1E1B4B", "#F8FCFF"),
+            AppTheme.CalmFocused => ("#F8FAFC", "#ECFDF5", "#FFFFFF", "#CBD5E1", "#0D9488", "#4B5563", "#111827", "#FFFFFF"),
+            AppTheme.EnergeticCreative => ("#FAFAF9", "#F5F3FF", "#FFFFFF", "#E7E5E4", "#6366F1", "#52525B", "#18181B", "#FFFFFF"),
+            AppTheme.PrestigiousTradition => ("#FFFDF5", "#F7F1E3", "#FFFFFF", "#E7DFCE", "#881337", "#57534E", "#27272A", "#FFFBF0"),
             _ => ("#F1F5F9", "#E9EFF6", "#FFFFFF", "#DCE4EE", "#2563EB", "#64748B", "#0F172A", "#FFFFFF")
         };
 

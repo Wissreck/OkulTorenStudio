@@ -51,7 +51,6 @@ public class SettingsView : UserControl, IDisposable
     private readonly CheckBox _chkRememberBounds = new() { Content = "Son pencere boyutunu hatırla" };
     private readonly CheckBox _chkMinimizeTray = new() { Content = "Zil aktifken pencere kapatılınca sistem tepsisine küçült" };
     private readonly CheckBox _chkAutostartGeneral = new() { Content = "Bilgisayar açılışında sistem tepsisinde otomatik başlat" };
-    private readonly CheckBox _chkShowThemesHome = new() { Content = "Ana Menü'de 'Dokulu Tema Paletleri' vitrinini göster" };
     private readonly CheckBox _chkShowRecentHome = new() { Content = "Ana Menü'de 'Son Açılan Dosyalar' listesini göster" };
     private readonly CheckBox _chkConfirmClose = new() { Content = "Kaydedilmemiş tasarımları kapatırken onay sor" };
 
@@ -187,7 +186,6 @@ public class SettingsView : UserControl, IDisposable
         _themeCombo.SelectedIndex = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
         _chkRememberBounds.IsChecked = _settings.RememberWindowBounds;
         _chkMinimizeTray.IsChecked = _settings.MinimizeToTrayWhenBellActive;
-        _chkShowThemesHome.IsChecked = _settings.ShowThemeShowcaseOnHome;
         _chkShowRecentHome.IsChecked = _settings.ShowRecentFilesOnHome;
         _chkConfirmClose.IsChecked = _settings.ConfirmUnsavedOnClose;
         _chkUpdatesOnStartup.IsChecked = _settings.CheckUpdatesOnStartup;
@@ -294,12 +292,6 @@ public class SettingsView : UserControl, IDisposable
             _settings.MinimizeToTrayWhenBellActive = _chkMinimizeTray.IsChecked == true;
             PersistAndNotifySettings();
         };
-        _chkShowThemesHome.IsCheckedChanged += (_, _) =>
-        {
-            if (_syncing) return;
-            _settings.ShowThemeShowcaseOnHome = _chkShowThemesHome.IsChecked == true;
-            PersistAndNotifySettings();
-        };
         _chkShowRecentHome.IsCheckedChanged += (_, _) =>
         {
             if (_syncing) return;
@@ -329,7 +321,6 @@ public class SettingsView : UserControl, IDisposable
                         UiHelpers.MakeWrapRow(16, 8,
                             MakeLabeled("Uygulama Teması:", _themeCombo),
                             MakeLabeled("Açılış Sayfası / Modülü:", _startupCombo)),
-                        _chkShowThemesHome,
                         _chkShowRecentHome
                     }
                 }, 14),
