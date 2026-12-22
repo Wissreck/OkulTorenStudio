@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using OkulTorenStudio.App.Controls;
 using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Audio;
@@ -23,6 +24,9 @@ public class MainWindow : Window, IDisposable
     private readonly AudioEngine _audio = new();
     private readonly BellScheduleEngine _bell = new();
     private readonly TabControl _tabs = new();
+    private readonly List<WorkspaceTabEntry> _entries = new();
+    private readonly List<DetachedTabWindow> _hiddenForTray = new();
+    private readonly Border _dockDropBanner;
     private readonly HomeView _homeView = new();
     private readonly Menu _menuBar = new();
     private readonly ContextMenu _newTabMenu = new();
@@ -46,6 +50,12 @@ public class MainWindow : Window, IDisposable
     private AppSettings _settings = new();
     private SchoolProfile _schoolProfile = new();
     private UpdateCheckResult? _latestUpdateCheck;
+    private SlideEditorView? _lastActiveDesign;
+    private WorkspaceTabEntry? _draggingEntry;
+    private Point _dragStartLocal;
+    private bool _dragMoved;
+    private bool _isTearOffActive;
+    private TabDragPreviewWindow? _dragPreviewWindow;
     private TrayIcon? _trayIcon;
     private bool _trayRegistered;
     private bool _forceQuit;
@@ -155,7 +165,29 @@ public class MainWindow : Window, IDisposable
         DockPanel.SetDock(statusBar, Dock.Bottom);
         root.Children.Add(statusBar);
 
-        // 4. PERMANENT TAB 0: ANA MENÜ
+        // 4. DOCK DROP HIGHLIGHT BANNER + PERMANENT TAB 0: ANA MENÜ
+        var dockLabel = new TextBlock
+        {
+            Text = "↙ Sekmeyi ana pencereye eklemek için buraya bırakın",
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        dockLabel[!TextBlock.ForegroundProperty] = dockLabel.GetResourceObservable("AccentBrush").ToBinding();
+        _dockDropBanner = new Border
+        {
+            Margin = new Thickness(10, 4, 10, 0),
+            Padding = new Thickness(12, 6),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1.5),
+            IsVisible = false,
+            Child = dockLabel
+        };
+        _dockDropBanner[!Border.BackgroundProperty] = _dockDropBanner.GetResourceObservable("AccentSoftBrush").ToBinding();
+        _dockDropBanner[!Border.BorderBrushProperty] = _dockDropBanner.GetResourceObservable("AccentBrush").ToBinding();
+        DockPanel.SetDock(_dockDropBanner, Dock.Top);
+        root.Children.Add(_dockDropBanner);
+
         _tabs.Items.Add(new TabItem { Header = "Ana Menü", Content = _homeView });
         root.Children.Add(_tabs);
 
@@ -433,9 +465,9 @@ public class MainWindow : Window, IDisposable
 
     private void SyncOpenSettingsViews()
     {
-        foreach (var item in _tabs.Items.OfType<TabItem>())
+        foreach (var entry in _entries)
         {
-            if (item.Content is SettingsView sv)
+            if (entry.Content is SettingsView sv)
                 sv.SyncSettings(_settings);
         }
     }
@@ -450,9 +482,9 @@ public class MainWindow : Window, IDisposable
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                foreach (var item in _tabs.Items.OfType<TabItem>())
+                foreach (var entry in _entries)
                 {
-                    if (item.Content is SettingsView sv)
+                    if (entry.Content is SettingsView sv)
                         sv.SetUpdateCheckResult(res);
                 }
 
@@ -476,9 +508,9 @@ public class MainWindow : Window, IDisposable
                 _schoolProfile = SchoolProfileStore.Load();
                 ApplyAppSettings(_settings, saveToDisk: false);
                 RefreshLiveStatus();
-                foreach (var item in _tabs.Items.OfType<TabItem>())
+                foreach (var entry in _entries)
                 {
-                    if (item.Content is SettingsView sv)
+                    if (entry.Content is SettingsView sv)
                         sv.ReloadFromDisk(_settings);
                 }
                 _statusText.Text = "Kurulum sihirbazı ayarları uygulandı.";
@@ -508,59 +540,461 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private TabItem AddClosableTab(string title, Control content)
+    private TabItem CreateDockedTabItem(WorkspaceTabEntry entry)
     {
-        var titleBlock = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center };
+        var titleBlock = new TextBlock
+        {
+            Text = entry.DisplayTitle,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var headerRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        headerRow.Children.Add(titleBlock);
+
+        if (entry.CanDetach)
+        {
+            var popOutBtn = new Button
+            {
+                Content = "↗",
+                Classes = { "tabIconBtn" },
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(popOutBtn, "Yeni pencerede aç");
+            popOutBtn.Click += (_, _) => DetachEntry(entry, null);
+            headerRow.Children.Add(popOutBtn);
+        }
+
         var closeBtn = new Button
         {
             Content = "×",
-            Padding = new Thickness(5, 0),
-            Margin = new Thickness(6, 0, 0, 0),
-            Background = Brushes.Transparent,
-            FontWeight = FontWeight.Bold
+            Classes = { "tabIconBtn" },
+            Margin = new Thickness(entry.CanDetach ? 2 : 6, 0, 0, 0),
+            FontWeight = FontWeight.Bold,
+            VerticalAlignment = VerticalAlignment.Center
         };
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Children = { titleBlock, closeBtn } };
-        var tab = new TabItem { Header = header, Content = content, Tag = titleBlock };
+        ToolTip.SetTip(closeBtn, "Sekmeyi kapat");
         closeBtn.Click += async (_, _) =>
         {
-            try { await CloseTabAsync(tab); }
+            try { await CloseEntryAsync(entry); }
             catch (Exception ex) { _statusText.Text = "Sekme kapatma hatası: " + ex.Message; }
         };
+        headerRow.Children.Add(closeBtn);
 
-        _tabs.Items.Add(tab);
-        _tabs.SelectedItem = tab;
+        var headerHost = new Border
+        {
+            Background = Brushes.Transparent,
+            Child = headerRow
+        };
+
+        var menuItems = new List<Control>();
+        if (entry.CanDetach)
+            menuItems.Add(UiHelpers.MakeMenuItem("↗ Yeni Pencerede Aç", () => DetachEntry(entry, null)));
+        menuItems.Add(UiHelpers.MakeMenuItem("× Sekmeyi Kapat", () => _ = CloseEntryAsync(entry)));
+        headerHost.ContextMenu = new ContextMenu { ItemsSource = menuItems };
+
+        headerHost.PointerPressed += (s, e) => OnTabHeaderPointerPressed(entry, headerHost, e);
+        headerHost.PointerMoved += (s, e) => OnTabHeaderPointerMoved(entry, headerHost, e);
+        headerHost.PointerReleased += (s, e) => OnTabHeaderPointerReleased(entry, headerHost, e);
+        headerHost.PointerCaptureLost += (s, e) => CancelTabDrag();
+
+        var tab = new TabItem { Header = headerHost, Content = entry.Content, Tag = titleBlock };
+        entry.DockedTabItem = tab;
+        entry.DockedTitleBlock = titleBlock;
         return tab;
     }
 
-    private async Task CloseTabAsync(TabItem tab)
+    private static bool IsInsideButton(object? source, Visual stopAt)
     {
-        if (tab.Content is SlideEditorView ed)
+        var cur = source as Visual;
+        while (cur is not null && !ReferenceEquals(cur, stopAt))
+        {
+            if (cur is Button)
+                return true;
+            cur = cur.GetVisualParent();
+        }
+        return false;
+    }
+
+    private void OnTabHeaderPointerPressed(WorkspaceTabEntry entry, Border headerHost, PointerPressedEventArgs e)
+    {
+        if (entry.DockedTabItem is null)
+            return;
+
+        var point = e.GetCurrentPoint(headerHost);
+        if (!point.Properties.IsLeftButtonPressed || IsInsideButton(e.Source, headerHost))
+            return;
+
+        _tabs.SelectedItem = entry.DockedTabItem;
+        _draggingEntry = entry;
+        _dragStartLocal = e.GetPosition(this);
+        _dragMoved = false;
+        _isTearOffActive = false;
+        e.Pointer.Capture(headerHost);
+    }
+
+    private void OnTabHeaderPointerMoved(WorkspaceTabEntry entry, Border headerHost, PointerEventArgs e)
+    {
+        if (!ReferenceEquals(_draggingEntry, entry) || entry.DockedTabItem is null)
+            return;
+
+        var posInWindow = e.GetPosition(this);
+        double dx = posInWindow.X - _dragStartLocal.X;
+        double dy = posInWindow.Y - _dragStartLocal.Y;
+        if (!_dragMoved && Math.Sqrt(dx * dx + dy * dy) < 8.0)
+            return;
+
+        _dragMoved = true;
+        var screenPt = headerHost.PointToScreen(e.GetPosition(headerHost));
+        bool isOutsideWindow = posInWindow.X < 0
+                               || posInWindow.Y < 0
+                               || posInWindow.X > Bounds.Width
+                               || posInWindow.Y > Bounds.Height;
+
+        bool shouldTearOff = entry.CanDetach
+                             && TabDragGeometry.ShouldTearOff(_dragStartLocal.Y, posInWindow.Y, 48.0, isOutsideWindow);
+
+        if (shouldTearOff)
+        {
+            _isTearOffActive = true;
+            if (_dragPreviewWindow is null)
+            {
+                _dragPreviewWindow = new TabDragPreviewWindow(entry.DisplayTitle);
+                _dragPreviewWindow.Show();
+            }
+            else
+            {
+                _dragPreviewWindow.UpdateTitle(entry.DisplayTitle);
+            }
+            _dragPreviewWindow.MoveNear(screenPt);
+            e.Handled = true;
+            return;
+        }
+
+        if (_isTearOffActive)
+        {
+            _isTearOffActive = false;
+            CloseDragPreview();
+        }
+
+        var tabItems = _tabs.Items.OfType<TabItem>().ToList();
+        int currentIndex = tabItems.IndexOf(entry.DockedTabItem);
+        if (currentIndex < 1)
+            return;
+
+        var spans = new List<TabSpan>(tabItems.Count);
+        foreach (var ti in tabItems)
+        {
+            var pt = ti.TranslatePoint(new Point(0, 0), _tabs) ?? new Point(0, 0);
+            spans.Add(new TabSpan(pt.X, Math.Max(1, ti.Bounds.Width)));
+        }
+
+        int targetIndex = TabDragGeometry.ComputeReorderTargetIndex(
+            e.GetPosition(_tabs).X,
+            spans,
+            currentIndex,
+            pinnedPrefixCount: 1);
+
+        if (targetIndex != currentIndex)
+        {
+            var tab = entry.DockedTabItem;
+            _tabs.Items.RemoveAt(currentIndex);
+            _tabs.Items.Insert(targetIndex, tab);
+            _tabs.SelectedItem = tab;
+        }
+        e.Handled = true;
+    }
+
+    private void OnTabHeaderPointerReleased(WorkspaceTabEntry entry, Border headerHost, PointerReleasedEventArgs e)
+    {
+        if (!ReferenceEquals(_draggingEntry, entry))
+            return;
+
+        bool doTearOff = _isTearOffActive && entry.CanDetach;
+        var screenPt = headerHost.PointToScreen(e.GetPosition(headerHost));
+        e.Pointer.Capture(null);
+        CancelTabDrag();
+
+        if (doTearOff)
+        {
+            DetachEntry(entry, screenPt);
+            e.Handled = true;
+        }
+    }
+
+    private void CloseDragPreview()
+    {
+        if (_dragPreviewWindow is null)
+            return;
+        try { _dragPreviewWindow.Close(); } catch { }
+        _dragPreviewWindow = null;
+    }
+
+    private void CancelTabDrag()
+    {
+        _draggingEntry = null;
+        _dragMoved = false;
+        _isTearOffActive = false;
+        CloseDragPreview();
+    }
+
+    private WorkspaceTabEntry AddClosableTab(string title, Control content, bool canDetach = true)
+    {
+        var entry = new WorkspaceTabEntry(content, title, canDetach);
+        _entries.Add(entry);
+        var tab = CreateDockedTabItem(entry);
+        _tabs.Items.Add(tab);
+        _tabs.SelectedItem = tab;
+        return entry;
+    }
+
+    private async Task CloseEntryAsync(WorkspaceTabEntry entry)
+    {
+        if (entry.IsDetached)
+        {
+            entry.DetachedWindow?.Close();
+            return;
+        }
+
+        if (entry.Content is SlideEditorView ed)
         {
             if (!await ConfirmCloseDesignAsync(ed)) return;
             RemoveRecoveryFile(ed);
+            if (ReferenceEquals(_lastActiveDesign, ed))
+                _lastActiveDesign = null;
         }
-        if (tab.Content is IDisposable disp)
+
+        if (entry.DockedTabItem is { } tab)
+        {
+            tab.Content = null;
+            _tabs.Items.Remove(tab);
+            entry.DockedTabItem = null;
+            entry.DockedTitleBlock = null;
+        }
+
+        _entries.Remove(entry);
+
+        if (entry.Content is IDisposable disp)
         {
             disp.Dispose();
         }
-        _tabs.Items.Remove(tab);
     }
 
-    private void OpenOwnedTab<T>(string title, Func<T> create, Action<T, TabItem>? setup = null) where T : Control, IDisposable
+    internal void DetachEntry(WorkspaceTabEntry entry, PixelPoint? dropScreenPoint)
+    {
+        if (!entry.CanDetach || entry.IsDetached)
+            return;
+
+        if (entry.DockedTabItem is { } oldTab)
+        {
+            oldTab.Content = null;
+            _tabs.Items.Remove(oldTab);
+            entry.DockedTabItem = null;
+            entry.DockedTitleBlock = null;
+        }
+
+        var win = new DetachedTabWindow(entry, this);
+        entry.DetachedWindow = win;
+
+        var targetScreen = dropScreenPoint is { } pt
+            ? (Screens.ScreenFromPoint(pt) ?? Screens.ScreenFromWindow(this) ?? Screens.Primary)
+            : (Screens.ScreenFromWindow(this) ?? Screens.Primary);
+
+        if (targetScreen is not null)
+        {
+            double scale = targetScreen.Scaling > 0 ? targetScreen.Scaling : 1.0;
+            var wa = targetScreen.WorkingArea;
+            double maxDipW = Math.Max(win.MinWidth, wa.Width / scale - 24);
+            double maxDipH = Math.Max(win.MinHeight, wa.Height / scale - 24);
+            win.Width = Math.Min(win.Width, maxDipW);
+            win.Height = Math.Min(win.Height, maxDipH);
+
+            int winPxW = (int)Math.Round(win.Width * scale);
+            int winPxH = (int)Math.Round(win.Height * scale);
+            int desiredX = dropScreenPoint is { } dpt
+                ? dpt.X - (int)(winPxW * 0.25)
+                : Position.X + 36;
+            int desiredY = dropScreenPoint is { } dpt2
+                ? dpt2.Y - 20
+                : Position.Y + 36;
+
+            var (cx, cy) = TabDragGeometry.ClampWindowPosition(
+                desiredX, desiredY, winPxW, winPxH,
+                wa.X, wa.Y, wa.Width, wa.Height);
+            win.Position = new PixelPoint(cx, cy);
+        }
+        else
+        {
+            win.Position = new PixelPoint(Position.X + 36, Position.Y + 36);
+        }
+
+        if (entry.Content is SlideEditorView ed)
+            _lastActiveDesign = ed;
+
+        win.Show();
+        win.Activate();
+        UiHelpers.ClampToWorkingArea(win, 760, 480, 24);
+        _statusText.Text = $"“{entry.BaseTitle}” ayrı pencerede açıldı.";
+    }
+
+    internal void RedockEntry(WorkspaceTabEntry entry, int? insertIndex = null)
+    {
+        if (!entry.IsDetached || entry.DetachedWindow is null)
+            return;
+
+        var win = entry.DetachedWindow;
+        entry.DetachedWindow = null;
+        _hiddenForTray.Remove(win);
+        win.DetachContentForRedock();
+
+        var tab = CreateDockedTabItem(entry);
+        int targetIdx = Math.Clamp(insertIndex ?? _tabs.Items.Count, 1, _tabs.Items.Count);
+        _tabs.Items.Insert(targetIdx, tab);
+        _tabs.SelectedItem = tab;
+
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        _statusText.Text = $"“{entry.BaseTitle}” ana pencereye geri alındı.";
+    }
+
+    internal void UnregisterClosedDetachedEntry(WorkspaceTabEntry entry)
+    {
+        if (entry.DetachedWindow is { } w)
+            _hiddenForTray.Remove(w);
+        entry.DetachedWindow = null;
+        _entries.Remove(entry);
+
+        if (entry.Content is SlideEditorView ed && ReferenceEquals(_lastActiveDesign, ed))
+            _lastActiveDesign = null;
+    }
+
+    internal void NotifyDetachedWindowActivated(WorkspaceTabEntry entry)
+    {
+        if (entry.Content is SlideEditorView ed)
+            _lastActiveDesign = ed;
+    }
+
+    internal bool ShouldConfirmUnsavedOnClose => _settings.ConfirmUnsavedOnClose;
+
+    internal Task<bool> SaveDesignFromWindowAsync(SlideEditorView ed, bool forceSaveAs, Window owner) =>
+        SaveDesignAsync(ed, forceSaveAs, owner);
+
+    internal Task<bool> ConfirmCloseDesignFromWindowAsync(SlideEditorView ed, Window owner) =>
+        ConfirmCloseDesignAsync(ed, owner);
+
+    internal static void LaunchPresentationFromWindow(SlideEditorView ed, int startIndex) =>
+        LaunchPresentation(ed, startIndex);
+
+    internal static void RemoveRecoveryFileFor(SlideEditorView ed) =>
+        RemoveRecoveryFile(ed);
+
+    private bool IsScreenPointInDockZone(PixelPoint screenPoint)
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized || _tabs.Bounds.Width <= 0)
+            return false;
+
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        var tabOrigin = _tabs.PointToScreen(new Point(0, 0));
+        int left = tabOrigin.X;
+        int top = tabOrigin.Y - (int)Math.Round(36 * scale);
+        int width = (int)Math.Round(_tabs.Bounds.Width * scale);
+        int height = (int)Math.Round(110 * scale);
+        return TabDragGeometry.IsInDockZone(screenPoint.X, screenPoint.Y, left, top, width, height);
+    }
+
+    internal bool UpdateDockPreviewFromScreenPoint(PixelPoint screenPoint)
+    {
+        bool hit = IsScreenPointInDockZone(screenPoint);
+        _dockDropBanner.IsVisible = hit;
+        return hit;
+    }
+
+    internal void CompleteDockDropIfOver(PixelPoint screenPoint, WorkspaceTabEntry entry)
+    {
+        bool hit = IsScreenPointInDockZone(screenPoint);
+        _dockDropBanner.IsVisible = false;
+        if (!hit)
+            return;
+
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        var tabOrigin = _tabs.PointToScreen(new Point(0, 0));
+        double localX = (screenPoint.X - tabOrigin.X) / scale;
+
+        var tabItems = _tabs.Items.OfType<TabItem>().ToList();
+        int insertIndex = tabItems.Count;
+        if (tabItems.Count > 1)
+        {
+            var last = tabItems[^1];
+            var lastPt = last.TranslatePoint(new Point(0, 0), _tabs) ?? new Point(0, 0);
+            double lastRight = lastPt.X + last.Bounds.Width;
+            if (localX <= lastRight)
+            {
+                var spans = new List<TabSpan>(tabItems.Count);
+                foreach (var ti in tabItems)
+                {
+                    var pt = ti.TranslatePoint(new Point(0, 0), _tabs) ?? new Point(0, 0);
+                    spans.Add(new TabSpan(pt.X, Math.Max(1, ti.Bounds.Width)));
+                }
+                insertIndex = TabDragGeometry.ComputeReorderTargetIndex(localX, spans, tabItems.Count, pinnedPrefixCount: 1);
+            }
+        }
+
+        RedockEntry(entry, insertIndex);
+    }
+
+    internal void HideDockPreview()
+    {
+        _dockDropBanner.IsVisible = false;
+    }
+
+    private void FocusEntry(WorkspaceTabEntry entry)
+    {
+        if (entry.IsDetached && entry.DetachedWindow is { } win)
+        {
+            if (!win.IsVisible) win.Show();
+            if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
+            win.Activate();
+            return;
+        }
+
+        if (entry.DockedTabItem is { } tab)
+        {
+            _tabs.SelectedItem = tab;
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        }
+    }
+
+    private void OpenOwnedTab<T>(string title, Func<T> create, Action<T, WorkspaceTabEntry>? setup = null, bool canDetach = true) where T : Control, IDisposable
     {
         T? content = create();
-        TabItem? addedTab = null;
+        WorkspaceTabEntry? addedEntry = null;
         try
         {
-            addedTab = AddClosableTab(title, content);
-            setup?.Invoke(content, addedTab);
+            addedEntry = AddClosableTab(title, content, canDetach);
+            setup?.Invoke(content, addedEntry);
             content = null;
         }
         finally
         {
             if (content is not null)
             {
-                if (addedTab is not null) _tabs.Items.Remove(addedTab);
+                if (addedEntry is not null)
+                {
+                    if (addedEntry.DockedTabItem is { } t)
+                    {
+                        t.Content = null;
+                        _tabs.Items.Remove(t);
+                    }
+                    _entries.Remove(addedEntry);
+                }
                 content.Dispose();
             }
         }
@@ -568,11 +1002,11 @@ public class MainWindow : Window, IDisposable
 
     public void OpenCeremonyConsoleTab(Action<CeremonyConsoleView>? configure = null)
     {
-        foreach (var item in _tabs.Items.OfType<TabItem>())
+        foreach (var entry in _entries)
         {
-            if (item.Content is CeremonyConsoleView existing)
+            if (entry.Content is CeremonyConsoleView existing)
             {
-                _tabs.SelectedItem = item;
+                FocusEntry(entry);
                 configure?.Invoke(existing);
                 return;
             }
@@ -587,11 +1021,16 @@ public class MainWindow : Window, IDisposable
     {
         _designCounter++;
         var tabTitle = string.IsNullOrWhiteSpace(title) ? $"Tasarım {_designCounter}" : title;
-        OpenOwnedTab(tabTitle, () => new SlideEditorView(preset) { BaseTabTitle = tabTitle }, (ed, tab) =>
+        OpenOwnedTab(tabTitle, () => new SlideEditorView(preset) { BaseTabTitle = tabTitle }, (ed, entry) =>
         {
-            ed.ModifiedChanged += _ => UpdateTabHeader(tab, ed);
-            ed.SaveProjectRequested += () => _ = SaveDesignAsync(ed, false);
-            ed.SaveProjectAsRequested += () => _ = SaveDesignAsync(ed, true);
+            _lastActiveDesign = ed;
+            ed.ModifiedChanged += _ =>
+            {
+                entry.BaseTitle = ed.BaseTabTitle;
+                entry.RefreshHeaderTitle();
+            };
+            ed.SaveProjectRequested += () => _ = SaveDesignAsync(ed, false, TopLevel.GetTopLevel(ed) as Window);
+            ed.SaveProjectAsRequested += () => _ = SaveDesignAsync(ed, true, TopLevel.GetTopLevel(ed) as Window);
             ed.StartPresentationRequested += idx => LaunchPresentation(ed, idx);
             ed.SendToCeremonyConsoleRequested += () =>
             {
@@ -601,6 +1040,8 @@ public class MainWindow : Window, IDisposable
                 _statusText.Text = $"“{deckTitle}” Tören & Sahne Masası akışına eklendi.";
             };
             configure?.Invoke(ed);
+            entry.BaseTitle = ed.BaseTabTitle;
+            entry.RefreshHeaderTitle();
         });
     }
 
@@ -647,11 +1088,11 @@ public class MainWindow : Window, IDisposable
 
     public void OpenNewBellScheduleTab(Action<BellScheduleView>? configure = null)
     {
-        foreach (var item in _tabs.Items.OfType<TabItem>())
+        foreach (var entry in _entries)
         {
-            if (item.Content is BellScheduleView existing)
+            if (entry.Content is BellScheduleView existing)
             {
-                _tabs.SelectedItem = item;
+                FocusEntry(entry);
                 configure?.Invoke(existing);
                 return;
             }
@@ -661,19 +1102,19 @@ public class MainWindow : Window, IDisposable
 
     public void OpenSettingsTab(SettingsSection initialSection = SettingsSection.General)
     {
-        foreach (var item in _tabs.Items.OfType<TabItem>())
+        foreach (var entry in _entries)
         {
-            if (item.Content is SettingsView existing)
+            if (entry.Content is SettingsView existing)
             {
                 existing.SelectSection(initialSection);
                 if (_latestUpdateCheck is not null)
                     existing.SetUpdateCheckResult(_latestUpdateCheck);
-                _tabs.SelectedItem = item;
+                FocusEntry(entry);
                 return;
             }
         }
 
-        OpenOwnedTab("⚙ Ayarlar", () => new SettingsView(_settings, initialSection), (v, _tab) =>
+        OpenOwnedTab("⚙ Ayarlar", () => new SettingsView(_settings, initialSection), (v, _entry) =>
         {
             if (_latestUpdateCheck is not null)
                 v.SetUpdateCheckResult(_latestUpdateCheck);
@@ -698,7 +1139,7 @@ public class MainWindow : Window, IDisposable
                 _closingConfirmed = true;
                 Close();
             };
-        });
+        }, canDetach: false);
     }
 
     private void OnBackupRestored()
@@ -711,10 +1152,10 @@ public class MainWindow : Window, IDisposable
 
         ApplyAppSettings(_settings, saveToDisk: false);
 
-        foreach (var item in _tabs.Items.OfType<TabItem>())
+        foreach (var entry in _entries)
         {
-            if (item.Content is BellScheduleView bv) bv.ReloadFromEngine();
-            else if (item.Content is SettingsView sv) sv.ReloadFromDisk(_settings);
+            if (entry.Content is BellScheduleView bv) bv.ReloadFromEngine();
+            else if (entry.Content is SettingsView sv) sv.ReloadFromDisk(_settings);
         }
 
         LoadRecentFiles();
@@ -775,21 +1216,16 @@ public class MainWindow : Window, IDisposable
     private SlideEditorView? ActiveDesignView()
     {
         if (_tabs.SelectedItem is TabItem cur && cur.Content is SlideEditorView ed) return ed;
-        foreach (var item in _tabs.Items.OfType<TabItem>())
-            if (item.Content is SlideEditorView first) return first;
-        return null;
+        if (_lastActiveDesign is not null && _entries.Any(e => ReferenceEquals(e.Content, _lastActiveDesign)))
+            return _lastActiveDesign;
+        return _entries.Select(e => e.Content as SlideEditorView).FirstOrDefault(e => e is not null);
     }
 
     private void SelectTabFor(Control content)
     {
-        foreach (var item in _tabs.Items.OfType<TabItem>())
-            if (item.Content == content) { _tabs.SelectedItem = item; break; }
-    }
-
-    private static void UpdateTabHeader(TabItem tab, SlideEditorView ed)
-    {
-        if (tab.Tag is TextBlock tb)
-            tb.Text = ed.IsModified ? ed.BaseTabTitle + " *" : ed.BaseTabTitle;
+        var entry = _entries.FirstOrDefault(e => ReferenceEquals(e.Content, content));
+        if (entry is not null)
+            FocusEntry(entry);
     }
 
     private static void LaunchPresentation(SlideEditorView ed, int startIndex)
@@ -884,12 +1320,13 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private async Task<bool> SaveDesignAsync(SlideEditorView ed, bool forceSaveAs)
+    private async Task<bool> SaveDesignAsync(SlideEditorView ed, bool forceSaveAs, Window? dialogOwner = null)
     {
+        var owner = dialogOwner ?? this;
         var path = ed.ProjectFilePath;
         if (forceSaveAs || string.IsNullOrWhiteSpace(path))
         {
-            path = await UiHelpers.PickSaveFileAsync(this,
+            path = await UiHelpers.PickSaveFileAsync(owner,
                 forceSaveAs ? "Projeyi Farklı Kaydet" : "Projeyi Kaydet",
                 ed.BaseTabTitle + ".toren", "toren", "Okul Stüdyo Projesi", "*.toren");
             if (string.IsNullOrWhiteSpace(path)) return false;
@@ -908,13 +1345,18 @@ public class MainWindow : Window, IDisposable
             var saveRes = await Task.Run(() => (Ok: ProjectSerializer.SaveProject(proj, path, out var err), Err: err));
             if (!saveRes.Ok)
             {
-                await UiHelpers.ShowInfoAsync(this, "Kaydetme Hatası", saveRes.Err);
+                await UiHelpers.ShowInfoAsync(owner, "Kaydetme Hatası", saveRes.Err);
                 return false;
             }
 
             ed.ProjectFilePath = path;
             ed.BaseTabTitle = proj.ProjectTitle;
             ed.IsModified = false;
+            if (_entries.FirstOrDefault(e => ReferenceEquals(e.Content, ed)) is { } entry)
+            {
+                entry.BaseTitle = ed.BaseTabTitle;
+                entry.RefreshHeaderTitle();
+            }
             RemoveRecoveryFile(ed);
             RecordRecentFile(path);
             _statusText.Text = $"Proje kaydedildi: {Path.GetFileName(path)} ({DateTime.Now:HH:mm:ss})";
@@ -926,15 +1368,20 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private async Task<bool> ConfirmCloseDesignAsync(SlideEditorView ed)
+    private async Task<bool> ConfirmCloseDesignAsync(SlideEditorView ed, Window? dialogOwner = null)
     {
         if (!ed.IsModified || !_settings.ConfirmUnsavedOnClose) return true;
-        SelectTabFor(ed);
-        var choice = await UiHelpers.ShowChoiceAsync(this, "Kaydedilmemiş Değişiklikler",
+        var owner = dialogOwner ?? this;
+        if (dialogOwner is null)
+            SelectTabFor(ed);
+        else
+            owner.Activate();
+
+        var choice = await UiHelpers.ShowChoiceAsync(owner, "Kaydedilmemiş Değişiklikler",
             $"“{ed.BaseTabTitle}” projesinde kaydedilmemiş değişiklikler var.\nKapatmadan önce kaydetmek ister misiniz?",
             "Kaydet", "Kaydetmeden Kapat", "İptal");
         if (choice == "İptal") return false;
-        if (choice == "Kaydet") return await SaveDesignAsync(ed, false);
+        if (choice == "Kaydet") return await SaveDesignAsync(ed, false, owner);
         return true;
     }
 
@@ -957,9 +1404,9 @@ public class MainWindow : Window, IDisposable
             return;
 
         var snapshots = new List<(ProjectData Project, string Path)>();
-        foreach (var item in _tabs.Items.OfType<TabItem>())
+        foreach (var entry in _entries)
         {
-            if (item.Content is SlideEditorView ed && ed.IsModified)
+            if (entry.Content is SlideEditorView ed && ed.IsModified)
             {
                 snapshots.Add((new ProjectData
                 {
@@ -1082,6 +1529,15 @@ public class MainWindow : Window, IDisposable
 
     private void HideToTray()
     {
+        _hiddenForTray.Clear();
+        foreach (var entry in _entries)
+        {
+            if (entry.DetachedWindow is { IsVisible: true } win)
+            {
+                _hiddenForTray.Add(win);
+                win.Hide();
+            }
+        }
         _uiStatusTimer.Interval = TimeSpan.FromSeconds(30);
         Hide();
     }
@@ -1092,6 +1548,17 @@ public class MainWindow : Window, IDisposable
         Show();
         WindowState = WindowState.Normal;
         Activate();
+        foreach (var win in _hiddenForTray.ToList())
+        {
+            try
+            {
+                win.Show();
+                if (win.WindowState == WindowState.Minimized)
+                    win.WindowState = WindowState.Normal;
+            }
+            catch { }
+        }
+        _hiddenForTray.Clear();
         RefreshLiveStatus();
     }
 
@@ -1124,17 +1591,25 @@ public class MainWindow : Window, IDisposable
         }
         catch { }
 
+        CancelTabDrag();
         ThemeManager.ThemeChanged -= _themeChangedHandler;
         _autoSaveTimer.Stop();
         _uiStatusTimer.Stop();
 
-        foreach (var item in _tabs.Items.OfType<TabItem>())
+        var snapshot = _entries.ToList();
+        foreach (var entry in snapshot)
         {
-            if (item.Content is IDisposable disp)
+            if (entry.DetachedWindow is { } win)
+            {
+                try { win.ForceCloseWithoutPrompt(); } catch { }
+            }
+            else if (entry.Content is IDisposable disp)
             {
                 try { disp.Dispose(); } catch { }
             }
         }
+        _entries.Clear();
+        _hiddenForTray.Clear();
 
         try { _bell.Dispose(); } catch { }
         try { _audio.Dispose(); } catch { }
@@ -1170,18 +1645,18 @@ public class MainWindow : Window, IDisposable
 
             if (_settings.ConfirmUnsavedOnClose)
             {
-                var dirtyTabs = _tabs.Items.OfType<TabItem>()
-                    .Select(t => t.Content as SlideEditorView)
-                    .Where(ed => ed is not null && ed.IsModified)
-                    .Cast<SlideEditorView>()
+                var dirtyEntries = _entries
+                    .Where(en => en.Content is SlideEditorView { IsModified: true })
                     .ToList();
 
-                if (dirtyTabs.Count > 0)
+                if (dirtyEntries.Count > 0)
                 {
                     e.Cancel = true;
-                    foreach (var ed in dirtyTabs)
+                    foreach (var entry in dirtyEntries)
                     {
-                        if (!await ConfirmCloseDesignAsync(ed)) { _forceQuit = false; return; }
+                        var ed = (SlideEditorView)entry.Content;
+                        var owner = entry.DetachedWindow;
+                        if (!await ConfirmCloseDesignAsync(ed, owner)) { _forceQuit = false; return; }
                         RemoveRecoveryFile(ed);
                     }
                     _closingConfirmed = true;
