@@ -67,7 +67,7 @@ jobs:
       - name: Build Pardus / Debian (.deb) Package
         run: |
           APP_VER=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' Directory.Build.props | head -n1 | tr -d '[:space:]')
-          [ -n "$APP_VER" ] || APP_VER="2.13.0"
+          [ -n "$APP_VER" ] || APP_VER="2.14.0"
 
           mkdir -p deb_pkg/DEBIAN \
                    deb_pkg/opt/okultorenstudio \
