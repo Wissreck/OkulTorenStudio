@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using OkulTorenStudio.App.Controls;
+using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Tools;
 
 namespace OkulTorenStudio.App.Views;
@@ -15,11 +16,13 @@ public class MediaDownloaderView : UserControl, IDisposable
     public event Action<string, string>? SendDownloadedAudioToBell;
 
     private readonly MediaDownloadEngine _engine = new();
+    private readonly Border _pillYt, _pillJs, _pillFf;
+    private readonly VectorIcon _icoYt, _icoJs, _icoFf;
     private readonly TextBlock _lblYt, _lblJs, _lblFf, _infoLabel;
     private readonly HarmonicDotLoader _busyLoader = new()
     {
-        Width = 30,
-        Height = 30,
+        Width = 26,
+        Height = 26,
         DotCount = 20,
         CycleDurationSeconds = 1.65,
         PaletteMode = LoaderPaletteMode.ActiveTheme,
@@ -29,61 +32,74 @@ public class MediaDownloaderView : UserControl, IDisposable
     };
     private readonly TextBlock _progressLabel = new() { Text = "Hazır", Classes = { "muted" }, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _btnInstallYt, _btnInstallFf, _btnFetch, _btnDownload;
+    private readonly Button _btnSendCeremony, _btnSendBell;
+    private readonly VectorIcon _downloadBtnIcon;
+    private readonly TextBlock _downloadBtnLabel;
     private readonly TextBox _urlBox, _outDirBox, _logBox;
     private readonly TextBox _clipStartBox = new() { Width = 86, Watermark = "00:00" };
     private readonly TextBox _clipEndBox = new() { Width = 86, Watermark = "00:45" };
     private readonly ComboBox _formatCombo, _qualityCombo;
-    private readonly ProgressBar _progressBar = new() { Minimum = 0, Maximum = 100, Value = 0, Height = 18, ShowProgressText = true };
+    private readonly ProgressBar _progressBar = new() { Minimum = 0, Maximum = 100, Value = 0, Height = 16, ShowProgressText = true };
     private readonly ObservableCollection<string> _history = new();
     private readonly List<string> _downloadedPaths = new();
+    private readonly TextBlock _emptyHistoryHint;
 
     public MediaDownloaderView()
     {
-        var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
+        // ─── Engine Status Pills ───
+        (_pillYt, _icoYt, _lblYt) = CreateStatusPill();
+        (_pillJs, _icoJs, _lblJs) = CreateStatusPill();
+        (_pillFf, _icoFf, _lblFf) = CreateStatusPill();
 
-        // Top Bar
-        var rightBtns = UiHelpers.MakeWrapRow(8, 4);
-        _btnInstallFf = UiHelpers.MakeButton("FFmpeg Kur (1080p / MP3)", null, () =>
+        var headerIcon = AppIcons.Create(AppIconKey.VideoDownload, 18);
+        headerIcon[!VectorIcon.IconBrushProperty] = headerIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        var leftTop = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                headerIcon,
+                new TextBlock { Text = "Video & Ses İndirici", Classes = { "h2" }, VerticalAlignment = VerticalAlignment.Center },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _pillYt, _pillJs, _pillFf } }
+            }
+        };
+
+        _btnInstallFf = UiHelpers.MakeIconButton(AppIconKey.Download, "FFmpeg Kur", "compact", () =>
         {
             SetBusy(true);
             _progressBar.IsIndeterminate = true;
             _progressLabel.Text = "FFmpeg kuruluyor...";
             _engine.InstallFfmpeg();
-        });
-        _btnInstallYt = UiHelpers.MakeButton("Motoru Kur / Güncelle", null, () =>
+        }, "1080p birleştirme ve MP3 dönüştürme için FFmpeg kur", 13);
+
+        _btnInstallYt = UiHelpers.MakeIconButton(AppIconKey.Refresh, "Motoru Kur / Güncelle", "compact", () =>
         {
             SetBusy(true);
             _progressBar.IsIndeterminate = true;
             _progressLabel.Text = "yt-dlp ve Deno JS motoru indiriliyor...";
             _engine.InstallOrUpdateYtDlpAndDeno();
-        });
-        _btnInstallFf.Margin = new Thickness(0, 0, 8, 4);
-        _btnInstallYt.Margin = new Thickness(0, 0, 0, 4);
-        rightBtns.Children.Add(_btnInstallFf);
-        rightBtns.Children.Add(_btnInstallYt);
+        }, "yt-dlp ve JS çalıştırma motorunu kur veya güncelle", 13);
 
-        _lblYt = new TextBlock { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-        _lblJs = new TextBlock { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-        _lblFf = new TextBlock { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        var rightBtns = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _btnInstallFf, _btnInstallYt }
+        };
 
-        var leftTop = UiHelpers.MakeWrapRow(10, 4,
-            new TextBlock { Text = "Video ve Ses İndirici", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center },
-            _lblYt, _lblJs, _lblFf);
+        var topBar = UiHelpers.CreateModuleHeaderBar(leftTop, null, rightBtns);
 
-        var topBar = UiHelpers.CreateToolbar(UiHelpers.CreateResponsiveBar(leftTop, rightBtns));
-        topBar.Margin = new Thickness(0, 0, 0, 10);
-        DockPanel.SetDock(topBar, Dock.Top);
-        root.Children.Add(topBar);
-
-        // Main 2-column split
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("3*,2*") };
-
+        // ─── Left Card (Scrollable) ───
         var left = new StackPanel { Spacing = 10 };
-        left.Children.Add(UiHelpers.SectionTitle("1. VİDEO VEYA SES BAĞLANTISI"));
+        left.Children.Add(UiHelpers.SectionTitle("1. Video veya Ses Bağlantısı"));
 
-        var urlRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        var urlRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,Auto,6,Auto") };
         _urlBox = new TextBox { Watermark = "Video bağlantısını buraya yapıştırın (https://...)" };
-        var btnPaste = UiHelpers.MakeButton("Yapıştır", null, async () =>
+        var btnPaste = UiHelpers.MakeIconButton(AppIconKey.Clipboard, "Yapıştır", null, async () =>
         {
             var cb = TopLevel.GetTopLevel(this)?.Clipboard;
             if (cb is not null)
@@ -91,11 +107,11 @@ public class MediaDownloaderView : UserControl, IDisposable
                 var txt = await cb.GetTextAsync();
                 if (!string.IsNullOrWhiteSpace(txt)) _urlBox.Text = txt.Trim();
             }
-        });
-        _btnFetch = UiHelpers.MakeButton("Bilgi Getir", null, () => _ = FetchInfoAsync());
+        }, "Panodaki bağlantıyı yapıştır", 14);
+        _btnFetch = UiHelpers.MakeIconButton(AppIconKey.Search, "Bilgi Getir", null, () => _ = FetchInfoAsync(), "Video başlığı ve süresini getir", 14);
         Grid.SetColumn(_urlBox, 0);
-        Grid.SetColumn(btnPaste, 1);
-        Grid.SetColumn(_btnFetch, 2);
+        Grid.SetColumn(btnPaste, 2);
+        Grid.SetColumn(_btnFetch, 4);
         urlRow.Children.AddRange(new Control[] { _urlBox, btnPaste, _btnFetch });
         left.Children.Add(urlRow);
 
@@ -108,12 +124,13 @@ public class MediaDownloaderView : UserControl, IDisposable
         };
         left.Children.Add(_infoLabel);
 
-        left.Children.Add(UiHelpers.SectionTitle("2. FORMAT, KALİTE VE KESİT / KAYIT KLASÖRÜ"));
+        left.Children.Add(new Separator { Margin = new Thickness(0, 2) });
+        left.Children.Add(UiHelpers.SectionTitle("2. Format, Kalite ve Kayıt Klasörü"));
 
         var optGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("140,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto")
+            ColumnDefinitions = new ColumnDefinitions("136,8,*"),
+            RowDefinitions = new RowDefinitions("Auto,8,Auto,8,Auto,8,Auto")
         };
 
         _formatCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -138,57 +155,65 @@ public class MediaDownloaderView : UserControl, IDisposable
             _qualityCombo.IsEnabled = !MediaDownloadEngine.IsAudioOnlyFormat(sel);
         };
 
-        var clipRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children =
-            {
-                _clipStartBox,
-                new TextBlock { Text = "—", VerticalAlignment = VerticalAlignment.Center },
-                _clipEndBox,
-                new TextBlock { Text = "(Opsiyonel kesit • ör. 00:15 - 00:45)", FontSize = 11, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center }
-            }
-        };
+        var clipRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        clipRow.Children.Add(_clipStartBox);
+        clipRow.Children.Add(new TextBlock { Text = "–", Margin = new Thickness(6, 0), VerticalAlignment = VerticalAlignment.Center });
+        clipRow.Children.Add(_clipEndBox);
+        clipRow.Children.Add(new TextBlock { Text = "(İsteğe bağlı • ör. 00:15 - 00:45)", FontSize = 11, Classes = { "muted" }, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
 
-        var dirRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        var dirRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,Auto,6,Auto") };
         _outDirBox = new TextBox
         {
             Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
         };
-        var btnBrowse = UiHelpers.MakeButton("Seç...", null, async () =>
+        var btnBrowse = UiHelpers.MakeIconButton(AppIconKey.FolderOpen, "Seç", null, async () =>
         {
             var picked = await UiHelpers.PickFolderAsync(this, "Kayıt Klasörü Seç");
             if (!string.IsNullOrEmpty(picked)) _outDirBox.Text = picked;
-        });
-        var btnOpenDir = UiHelpers.MakeButton("Klasörü Aç", null, () =>
+        }, "Kayıt klasörünü seç", 14);
+        var btnOpenDir = UiHelpers.MakeIconOnlyButton(AppIconKey.ExternalLink, "Kayıt klasörünü aç", () =>
         {
             var d = _outDirBox.Text;
             if (string.IsNullOrWhiteSpace(d)) return;
             try { Directory.CreateDirectory(d); } catch { }
             UiHelpers.OpenInShell(d);
-        });
+        }, "ghost", 15, 32);
         Grid.SetColumn(_outDirBox, 0);
-        Grid.SetColumn(btnBrowse, 1);
-        Grid.SetColumn(btnOpenDir, 2);
+        Grid.SetColumn(btnBrowse, 2);
+        Grid.SetColumn(btnOpenDir, 4);
         dirRow.Children.AddRange(new Control[] { _outDirBox, btnBrowse, btnOpenDir });
 
-        void AddRow(int r, string lbl, Control ctrl)
+        void AddRow(int rowIdx, string lbl, Control ctrl)
         {
-            var tb = new TextBlock { Text = lbl, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetRow(tb, r); Grid.SetColumn(tb, 0);
-            Grid.SetRow(ctrl, r); Grid.SetColumn(ctrl, 1);
+            var tb = new TextBlock { Text = lbl, VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5, Classes = { "muted" } };
+            Grid.SetRow(tb, rowIdx); Grid.SetColumn(tb, 0);
+            Grid.SetRow(ctrl, rowIdx); Grid.SetColumn(ctrl, 2);
             optGrid.Children.Add(tb); optGrid.Children.Add(ctrl);
         }
         AddRow(0, "Format:", _formatCombo);
-        AddRow(1, "En Yüksek Kalite:", _qualityCombo);
-        AddRow(2, "Zaman Aralığı:", clipRow);
-        AddRow(3, "Kayıt Klasörü:", dirRow);
+        AddRow(2, "En Yüksek Kalite:", _qualityCombo);
+        AddRow(4, "Zaman Aralığı:", clipRow);
+        AddRow(6, "Kayıt Klasörü:", dirRow);
         left.Children.Add(optGrid);
 
-        _btnDownload = UiHelpers.MakeButton("⬇  İndirmeyi Başlat", "primary", () => _ = StartOrCancelAsync(fmts));
-        _btnDownload.Height = 42;
-        _btnDownload.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _downloadBtnIcon = AppIcons.Create(AppIconKey.Download, 16);
+        _downloadBtnLabel = new TextBlock { Text = "İndirmeyi Başlat", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        _btnDownload = new Button
+        {
+            Height = 40,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _downloadBtnIcon, _downloadBtnLabel }
+            }
+        };
+        _btnDownload.Classes.Add("primary");
+        _btnDownload.Click += (_, _) => _ = StartOrCancelAsync(fmts);
         left.Children.Add(_btnDownload);
 
         left.Children.Add(_progressBar);
@@ -196,17 +221,24 @@ public class MediaDownloaderView : UserControl, IDisposable
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
             Children = { _busyLoader, _progressLabel }
         });
 
-        var leftCard = UiHelpers.CreateCard(left, 18);
-        Grid.SetColumn(leftCard, 0);
-        grid.Children.Add(leftCard);
+        var leftCard = UiHelpers.CreateCard(new ScrollViewer { Padding = new Thickness(0, 0, 4, 0), Content = left }, 16);
+        leftCard.Margin = new Thickness(0);
 
-        // Right Card: History + Log
-        var rightGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,*") };
-        var hTitle = UiHelpers.SectionTitle("İNDİRİLEN DOSYALAR");
+        // ─── Right Card: History + Log ───
+        var hTitle = UiHelpers.SectionTitle("İndirilen Dosyalar");
         var histList = new ListBox { ItemsSource = _history };
+        _emptyHistoryHint = new TextBlock
+        {
+            Text = "Bu oturumda henüz indirilen dosya yok.",
+            Classes = { "muted" },
+            FontSize = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
 
         string? PickSelectedDownloadedPath()
         {
@@ -216,60 +248,87 @@ public class MediaDownloaderView : UserControl, IDisposable
             return !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? path : null;
         }
 
-        var btnSendBell = UiHelpers.MakeButton("Zil Planına Aktar ▾", "primary");
-        var bellMenu = new ContextMenu();
-        bellMenu.ItemsSource = new Control[]
-        {
-            UiHelpers.MakeMenuItem("Öğrenci Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "entry"); }),
-            UiHelpers.MakeMenuItem("Öğretmen Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "teacher"); }),
-            UiHelpers.MakeMenuItem("Çıkış / Teneffüs Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "exit"); }),
-            UiHelpers.MakeMenuItem("Özel Zil / Duyuru Olarak Ekle", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "special"); })
-        };
-        btnSendBell.Click += (_, _) => bellMenu.Open(btnSendBell);
+        var bellFlyout = new MenuFlyout();
+        bellFlyout.Items.Add(UiHelpers.MakeMenuItem("Öğrenci Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "entry"); }, AppIconKey.Bell));
+        bellFlyout.Items.Add(UiHelpers.MakeMenuItem("Öğretmen Giriş Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "teacher"); }, AppIconKey.Users));
+        bellFlyout.Items.Add(UiHelpers.MakeMenuItem("Çıkış / Teneffüs Zili Olarak Ata", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "exit"); }, AppIconKey.Clock));
+        bellFlyout.Items.Add(UiHelpers.MakeMenuItem("Özel Zil / Duyuru Olarak Ekle", () => { if (PickSelectedDownloadedPath() is { } p) SendDownloadedAudioToBell?.Invoke(p, "special"); }, AppIconKey.Flag));
 
-        var histActions = new WrapPanel
+        _btnSendCeremony = UiHelpers.MakeIconButton(AppIconKey.Stage, "Törene Ekle", "success compact", () =>
         {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 6, 0, 8),
-            Children =
+            if (PickSelectedDownloadedPath() is not { } path) return;
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            bool isVideo = ext is ".mp4" or ".webm" or ".mkv" or ".avi" or ".mov";
+            SendDownloadedMediaToCeremony?.Invoke(path, isVideo);
+        }, "Seçili dosyayı Tören & Sahne Masası akışına gönder", 13);
+        _btnSendCeremony.IsEnabled = false;
+
+        _btnSendBell = UiHelpers.MakeDropdownButton(AppIconKey.Bell, "Zil Planına Aktar", bellFlyout, "primary compact", "Seçili ses dosyasını zil planına ata", 13);
+        _btnSendBell.IsEnabled = false;
+
+        var btnShowDir = UiHelpers.MakeIconButton(AppIconKey.FolderOpen, "Klasörde Göster", "compact", () =>
+        {
+            var targetDir = _downloadedPaths.Count > 0
+                ? Path.GetDirectoryName(_downloadedPaths[histList.SelectedIndex >= 0 && histList.SelectedIndex < _downloadedPaths.Count ? histList.SelectedIndex : 0])
+                : _outDirBox.Text;
+            if (!string.IsNullOrWhiteSpace(targetDir))
             {
-                UiHelpers.MakeButton("Tören Masasına Ekle", "success", () =>
-                {
-                    if (PickSelectedDownloadedPath() is not { } path) return;
-                    var ext = Path.GetExtension(path).ToLowerInvariant();
-                    bool isVideo = ext is ".mp4" or ".webm" or ".mkv" or ".avi" or ".mov";
-                    SendDownloadedMediaToCeremony?.Invoke(path, isVideo);
-                }),
-                btnSendBell,
-                UiHelpers.MakeButton("Klasörde Göster", null, () =>
-                {
-                    var targetDir = _downloadedPaths.Count > 0
-                        ? Path.GetDirectoryName(_downloadedPaths[histList.SelectedIndex >= 0 && histList.SelectedIndex < _downloadedPaths.Count ? histList.SelectedIndex : 0])
-                        : _outDirBox.Text;
-                    if (!string.IsNullOrWhiteSpace(targetDir))
-                    {
-                        try { Directory.CreateDirectory(targetDir); } catch { }
-                        UiHelpers.OpenInShell(targetDir);
-                    }
-                })
+                try { Directory.CreateDirectory(targetDir); } catch { }
+                UiHelpers.OpenInShell(targetDir);
             }
-        };
-        foreach (var child in histActions.Children)
-        {
-            if (child is Control c) c.Margin = new Thickness(0, 2, 6, 2);
-        }
+        }, "İndirme klasörünü dosya yöneticisinde aç", 13);
 
-        var lTitle = UiHelpers.SectionTitle("İŞLEM GÜNLÜĞÜ");
+        var histActions = UiHelpers.MakeWrapRow(6, 4, _btnSendCeremony, _btnSendBell, btnShowDir);
+        histActions.Margin = new Thickness(0, 6, 0, 8);
+
+        var histFrame = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(4),
+            MinHeight = 110,
+            Margin = new Thickness(0, 6, 0, 0),
+            Child = new Grid { Children = { _emptyHistoryHint, histList } }
+        };
+        histFrame[!Border.BackgroundProperty] = histFrame.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        histFrame[!Border.BorderBrushProperty] = histFrame.GetResourceObservable("CardBorderBrush").ToBinding();
+
+        var lTitle = UiHelpers.SectionTitle("İşlem Günlüğü");
+        lTitle.Margin = new Thickness(0, 4, 0, 4);
         _logBox = new TextBox { IsReadOnly = true, AcceptsReturn = true, FontFamily = FontFamily.Parse("monospace"), FontSize = 11 };
 
-        Grid.SetRow(hTitle, 0); Grid.SetRow(histList, 1); Grid.SetRow(histActions, 2);
+        var rightGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,*") };
+        Grid.SetRow(hTitle, 0); Grid.SetRow(histFrame, 1); Grid.SetRow(histActions, 2);
         Grid.SetRow(lTitle, 3); Grid.SetRow(_logBox, 4);
-        rightGrid.Children.AddRange(new Control[] { hTitle, histList, histActions, lTitle, _logBox });
+        rightGrid.Children.AddRange(new Control[] { hTitle, histFrame, histActions, lTitle, _logBox });
 
         var rightCard = UiHelpers.CreateCard(rightGrid, 16);
-        Grid.SetColumn(rightCard, 1);
+        rightCard.Margin = new Thickness(0);
+
+        var grid = new Grid
+        {
+            Margin = new Thickness(0, 8, 0, 0),
+            ColumnDefinitions = new ColumnDefinitions("3*,6,2*")
+        };
+        grid.ColumnDefinitions[0].MinWidth = 420;
+        grid.ColumnDefinitions[2].MinWidth = 300;
+        var splitter = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
+
+        Grid.SetColumn(leftCard, 0);
+        Grid.SetColumn(splitter, 1);
+        Grid.SetColumn(rightCard, 2);
+        grid.Children.Add(leftCard);
+        grid.Children.Add(splitter);
         grid.Children.Add(rightCard);
 
+        var root = new Grid
+        {
+            Margin = new Thickness(14, 10, 14, 14),
+            RowDefinitions = new RowDefinitions("Auto,*")
+        };
+        Grid.SetRow(topBar, 0);
+        Grid.SetRow(grid, 1);
+        root.Children.Add(topBar);
         root.Children.Add(grid);
         Content = root;
 
@@ -298,7 +357,10 @@ public class MediaDownloaderView : UserControl, IDisposable
                 if (ok)
                 {
                     _downloadedPaths.Insert(0, file);
-                    _history.Insert(0, "✓  " + (string.IsNullOrEmpty(file) ? "Tamamlandı" : Path.GetFileName(file)));
+                    _history.Insert(0, string.IsNullOrEmpty(file) ? "Tamamlandı" : Path.GetFileName(file));
+                    _emptyHistoryHint.IsVisible = false;
+                    _btnSendCeremony.IsEnabled = true;
+                    _btnSendBell.IsEnabled = true;
                 }
                 else if (TopLevel.GetTopLevel(this) is Window w)
                 {
@@ -326,20 +388,52 @@ public class MediaDownloaderView : UserControl, IDisposable
         RefreshStatus();
     }
 
+    private static (Border Pill, VectorIcon Icon, TextBlock Label) CreateStatusPill()
+    {
+        var icon = AppIcons.Create(AppIconKey.Info, 12);
+        var lbl = new TextBlock { FontSize = 11, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 3),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { icon, lbl }
+            }
+        };
+        return (pill, icon, lbl);
+    }
+
+    private static void ApplyPillState(Border pill, VectorIcon icon, TextBlock lbl, string text, StatusBannerKind kind)
+    {
+        var (bgKey, fgKey, iconKey) = kind switch
+        {
+            StatusBannerKind.Success => ("SuccessSoftBrush", "SuccessBrush", AppIconKey.Check),
+            StatusBannerKind.Warning => ("WarningSoftBrush", "WarningBrush", AppIconKey.Warning),
+            _ => ("DangerSoftBrush", "DangerBrush", AppIconKey.Error)
+        };
+        lbl.Text = text;
+        icon.IconKey = iconKey;
+        pill[!Border.BackgroundProperty] = pill.GetResourceObservable(bgKey).ToBinding();
+        pill[!Border.BorderBrushProperty] = pill.GetResourceObservable(fgKey).ToBinding();
+        icon[!VectorIcon.IconBrushProperty] = icon.GetResourceObservable(fgKey).ToBinding();
+        lbl[!TextBlock.ForegroundProperty] = lbl.GetResourceObservable(fgKey).ToBinding();
+    }
+
     private void RefreshStatus()
     {
         bool hasYt = !string.IsNullOrEmpty(MediaDownloadEngine.LocateYtDlp());
         bool hasJs = !string.IsNullOrEmpty(MediaDownloadEngine.LocateJsRuntime(out var jsName));
         bool hasFf = !string.IsNullOrEmpty(MediaDownloadEngine.LocateFfmpeg());
 
-        _lblYt.Text = hasYt ? "● yt-dlp: Hazır" : "● yt-dlp: Kurulu Değil";
-        _lblYt.Foreground = new SolidColorBrush(Color.Parse(hasYt ? "#16A34A" : "#DC2626"));
-
-        _lblJs.Text = hasJs ? $"● JS ({(jsName == "deno" ? "Deno" : "Node")}): Hazır" : "● JS (Deno): Eksik";
-        _lblJs.Foreground = new SolidColorBrush(Color.Parse(hasJs ? "#16A34A" : "#D97706"));
-
-        _lblFf.Text = hasFf ? "● FFmpeg: Hazır" : "● FFmpeg: Eksik (1080p/MP3 için)";
-        _lblFf.Foreground = new SolidColorBrush(Color.Parse(hasFf ? "#16A34A" : "#D97706"));
+        ApplyPillState(_pillYt, _icoYt, _lblYt, hasYt ? "yt-dlp Hazır" : "yt-dlp Eksik", hasYt ? StatusBannerKind.Success : StatusBannerKind.Error);
+        ApplyPillState(_pillJs, _icoJs, _lblJs, hasJs ? $"{(jsName == "deno" ? "Deno" : "Node")} Hazır" : "JS Eksik", hasJs ? StatusBannerKind.Success : StatusBannerKind.Warning);
+        ApplyPillState(_pillFf, _icoFf, _lblFf, hasFf ? "FFmpeg Hazır" : "FFmpeg Eksik", hasFf ? StatusBannerKind.Success : StatusBannerKind.Warning);
 
         _btnInstallFf.IsVisible = !hasFf;
     }
@@ -356,7 +450,7 @@ public class MediaDownloaderView : UserControl, IDisposable
         {
             var res = await MediaDownloadEngine.FetchInfoAsync(url);
             _infoLabel.Text = res.Ok
-                ? $"✓ {res.Title} ({res.Duration}) — {res.Uploader}"
+                ? $"{res.Title} ({res.Duration}) — {res.Uploader}"
                 : "Bilgi alınamadı: " + res.Error;
         }
         finally
@@ -420,9 +514,10 @@ public class MediaDownloaderView : UserControl, IDisposable
         _btnInstallYt.IsEnabled = !busy;
         _btnInstallFf.IsEnabled = !busy;
         _btnFetch.IsEnabled = !busy;
-        _btnDownload.Content = busy ? "■  İndirmeyi Durdur" : "⬇  İndirmeyi Başlat";
-        _btnDownload.Classes.Clear();
-        _btnDownload.Classes.Add(busy ? "danger" : "primary");
+        _downloadBtnIcon.IconKey = busy ? AppIconKey.Stop : AppIconKey.Download;
+        _downloadBtnLabel.Text = busy ? "İndirmeyi Durdur" : "İndirmeyi Başlat";
+        _btnDownload.Classes.Set("danger", busy);
+        _btnDownload.Classes.Set("primary", !busy);
     }
 
     private bool _disposed;

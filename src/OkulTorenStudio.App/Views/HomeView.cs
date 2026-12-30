@@ -1,10 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
-using OkulTorenStudio.App.Controls;
 using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Audio;
 using OkulTorenStudio.Core.Config;
@@ -15,10 +16,15 @@ namespace OkulTorenStudio.App.Views;
 public class HomeView : UserControl
 {
     public event Action? OpenExternalFileRequested;
+#pragma warning disable CS0067
     public event Action? OpenProjectRequested;
+#pragma warning restore CS0067
     public event Action<string>? OpenRecentFileRequested;
+    public event Action<string>? RemoveRecentFileRequested;
     public event Action? ClearRecentFilesRequested;
     public event Action? OpenSettingsRequested;
+    public event Action? OpenSchoolProfileRequested;
+    public event Action? OpenModulesSettingsRequested;
     public event Action? OpenUpdatesRequested;
     public event Action<string>? DismissUpdateRequested;
     public event Action<string>? RoleFilterChanged;
@@ -35,66 +41,84 @@ public class HomeView : UserControl
     public event Action? NewDutyRosterRequested;
     public event Action? NewQrCodeRequested;
 
-    private readonly ListBox _recentList;
+    private readonly StackPanel _recentRows = new() { Spacing = 2 };
     private readonly TextBlock _recentEmpty;
+    private readonly Button _btnClearRecent;
+    private readonly Control _recentCard;
 
-    private readonly TextBlock _schoolTitleLbl = new() { FontWeight = FontWeight.Bold, FontSize = 13 };
-    private readonly TextBlock _bellStatusLbl = new() { Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    private readonly Image _schoolLogo = new() { Width = 36, Height = 36, Stretch = Stretch.Uniform };
+    private readonly TextBlock _schoolTitleLbl = new() { FontWeight = FontWeight.Bold, FontSize = 15, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _schoolMetaLbl = new() { Classes = { "caption" }, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly Border _modePill;
-    private readonly TextBlock _modePillText = new() { Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11 };
+    private readonly TextBlock _modePillText = new() { FontWeight = FontWeight.SemiBold, FontSize = 10.5 };
+    private string _cachedLogoBase64 = string.Empty;
 
     private readonly Border _updateBanner;
-    private readonly TextBlock _updateBannerText = new() { FontWeight = FontWeight.SemiBold, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _updateBannerText = new() { FontWeight = FontWeight.SemiBold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private string _pendingUpdateVersion = string.Empty;
 
-    private readonly Button _btnRoleAll;
-    private readonly Button _btnRoleAuditorium;
-    private readonly Button _btnRoleAdmin;
+    private readonly ToggleButton _btnRoleAll;
+    private readonly ToggleButton _btnRoleAuditorium;
+    private readonly ToggleButton _btnRoleAdmin;
 
-    private readonly Control _recentCard;
     private readonly StackPanel _designSection;
-    private readonly StackPanel _designCardsHost = new() { Spacing = 6 };
+    private readonly Grid _designCardsHost = new();
     private readonly StackPanel _schoolSection;
     private readonly Grid _schoolCardsHost = new();
-    private readonly Border _emptyModulesCard;
+    private readonly StackPanel _emptyHost = new() { Spacing = 0 };
 
     private AppSettings _currentSettings = new();
     private string _roleFilter = "All";
+    private int _currentCols = 3;
+    private bool _suppressFilterToggle;
 
     public HomeView()
     {
         var scroll = new ScrollViewer
         {
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
 
         var rootCol = new StackPanel
         {
-            MaxWidth = 1140,
-            MinWidth = 820,
-            Margin = new Thickness(28, 18, 28, 28),
-            Spacing = 14,
-            HorizontalAlignment = HorizontalAlignment.Center
+            MaxWidth = 1220,
+            Margin = new Thickness(20, 10, 20, 14),
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
-        // 0. Unobtrusive Update Banner (hidden until a newer GitHub version is found)
-        var btnGoUpdate = UiHelpers.MakeButton("Güncellemeye Git", "primary", () => OpenUpdatesRequested?.Invoke());
-        btnGoUpdate.Padding = new Thickness(10, 4);
-        var btnDismissUpdate = UiHelpers.MakeButton("✕", "ghost");
-        btnDismissUpdate.Padding = new Thickness(7, 4);
+        // 0. Theme-safe Update Banner (hidden until a newer version is found)
+        var btnGoUpdate = UiHelpers.MakeIconButton(AppIconKey.Download, "Güncelle", "primary compact",
+            () => OpenUpdatesRequested?.Invoke(), null, 13);
+        var btnDismissUpdate = UiHelpers.MakeIconOnlyButton(AppIconKey.Close, "Bu sürümü gizle", null, "ghost", 13, 26);
+
+        var updIcon = AppIcons.Create(AppIconKey.Update, 15);
+        updIcon[!VectorIcon.IconBrushProperty] = updIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+        _updateBannerText[!TextBlock.ForegroundProperty] = _updateBannerText.GetResourceObservable("PrimaryTextBrush").ToBinding();
 
         _updateBanner = new Border
         {
             IsVisible = false,
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(14, 8),
+            Padding = new Thickness(12, 8),
             BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Color.Parse("#EFF6FF")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#93C5FD")),
             Child = UiHelpers.CreateResponsiveBar(
-                _updateBannerText.Also(t => t.Foreground = new SolidColorBrush(Color.Parse("#1E3A8A"))),
-                UiHelpers.MakeWrapRow(6, 0, btnGoUpdate, btnDismissUpdate))
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { updIcon, _updateBannerText }
+                },
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    Children = { btnGoUpdate, btnDismissUpdate }
+                })
         };
+        _updateBanner[!Border.BackgroundProperty] = _updateBanner.GetResourceObservable("AccentSoftBrush").ToBinding();
+        _updateBanner[!Border.BorderBrushProperty] = _updateBanner.GetResourceObservable("SelectedItemBorderBrush").ToBinding();
         btnDismissUpdate.Click += (_, _) =>
         {
             _updateBanner.IsVisible = false;
@@ -103,156 +127,235 @@ public class HomeView : UserControl
         };
         rootCol.Children.Add(_updateBanner);
 
-        // 1. Hero Card
-        var heroGrid = new Grid
+        // 1. Single Compact Top Header Strip (School Identity + Segmented Filter + Primary "Dosya Aç")
+        LoadDefaultAppLogo();
+        var logoFrame = new Border
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto")
-        };
-
-        var logo = new Image { Width = 58, Height = 58, Margin = new Thickness(0, 0, 14, 0) };
-        try
-        {
-            using var s = AssetLoader.Open(new Uri("avares://OkulTorenStudio/Assets/app_icon.png"));
-            logo.Source = new Bitmap(s);
-        }
-        catch { }
-
-        var heroText = new StackPanel
-        {
+            Width = 42,
+            Height = 42,
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(3),
             VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 3,
+            Child = _schoolLogo
+        };
+        logoFrame[!Border.BackgroundProperty] = logoFrame.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        logoFrame[!Border.BorderBrushProperty] = logoFrame.GetResourceObservable("CardBorderBrush").ToBinding();
+
+        _modePillText.Text = "Standart";
+        _modePill = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(6, 1.5),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+            Child = _modePillText
+        };
+        _modePill[!Border.BackgroundProperty] = _modePill.GetResourceObservable("SuccessSoftBrush").ToBinding();
+        _modePillText[!TextBlock.ForegroundProperty] = _modePillText.GetResourceObservable("SuccessBrush").ToBinding();
+
+        var identityStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Background = Brushes.Transparent,
             Children =
             {
-                new TextBlock { Text = "Okul Stüdyo", FontSize = 22, FontWeight = FontWeight.ExtraBold },
-                new TextBlock
+                logoFrame,
+                new StackPanel
                 {
-                    Text = "Konferans salonu sunum/medya masası ve okul idaresi zil, program, kelebek sınav, nöbet ve dilekçe stüdyosu",
-                    Classes = { "muted" },
-                    TextWrapping = TextWrapping.Wrap
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Spacing = 2,
+                    Children =
+                    {
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 8,
+                            Children = { _schoolTitleLbl, _modePill }
+                        },
+                        _schoolMetaLbl
+                    }
                 }
             }
         };
-
-        var btnOpen = UiHelpers.MakeButton("Dosya Aç...", "primary", () => OpenExternalFileRequested?.Invoke());
-        btnOpen.MinWidth = 128;
-        btnOpen.Height = 38;
-        btnOpen.Margin = new Thickness(8, 0, 6, 0);
-
-        var btnProj = UiHelpers.MakeButton("Proje Aç (.toren)", null, () => OpenProjectRequested?.Invoke());
-        btnProj.MinWidth = 140;
-        btnProj.Height = 38;
-
-        Grid.SetColumn(logo, 0);
-        Grid.SetColumn(heroText, 1);
-        Grid.SetColumn(btnOpen, 2);
-        Grid.SetColumn(btnProj, 3);
-        heroGrid.Children.AddRange(new Control[] { logo, heroText, btnOpen, btnProj });
-        rootCol.Children.Add(UiHelpers.CreateCard(heroGrid, 18));
-
-        // 2. Live Status Strip (School Profile + Bell Countdown + Portable Mode + Role Filter + Settings)
-        _modePillText.Text = "Standart Mod";
-        _modePill = new Border
+        ToolTip.SetTip(identityStack, "Okul profili ve logosunu düzenlemek için tıklayın");
+        identityStack.PointerPressed += (_, e) =>
         {
-            Background = new SolidColorBrush(Color.Parse("#2563EB")),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(8, 3),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = _modePillText
+            if (e.GetCurrentPoint(identityStack).Properties.IsLeftButtonPressed)
+                (OpenSchoolProfileRequested ?? OpenSettingsRequested)?.Invoke();
         };
 
-        var statusLeft = new StackPanel
+        _btnRoleAll = MakeSegment("Tümü", "All");
+        _btnRoleAuditorium = MakeSegment("Konferans", "Auditorium");
+        _btnRoleAdmin = MakeSegment("Okul İdaresi", "Admin");
+
+        var segmentHost = new Border
         {
-            Spacing = 3,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(3),
+            BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
-            Children =
+            Child = new StackPanel
             {
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    Children = { _schoolTitleLbl, _modePill }
-                },
-                _bellStatusLbl
+                Orientation = Orientation.Horizontal,
+                Spacing = 2,
+                Children = { _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin }
             }
         };
+        segmentHost[!Border.BackgroundProperty] = segmentHost.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        segmentHost[!Border.BorderBrushProperty] = segmentHost.GetResourceObservable("DividerBrush").ToBinding();
 
-        _btnRoleAll = UiHelpers.MakeButton("Tümü", "primary", () => SetRoleFilter("All", raiseEvent: true));
-        _btnRoleAuditorium = UiHelpers.MakeButton("Konferans Salonu", null, () => SetRoleFilter("Auditorium", raiseEvent: true));
-        _btnRoleAdmin = UiHelpers.MakeButton("Okul İdaresi", null, () => SetRoleFilter("Admin", raiseEvent: true));
-        var btnSettingsShortcut = UiHelpers.MakeButton("⚙ Ayarlar", null, () => OpenSettingsRequested?.Invoke());
+        var btnOpen = UiHelpers.MakeIconButton(AppIconKey.FolderOpen, "Dosya Aç", "primary",
+            () => OpenExternalFileRequested?.Invoke(),
+            "Sunum (.pptx), proje (.toren), tören paketi (.torenpak) veya görsel aç (Ctrl+O)", 15);
+        btnOpen.MinHeight = 34;
 
-        var statusRight = UiHelpers.MakeWrapRow(6, 4, _btnRoleAll, _btnRoleAuditorium, _btnRoleAdmin, btnSettingsShortcut);
-        var statusBar = UiHelpers.CreateResponsiveBar(statusLeft, statusRight);
-        rootCol.Children.Add(UiHelpers.CreateCard(statusBar, 14));
+        var headerRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { segmentHost, btnOpen }
+        };
 
-        // 3. Dynamic Module Sections
+        var headerCard = new Border
+        {
+            Classes = { "card" },
+            Padding = new Thickness(14, 8),
+            Child = UiHelpers.CreateResponsiveBar(identityStack, headerRight)
+        };
+        rootCol.Children.Add(headerCard);
+
+        // 2. Clean Clickable Module Sections (3-col symmetric layout on 1366x768, zero orphan slots)
         _designSection = new StackPanel
         {
-            Spacing = 6,
-            Children = { UiHelpers.SectionTitle("TASARIM VE MEDYA (KONFERANS SALONU)"), _designCardsHost }
+            Spacing = 4,
+            Children = { MakeGroupHeading(AppIconKey.Stage, "Konferans Salonu ve Medya"), _designCardsHost }
         };
         rootCol.Children.Add(_designSection);
 
         _schoolSection = new StackPanel
         {
-            Spacing = 6,
-            Children = { UiHelpers.SectionTitle("OKUL YÖNETİMİ VE PLANLAMA (OKUL İDARESİ)"), _schoolCardsHost }
+            Spacing = 4,
+            Children = { MakeGroupHeading(AppIconKey.School, "Okul Yönetimi ve Planlama"), _schoolCardsHost }
         };
         rootCol.Children.Add(_schoolSection);
 
-        _emptyModulesCard = UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 10,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Children =
-            {
-                new TextBlock { Text = "Ana Menüde Gösterilecek Modül Seçilmedi", FontWeight = FontWeight.Bold, FontSize = 14, HorizontalAlignment = HorizontalAlignment.Center },
-                new TextBlock { Text = "Ayarlar'dan kullanmak istediğiniz modülleri tek tıkla etkinleştirebilirsiniz.", Classes = { "muted" }, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center },
-                UiHelpers.MakeButton("⚙ Modülleri Seç (Ayarlar)", "primary", () => OpenSettingsRequested?.Invoke()).Also(b => b.HorizontalAlignment = HorizontalAlignment.Center)
-            }
-        }, 18);
-        _emptyModulesCard.IsVisible = false;
-        rootCol.Children.Add(_emptyModulesCard);
+        rootCol.Children.Add(_emptyHost);
 
-        // 4. Recent Files Card
+        // 3. Readable Recent Files Card
+        _btnClearRecent = UiHelpers.MakeButton("Tümünü Temizle", "ghost compact", () => ClearRecentFilesRequested?.Invoke());
+        _btnClearRecent.IsVisible = false;
+
         var recentHeader = new DockPanel();
-        var btnClear = UiHelpers.MakeButton("Listeyi Temizle", null, () => ClearRecentFilesRequested?.Invoke());
-        DockPanel.SetDock(btnClear, Dock.Right);
-        recentHeader.Children.Add(btnClear);
-        recentHeader.Children.Add(UiHelpers.SectionTitle("SON AÇILAN DOSYALAR"));
+        DockPanel.SetDock(_btnClearRecent, Dock.Right);
+        recentHeader.Children.Add(_btnClearRecent);
+        recentHeader.Children.Add(MakeGroupHeading(AppIconKey.Clock, "Son Açılan Dosyalar"));
 
         _recentEmpty = new TextBlock
         {
-            Text = "Henüz açılmış dosya yok. Yukarıdaki 'Dosya Aç...' butonundan PPTX, görsel veya .toren projesi açabilirsiniz.",
-            Classes = { "muted" }
-        };
-        _recentList = new ListBox { MaxHeight = 140, IsVisible = false };
-        _recentList.DoubleTapped += (_, _) =>
-        {
-            if (_recentList.SelectedItem is string path) OpenRecentFileRequested?.Invoke(path);
+            Text = "Henüz açılmış dosya yok. Sağ üstteki \"Dosya Aç\" butonundan sunum, görsel veya proje açabilirsiniz.",
+            Classes = { "muted" },
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(2, 2, 0, 2)
         };
 
-        var recentStack = new StackPanel
+        _recentCard = new Border
         {
-            Spacing = 8,
-            Children = { recentHeader, _recentEmpty, _recentList }
+            Classes = { "card" },
+            Padding = new Thickness(14, 10),
+            Child = new StackPanel
+            {
+                Spacing = 5,
+                Children = { recentHeader, _recentEmpty, _recentRows }
+            }
         };
-        _recentCard = UiHelpers.CreateCard(recentStack, 16);
         rootCol.Children.Add(_recentCard);
 
         scroll.Content = rootCol;
         Content = scroll;
 
-        _schoolTitleLbl.Text = "Okul Profili Ayarlanmadı";
-        _bellStatusLbl.Text = "Zil Takibi: Hazırlanıyor...";
+        _schoolTitleLbl.Text = "Okul Stüdyo";
+        _schoolMetaLbl.Text = "Okul bilgilerini ayarlamak için tıklayın";
+
+        SizeChanged += (_, _) =>
+        {
+            int nextCols = Bounds.Width >= 880 ? 3 : 2;
+            if (nextCols != _currentCols)
+            {
+                _currentCols = nextCols;
+                RebuildModuleCards();
+                UpdateSectionVisibility();
+            }
+        };
+
+        ThemeManager.ThemeChanged += _ =>
+        {
+            RebuildModuleCards();
+            UpdateSectionVisibility();
+        };
 
         ApplySettings(new AppSettings());
+    }
+
+    private ToggleButton MakeSegment(string label, string roleKey)
+    {
+        var tb = new ToggleButton
+        {
+            Content = label,
+            Classes = { "segment" },
+            IsChecked = roleKey == "All"
+        };
+        tb.Click += (_, _) =>
+        {
+            if (_suppressFilterToggle) return;
+            SetRoleFilter(roleKey, raiseEvent: true);
+        };
+        return tb;
+    }
+
+    private static StackPanel MakeGroupHeading(AppIconKey icon, string text)
+    {
+        var vi = AppIcons.Create(icon, 14);
+        vi[!VectorIcon.IconBrushProperty] = vi.GetResourceObservable("MutedTextBrush").ToBinding();
+        return new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Margin = new Thickness(2, 4, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                vi,
+                new TextBlock
+                {
+                    Text = text,
+                    FontSize = 12,
+                    FontWeight = FontWeight.SemiBold,
+                    Classes = { "muted" },
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            }
+        };
+    }
+
+    private void LoadDefaultAppLogo()
+    {
+        try
+        {
+            using var s = AssetLoader.Open(new Uri("avares://OkulTorenStudio/Assets/app_icon.png"));
+            _schoolLogo.Source = new Bitmap(s);
+        }
+        catch { }
     }
 
     public void ShowUpdateBanner(string latestVersion)
     {
         _pendingUpdateVersion = latestVersion;
-        _updateBannerText.Text = $"✨ Yeni güncelleme mevcut: v{latestVersion} — Ayarlar'dan tek tıkla güncelleyebilirsiniz.";
+        _updateBannerText.Text = $"Yeni sürüm hazır: v{latestVersion}";
         _updateBanner.IsVisible = true;
     }
 
@@ -274,14 +377,11 @@ public class HomeView : UserControl
             _ => "All"
         };
 
-        void Mark(Button btn, bool active)
-        {
-            btn.Classes.Clear();
-            if (active) btn.Classes.Add("primary");
-        }
-        Mark(_btnRoleAll, _roleFilter == "All");
-        Mark(_btnRoleAuditorium, _roleFilter == "Auditorium");
-        Mark(_btnRoleAdmin, _roleFilter == "Admin");
+        _suppressFilterToggle = true;
+        _btnRoleAll.IsChecked = _roleFilter == "All";
+        _btnRoleAuditorium.IsChecked = _roleFilter == "Auditorium";
+        _btnRoleAdmin.IsChecked = _roleFilter == "Admin";
+        _suppressFilterToggle = false;
 
         UpdateSectionVisibility();
 
@@ -290,52 +390,75 @@ public class HomeView : UserControl
 
     private void RebuildModuleCards()
     {
-        // Design / Auditorium section
-        _designCardsHost.Children.Clear();
-        if (AppModuleCatalog.IsEnabled(_currentSettings, AppModuleId.CeremonyConsole))
-        {
-            var d = AppModuleCatalog.FindById(AppModuleId.CeremonyConsole)!;
-            _designCardsHost.Children.Add(MakeActionCard(
-                d.Badge, d.ColorHex, $"{d.Title} (Çift Ekran Operatör Konsolu)",
-                "Projeksiyon + operatör ekranı, sıralı tören akışı (slayt, gömülü video, Saygı Duruşu & İstiklal Marşı), alt yazı (KJ), prompter ve çift kanallı ses mikseri.",
-                d.ActionLabel, () => InvokeModule(d.Id)));
-        }
+        int cols = _currentCols;
 
-        var designSubMods = AppModuleCatalog.All
-            .Where(m => m.Group == "Auditorium" && m.Id != AppModuleId.CeremonyConsole && AppModuleCatalog.IsEnabled(_currentSettings, m.Id))
+        // Auditorium / Media section
+        _designCardsHost.Children.Clear();
+        _designCardsHost.RowDefinitions.Clear();
+        _designCardsHost.ColumnDefinitions.Clear();
+
+        var auditoriumMods = AppModuleCatalog.All
+            .Where(m => m.Group == "Auditorium" && AppModuleCatalog.IsEnabled(_currentSettings, m.Id))
             .ToList();
 
-        if (designSubMods.Count > 0)
+        if (auditoriumMods.Count > 0)
         {
-            var designGrid = new Grid
-            {
-                ColumnDefinitions = new ColumnDefinitions("*,*"),
-                RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", (designSubMods.Count + 1) / 2)))
-            };
-            for (int i = 0; i < designSubMods.Count; i++)
-            {
-                var m = designSubMods[i];
-                AddCard(designGrid, i / 2, i % 2, MakeActionCard(m.Badge, m.ColorHex, m.Title, m.ShortDescription, m.ActionLabel, () => InvokeModule(m.Id)));
-            }
-            _designCardsHost.Children.Add(designGrid);
+            PopulateSymmetricGrid(_designCardsHost, auditoriumMods, cols, featureFirstWide: cols == 3 && auditoriumMods.Count == 5 && auditoriumMods[0].Id == AppModuleId.CeremonyConsole);
         }
 
         // School / Admin section
         _schoolCardsHost.Children.Clear();
+        _schoolCardsHost.RowDefinitions.Clear();
+        _schoolCardsHost.ColumnDefinitions.Clear();
+
         var adminMods = AppModuleCatalog.All
             .Where(m => m.Group == "Admin" && AppModuleCatalog.IsEnabled(_currentSettings, m.Id))
             .ToList();
 
         if (adminMods.Count > 0)
         {
-            int rows = (adminMods.Count + 2) / 3;
-            _schoolCardsHost.ColumnDefinitions = new ColumnDefinitions("*,*,*");
-            _schoolCardsHost.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", rows)));
-            for (int i = 0; i < adminMods.Count; i++)
+            PopulateSymmetricGrid(_schoolCardsHost, adminMods, cols, featureFirstWide: false);
+        }
+    }
+
+    private void PopulateSymmetricGrid(Grid grid, List<AppModuleDescriptor> mods, int cols, bool featureFirstWide)
+    {
+        grid.ColumnDefinitions = new ColumnDefinitions(string.Join(",", Enumerable.Repeat("*", cols)));
+
+        var placements = new List<(AppModuleDescriptor Mod, int Row, int Col, int Span)>();
+        int r = 0, c = 0;
+        for (int i = 0; i < mods.Count; i++)
+        {
+            int span = (featureFirstWide && i == 0) ? 2 : 1;
+            if (c + span > cols)
             {
-                var m = adminMods[i];
-                AddCard(_schoolCardsHost, i / 3, i % 3, MakeActionCard(m.Badge, m.ColorHex, m.Title, m.ShortDescription, m.ActionLabel, () => InvokeModule(m.Id)));
+                r++;
+                c = 0;
             }
+            placements.Add((mods[i], r, c, span));
+            c += span;
+            if (c >= cols)
+            {
+                r++;
+                c = 0;
+            }
+        }
+
+        int totalRows = placements.Count == 0 ? 0 : placements.Max(p => p.Row) + 1;
+        grid.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", totalRows)));
+
+        foreach (var (mod, row, col, span) in placements)
+        {
+            var card = MakeModuleCard(mod, isFeatured: span > 1);
+            card.Margin = new Thickness(
+                col == 0 ? 0 : 4,
+                row == 0 ? 0 : 4,
+                col + span >= cols ? 0 : 4,
+                row == totalRows - 1 ? 0 : 4);
+            Grid.SetRow(card, row);
+            Grid.SetColumn(card, col);
+            Grid.SetColumnSpan(card, span);
+            grid.Children.Add(card);
         }
     }
 
@@ -349,7 +472,42 @@ public class HomeView : UserControl
 
         _designSection.IsVisible = showDesign;
         _schoolSection.IsVisible = showAdmin;
-        _emptyModulesCard.IsVisible = !hasDesign && !hasAdmin;
+
+        _emptyHost.Children.Clear();
+        if (!hasDesign && !hasAdmin)
+        {
+            _emptyHost.Children.Add(UiHelpers.MakeEmptyState(
+                AppIconKey.Shapes,
+                "Etkin modül bulunmuyor",
+                "Ayarlar'dan kullanmak istediğiniz modülleri tek tıkla açabilirsiniz.",
+                "Modülleri Seç",
+                () => (OpenModulesSettingsRequested ?? OpenSettingsRequested)?.Invoke()));
+        }
+        else if (!showDesign && !showAdmin)
+        {
+            var filterName = _roleFilter == "Auditorium" ? "Konferans" : "Okul İdaresi";
+            var empty = UiHelpers.MakeEmptyState(
+                AppIconKey.Filter,
+                $"{filterName} kategorisinde etkin modül yok",
+                "Tüm modülleri görebilir veya Ayarlar'dan bu kategorideki araçları etkinleştirebilirsiniz.");
+
+            if (empty.Child is StackPanel sp)
+            {
+                sp.Children.Add(new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 6, 0, 0),
+                    Children =
+                    {
+                        UiHelpers.MakeButton("Tümünü Göster", "primary", () => SetRoleFilter("All", raiseEvent: true)),
+                        UiHelpers.MakeButton("Modülleri Yönet", null, () => (OpenModulesSettingsRequested ?? OpenSettingsRequested)?.Invoke())
+                    }
+                });
+            }
+            _emptyHost.Children.Add(empty);
+        }
     }
 
     private void InvokeModule(AppModuleId id)
@@ -372,99 +530,233 @@ public class HomeView : UserControl
 
     public void UpdateStatusStrip(SchoolProfile profile, bool isPortable, bool bellActive, NextBellInfo? nextBell)
     {
-        if (profile.IsConfigured)
+        if (profile.IsConfigured && !string.IsNullOrWhiteSpace(profile.SchoolName))
         {
-            var meta = string.IsNullOrWhiteSpace(profile.District) && string.IsNullOrWhiteSpace(profile.Province)
-                ? string.Empty
-                : $" — {profile.District}/{profile.Province}".Trim('/');
-            _schoolTitleLbl.Text = $"{profile.SchoolName}{meta}";
+            _schoolTitleLbl.Text = profile.SchoolName;
+            var loc = string.Join(" / ", new[] { profile.District, profile.Province }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(loc)) parts.Add(loc);
+            if (!string.IsNullOrWhiteSpace(profile.AcademicYear)) parts.Add(profile.AcademicYear);
+            _schoolMetaLbl.Text = parts.Count > 0 ? string.Join(" • ", parts) : "Okul profili ve logosu için tıklayın";
         }
         else
         {
-            _schoolTitleLbl.Text = "Okul Profili Henüz Ayarlanmadı";
+            _schoolTitleLbl.Text = "Okul Stüdyo";
+            _schoolMetaLbl.Text = "Okul bilgilerini ayarlamak için tıklayın";
         }
 
-        _modePillText.Text = isPortable ? "USB Taşınabilir Mod" : "Standart Mod";
-        _modePill.Background = new SolidColorBrush(Color.Parse(isPortable ? "#059669" : "#2563EB"));
+        if (!string.Equals(_cachedLogoBase64, profile.LogoBase64 ?? string.Empty, StringComparison.Ordinal))
+        {
+            _cachedLogoBase64 = profile.LogoBase64 ?? string.Empty;
+            var prev = _schoolLogo.Source as Bitmap;
+            if (!string.IsNullOrWhiteSpace(_cachedLogoBase64))
+            {
+                try
+                {
+                    var bytes = Convert.FromBase64String(_cachedLogoBase64);
+                    using var ms = new MemoryStream(bytes);
+                    _schoolLogo.Source = new Bitmap(ms);
+                    prev?.Dispose();
+                }
+                catch
+                {
+                    LoadDefaultAppLogo();
+                }
+            }
+            else
+            {
+                LoadDefaultAppLogo();
+            }
+        }
 
-        if (!bellActive)
-        {
-            _bellStatusLbl.Text = "Zil Sistemi: Devre Dışı  •  Otomatik zil çalması için 'Ders ve Zil Planı'ndan etkinleştirin.";
-        }
-        else if (nextBell is null)
-        {
-            _bellStatusLbl.Text = "Zil Sistemi: Etkin  •  Önümüzdeki 7 gün için planlı zil bulunamadı.";
-        }
-        else
-        {
-            int hours = (int)Math.Floor(nextBell.Remaining.TotalHours);
-            _bellStatusLbl.Text =
-                $"Zil Sistemi: Etkin  •  Sıradaki: {nextBell.Title} ({nextBell.KindLabel}, {nextBell.TriggerAt:HH:mm}) — Kalan: {hours:D2}:{nextBell.Remaining.Minutes:D2}:{nextBell.Remaining.Seconds:D2}";
-        }
+        _modePill.IsVisible = isPortable;
+        _modePillText.Text = "USB Mod";
     }
 
     public void SetRecentFiles(IReadOnlyList<string> paths)
     {
-        _recentList.ItemsSource = paths.ToList();
+        _recentRows.Children.Clear();
         bool has = paths.Count > 0;
-        _recentList.IsVisible = has;
         _recentEmpty.IsVisible = !has;
-    }
+        _btnClearRecent.IsVisible = has;
 
-    private static void AddCard(Grid grid, int row, int col, Control card)
-    {
-        Grid.SetRow(card, row);
-        Grid.SetColumn(card, col);
-        grid.Children.Add(card);
-    }
-
-    private static Border MakeActionCard(string badge, string badgeHex, string title, string desc, string btnText, Action onClick)
-    {
-        var pill = new Border
+        foreach (var path in paths.Take(6))
         {
-            Background = new SolidColorBrush(Color.Parse(badgeHex)),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(8, 3),
-            Child = new TextBlock { Text = badge, Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11 }
+            var fileName = Path.GetFileName(path);
+            var dirName = ShortenDir(Path.GetDirectoryName(path) ?? string.Empty);
+
+            var icon = AppIcons.Create(AppIcons.ForFilePath(path), 15);
+            icon[!VectorIcon.IconBrushProperty] = icon.GetResourceObservable("AccentTextBrush").ToBinding();
+
+            var openArea = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var textStack = new StackPanel
+            {
+                Spacing = 1,
+                Margin = new Thickness(10, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = fileName,
+                        FontSize = 12.5,
+                        FontWeight = FontWeight.Medium,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    },
+                    new TextBlock
+                    {
+                        Text = dirName,
+                        FontSize = 11,
+                        Classes = { "muted" },
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    }
+                }
+            };
+
+            var removeBtn = UiHelpers.MakeIconOnlyButton(AppIconKey.Close, "Listeden kaldır",
+                () => RemoveRecentFileRequested?.Invoke(path), "ghost", 12, 24);
+
+            Grid.SetColumn(icon, 0);
+            Grid.SetColumn(textStack, 1);
+            Grid.SetColumn(removeBtn, 2);
+            openArea.Children.Add(icon);
+            openArea.Children.Add(textStack);
+            openArea.Children.Add(removeBtn);
+
+            var row = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(8, 6),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Background = Brushes.Transparent,
+                Child = openArea
+            };
+            ToolTip.SetTip(row, path);
+            row.PointerEntered += (_, _) => row.Background = UiHelpers.GetBrush(row, "HoverItemBgBrush", "#101D4ED8");
+            row.PointerExited += (_, _) => row.Background = Brushes.Transparent;
+            row.PointerPressed += (_, e) =>
+            {
+                if (e.GetCurrentPoint(row).Properties.IsLeftButtonPressed && !UiHelpers.IsInsideVisual<Button>(e.Source, row))
+                    OpenRecentFileRequested?.Invoke(path);
+            };
+            _recentRows.Children.Add(row);
+        }
+    }
+
+    private static string ShortenDir(string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return string.Empty;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(home) && dir.StartsWith(home, StringComparison.Ordinal))
+            dir = "~" + dir[home.Length..];
+        return dir;
+    }
+
+    private Border MakeModuleCard(AppModuleDescriptor mod, bool isFeatured)
+    {
+        var accent = ThemeManager.GetAdaptiveModuleColor(mod.ColorHex);
+        var softBg = new SolidColorBrush(Color.FromArgb(ThemeManager.IsCurrentThemeDark ? (byte)42 : (byte)28, accent.R, accent.G, accent.B));
+        var iconFg = new SolidColorBrush(accent);
+
+        var iconTile = new Border
+        {
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(8),
+            Background = softBg,
+            Child = AppIcons.Create(AppIcons.ForModule(mod.Id), 16, iconFg, 1.9)
         };
 
-        var header = new StackPanel
+        var tag = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(6, 1.5),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = mod.Badge,
+                FontSize = 10,
+                FontWeight = FontWeight.SemiBold,
+                Classes = { "muted" }
+            }
+        };
+        tag[!Border.BackgroundProperty] = tag.GetResourceObservable("SurfaceAltBrush").ToBinding();
+
+        var topRow = new DockPanel { LastChildFill = false };
+        DockPanel.SetDock(iconTile, Dock.Left);
+        DockPanel.SetDock(tag, Dock.Right);
+        topRow.Children.Add(iconTile);
+        topRow.Children.Add(tag);
+
+        var title = new TextBlock
+        {
+            Text = isFeatured ? $"{mod.Title} — Operatör Konsolu" : mod.Title,
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 13,
+            Margin = new Thickness(0, 6, 0, 2),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+
+        var desc = new TextBlock
+        {
+            Text = mod.ShortDescription,
+            Classes = { "muted" },
+            FontSize = 11.5,
+            LineHeight = 15,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 2,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+
+        var arrowIcon = AppIcons.Create(AppIconKey.ArrowRight, 12);
+        arrowIcon[!VectorIcon.IconBrushProperty] = arrowIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        var footer = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 6, 0, 0),
             Children =
             {
-                pill,
-                new TextBlock { Text = title, FontWeight = FontWeight.Bold, FontSize = 14, VerticalAlignment = VerticalAlignment.Center }
+                new TextBlock
+                {
+                    Text = mod.ActionLabel,
+                    FontSize = 11.5,
+                    FontWeight = FontWeight.SemiBold
+                }.Also(t => t[!TextBlock.ForegroundProperty] = t.GetResourceObservable("AccentTextBrush").ToBinding()),
+                arrowIcon
             }
         };
 
-        var descTxt = new TextBlock
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
+        Grid.SetRow(topRow, 0);
+        Grid.SetRow(title, 1);
+        Grid.SetRow(desc, 2);
+        Grid.SetRow(footer, 3);
+        layout.Children.Add(topRow);
+        layout.Children.Add(title);
+        layout.Children.Add(desc);
+        layout.Children.Add(footer);
+
+        var card = new Border
         {
-            Text = desc,
-            Classes = { "muted" },
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 34
+            Classes = { "cardInteractive" },
+            Padding = new Thickness(12, 9),
+            Child = layout
         };
-
-        var btn = UiHelpers.MakeButton(btnText, "primary", onClick);
-        btn.HorizontalAlignment = HorizontalAlignment.Right;
-        btn.MinWidth = 78;
-
-        var card = UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 8,
-            Children = { header, descTxt, btn }
-        }, 14);
-        card.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
+        ToolTip.SetTip(card, $"{mod.Title}: {mod.ShortDescription}");
         card.PointerPressed += (_, e) =>
         {
             if (!e.Handled && e.GetCurrentPoint(card).Properties.IsLeftButtonPressed)
             {
                 e.Handled = true;
-                onClick();
+                InvokeModule(mod.Id);
             }
         };
         return card;

@@ -3,10 +3,12 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using OkulTorenStudio.App.Controls;
+using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.School;
@@ -30,26 +32,19 @@ public class ExamSeatingView : UserControl, IDisposable
     private bool _isSolving;
     private bool _previewDirty;
     private bool _disposed;
-    private readonly TabControl _tabs = new() { Margin = new Thickness(0, 8, 0, 0) };
+    private readonly TabControl _tabs = new() { Margin = new Thickness(0, 4, 0, 0) };
+    private readonly Action<AppTheme> _themeChangedHandler;
 
-    private readonly HarmonicDotLoader _solveLoader = new()
-    {
-        Width = 68,
-        Height = 68,
-        DotCount = 20,
-        CycleDurationSeconds = 1.65,
-        PaletteMode = LoaderPaletteMode.ActiveTheme,
-        ShowDarkBackdrop = true,
-        IsActive = false
-    };
     private readonly Border _busyOverlay;
+    private readonly HarmonicDotLoader _solveLoader;
 
     // Status Banner
-    private readonly Border _statusBanner = new() { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
-    private readonly TextBlock _statusText = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock _capacityBadge = new() { FontWeight = FontWeight.Bold, FontSize = 12 };
+    private readonly Border _statusBanner;
+    private readonly VectorIcon _statusIcon;
+    private readonly TextBlock _statusText;
+    private readonly TextBlock _capacityBadge = new() { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
 
-    // Tab 1: Meta & Teacher Classrooms
+    // Tab 0: Meta & Teacher Classrooms
     private readonly TextBox _titleBox = new() { MinWidth = 220 };
     private readonly TextBox _dateBox = new() { Width = 120 };
     private readonly TextBox _timeBox = new() { Width = 90 };
@@ -60,105 +55,140 @@ public class ExamSeatingView : UserControl, IDisposable
     private readonly ComboBox _bulkSeatTypeCombo = new() { MinWidth = 115 };
     private readonly StackPanel _hallsHost = new() { Spacing = 6 };
 
-    // Tab 2: Students Filter & List
+    // Tab 1: Students Filter & List
     private readonly ComboBox _studentClassCombo = new() { MinWidth = 145 };
-    private readonly TextBox _studentSearchBox = new() { Watermark = "Ad, numara veya sınıf ara...", Width = 200 };
+    private readonly TextBox _studentSearchBox = new() { Watermark = "Ad, numara veya sınıf ara...", Width = 210 };
     private readonly TextBox _addNoBox = new() { Watermark = "Okul No", Width = 88 };
-    private readonly TextBox _addNameBox = new() { Watermark = "Adı Soyadı", Width = 180 };
+    private readonly TextBox _addNameBox = new() { Watermark = "Adı Soyadı", Width = 190 };
     private readonly TextBox _addClsBox = new() { Watermark = "Şube (9-A)", Width = 96 };
     private readonly ListBox _studentsListBox = new() { MinHeight = 0, ClipToBounds = true };
     private readonly TextBlock _studentListCountLbl = new() { FontSize = 12 };
 
-    // Tab 3: Interactive Irregular Classroom Map
+    // Tab 2: Interactive Irregular Classroom Map
     private readonly ComboBox _hallCombo = new() { MinWidth = 240 };
-    private readonly ToggleButton _disabledModeToggle = new() { Content = "🚫 Pasif Sıra İşaretle" };
-    private readonly TextBlock _mapModeHint = new() { Classes = { "muted" }, TextWrapping = TextWrapping.Wrap, MaxWidth = 360 };
-    private readonly TextBlock _frontBoardText = new() { Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 12 };
+    private readonly ToggleButton _disabledModeToggle;
+    private readonly TextBlock _mapModeHint = new() { Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 380, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _swapCancelBar;
+    private readonly TextBlock _swapCancelText = new() { FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _frontBoardText = new() { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _seatColumnsHost = new() { Orientation = Orientation.Horizontal, Spacing = 18, HorizontalAlignment = HorizontalAlignment.Center };
 
-    // Tab 4: Live A4 Preview
-    private readonly ComboBox _previewModeCombo = new() { MinWidth = 245 };
+    // Tab 3: Live A4 Preview
+    private readonly ComboBox _previewModeCombo = new() { MinWidth = 250 };
     private readonly TextBlock _previewTargetLbl = new() { Text = "Derslik:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox _previewHallCombo = new() { MinWidth = 210 };
     private readonly ComboBox _previewClassCombo = new() { MinWidth = 170, IsVisible = false };
-    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 44 };
+    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 44, TextAlignment = TextAlignment.Center };
     private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
     private Bitmap? _previewBitmap;
 
     public ExamSeatingView()
     {
         _dataset = ExamSeatingDataset.CreateSample();
+        (_busyOverlay, _solveLoader, _) = UiHelpers.CreateBusyOverlay("Kelebek sınav yerleşimi hazırlanıyor...");
 
-        _busyOverlay = new Border
+        _disabledModeToggle = new ToggleButton
         {
-            IsVisible = false,
-            Background = new SolidColorBrush(Color.FromArgb(145, 6, 10, 20)),
-            IsHitTestVisible = true,
-            Child = new Border
+            Content = new StackPanel
             {
-                HorizontalAlignment = HorizontalAlignment.Center,
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
                 VerticalAlignment = VerticalAlignment.Center,
-                Background = new SolidColorBrush(Color.FromArgb(242, 10, 10, 10)),
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(28, 22),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                Child = new StackPanel
+                Children =
                 {
-                    Spacing = 12,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Children =
-                    {
-                        _solveLoader,
-                        new TextBlock { Text = "Kelebek sınav yerleşimi hazırlanıyor...", Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center }
-                    }
+                    AppIcons.Create(AppIconKey.Ban, 14),
+                    new TextBlock { Text = "Pasif Sıra İşaretle", VerticalAlignment = VerticalAlignment.Center }
                 }
             }
         };
 
+        _swapCancelBar = new Border
+        {
+            IsVisible = false,
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 4),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    _swapCancelText,
+                    UiHelpers.MakeButton("İptal (Esc)", "compact", CancelPendingSeatSwap)
+                }
+            }
+        };
+        _swapCancelBar[!Border.BackgroundProperty] = this.GetResourceObservable("AccentSoftBrush").ToBinding();
+        _swapCancelBar[!Border.BorderBrushProperty] = this.GetResourceObservable("AccentBrush").ToBinding();
+        _swapCancelText[!TextBlock.ForegroundProperty] = this.GetResourceObservable("AccentTextBrush").ToBinding();
+
         var root = new Grid
         {
-            Margin = new Thickness(14, 8, 14, 14),
+            Margin = new Thickness(12, 8, 12, 10),
             RowDefinitions = new RowDefinitions("Auto,Auto,*")
         };
 
+        // Single-row Module Header Bar
         var fileFlyout = new MenuFlyout();
-        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Aç (.sinavproj)...", () => _ = OpenProjectAsync()));
-        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Kaydet (.sinavproj)...", () => _ = SaveProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Aç (.sinavproj)...", () => _ = OpenProjectAsync(), AppIconKey.FolderOpen));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Kaydet (.sinavproj)...", () => _ = SaveProjectAsync(), AppIconKey.Save));
         fileFlyout.Items.Add(new Separator());
         fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Örnek Öğretmen Derslikli Veri Yükle", () =>
         {
             _dataset = ExamSeatingDataset.CreateSample();
             SyncAllFromDataset();
             RunSolve();
-        }));
+        }, AppIconKey.School));
 
-        var topBar = new Border
+        var exportFlyout = new MenuFlyout();
+        exportFlyout.Items.Add(UiHelpers.MakeMenuItem("Öğretmen Sınıf Düzenleri (PDF)...", () => _ = ExportTeacherPlansPdfAsync(), AppIconKey.FileText));
+        exportFlyout.Items.Add(UiHelpers.MakeMenuItem("Şube Yönlendirme Listeleri (PDF)...", () => _ = ExportClassRoutingPdfAsync(), AppIconKey.Users));
+
+        var headerIcon = AppIcons.Create(AppIconKey.ExamSeating, 18);
+        headerIcon[!VectorIcon.IconBrushProperty] = headerIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        var headerLeft = new StackPanel
         {
-            Classes = { "toolbar" },
-            Child = UiHelpers.CreateResponsiveBar(
-                UiHelpers.MakeWrapRow(8, 4,
-                    new TextBlock { Text = "Kelebek Ortak Sınav Sistemi", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
-                    new Button { Content = "Dosya (.sinavproj) ▾", Flyout = fileFlyout }),
-                UiHelpers.MakeWrapRow(6, 4,
-                    UiHelpers.MakeButton("🦋 Kelebek Dağıtımı Yap", "primary", () => _ = RunSolveAsync()),
-                    UiHelpers.MakeButton("📄 Öğretmen Sınıf Düzenleri PDF", null, () => _ = ExportTeacherPlansPdfAsync()),
-                    UiHelpers.MakeButton("📋 Şube Yönlendirme Listeleri PDF", null, () => _ = ExportClassRoutingPdfAsync())))
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                headerIcon,
+                new TextBlock { Text = "Kelebek Sınav Planı", Classes = { "h2" }, FontSize = 15, VerticalAlignment = VerticalAlignment.Center },
+                UiHelpers.MakeDropdownButton(AppIconKey.FolderOpen, "Dosya", fileFlyout, tooltip: "Sınav projesi aç/kaydet veya örnek veri yükle")
+            }
         };
+
+        var headerRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                UiHelpers.MakeIconButton(AppIconKey.Play, "Kelebek Dağıtımı Yap", "primary", () => _ = RunSolveAsync(), "Yan yana ve ön arka çakışmasız dağıtım yap", 14),
+                UiHelpers.MakeDropdownButton(AppIconKey.Export, "Dışa Aktar", exportFlyout, tooltip: "Sınıf düzenleri veya şube yönlendirme listelerini PDF olarak indir")
+            }
+        };
+
+        var topBar = UiHelpers.CreateModuleHeaderBar(headerLeft, null, headerRight);
         Grid.SetRow(topBar, 0);
         root.Children.Add(topBar);
 
+        // Status Banner
+        (_statusBanner, _statusIcon, _statusText) = UiHelpers.CreateStatusBanner(_capacityBadge);
         _statusBanner.Margin = new Thickness(0, 6, 0, 0);
-        _statusBanner.Child = UiHelpers.CreateResponsiveBar(
-            _statusText,
-            _capacityBadge.Also(b => b.VerticalAlignment = VerticalAlignment.Center));
         Grid.SetRow(_statusBanner, 1);
         root.Children.Add(_statusBanner);
 
-        _tabs.Items.Add(new TabItem { Header = "🏫 Öğretmen Sınıfları & Düzen", Content = BuildHallsMetaTab() });
-        _tabs.Items.Add(new TabItem { Header = "🎓 Sınıf / Öğrenci Listeleri", Content = BuildStudentsTab() });
-        _tabs.Items.Add(new TabItem { Header = "🦋 Derslik Oturma Krokisi", Content = BuildInteractiveMapTab() });
-        _tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
+        // Standardized 4-Step Tabs
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.School, "1. Derslikler & Bilgiler"), Content = BuildHallsMetaTab() });
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.Users, "2. Öğrenci Listesi"), Content = BuildStudentsTab() });
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.ExamSeating, "3. Oturma Krokisi"), Content = BuildInteractiveMapTab() });
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.Printer, "4. Önizle & Yazdır"), Content = BuildLivePreviewTab() });
         _tabs.SelectionChanged += (_, _) =>
         {
             if (_tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
@@ -177,6 +207,24 @@ public class ExamSeatingView : UserControl, IDisposable
 
         Content = root;
 
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && _pendingSeat is not null)
+            {
+                CancelPendingSeatSwap();
+                e.Handled = true;
+            }
+        };
+
+        _themeChangedHandler = _ =>
+        {
+            if (_disposed) return;
+            RebuildStudentList();
+            RebuildSeatGrid();
+            UpdateCapacityBadge();
+        };
+        ThemeManager.ThemeChanged += _themeChangedHandler;
+
         SyncAllFromDataset();
         RunSolve();
     }
@@ -187,7 +235,14 @@ public class ExamSeatingView : UserControl, IDisposable
             _tabs.SelectedIndex = index;
     }
 
-    // ─── Tab 1: Exam Meta + Teacher Classrooms & Layout Import ───
+    private void CancelPendingSeatSwap()
+    {
+        _pendingSeat = null;
+        UpdateMapModeHint();
+        RebuildSeatGrid();
+    }
+
+    // ─── Tab 0: Exam Meta + Teacher Classrooms & Layout Import ───
 
     private Control BuildHallsMetaTab()
     {
@@ -226,7 +281,7 @@ public class ExamSeatingView : UserControl, IDisposable
             Spacing = 10,
             Children =
             {
-                new TextBlock { Text = "📥 Sınıf Düzen Listesi İçe Aktar / Hızlı Oluştur", Classes = { "sectionTitle" } },
+                new TextBlock { Text = "Sınıf Düzen Listesi İçe Aktar / Hızlı Oluştur", Classes = { "sectionTitle" } },
                 new TextBlock
                 {
                     Text = "Öğretmen dersliklerini ve farklı sıra düzenlerini (örn. \"101 Matematik ; Mehmet Demir ; 5-4-5 ; Çiftli\") Excel/CSV/PDF dosyasından alın, yapıştırın veya aşağıdan toplu oluşturun.",
@@ -234,8 +289,8 @@ public class ExamSeatingView : UserControl, IDisposable
                     TextWrapping = TextWrapping.Wrap
                 },
                 UiHelpers.MakeWrapRow(6, 4,
-                    UiHelpers.MakeButton("📄 Sınıf Düzen Listesi Al (PDF/Excel/CSV)", "primary", () => _ = ImportHallsFromFileAsync()),
-                    UiHelpers.MakeButton("📋 Düzen Listesi Yapıştır", null, () => _ = BulkPasteHallsAsync())),
+                    UiHelpers.MakeIconButton(AppIconKey.Upload, "Sınıf Düzen Listesi Al (PDF/Excel/CSV)", "primary compact", () => _ = ImportHallsFromFileAsync(), iconSize: 13),
+                    UiHelpers.MakeIconButton(AppIconKey.Copy, "Düzen Listesi Yapıştır", "compact", () => _ = BulkPasteHallsAsync(), iconSize: 13)),
                 new WrapPanel
                 {
                     Orientation = Orientation.Horizontal,
@@ -245,9 +300,9 @@ public class ExamSeatingView : UserControl, IDisposable
                         MakeLabeled("Adet:", _bulkCountUp),
                         MakeLabeled("Sütun Düzeni (örn. 5-4-5):", _bulkPatternBox),
                         MakeLabeled("Sıra Tipi:", _bulkSeatTypeCombo),
-                        UiHelpers.MakeButton("⚡ Derslikleri Ekle", "primary", GenerateBulkHalls).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
-                        UiHelpers.MakeButton("+ Tek Derslik Ekle", null, AddSingleHall).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
-                        UiHelpers.MakeButton("Tümünü Sil", "danger", ClearAllHalls).Also(b => b.Margin = new Thickness(0, 18, 0, 0))
+                        UiHelpers.MakeIconButton(AppIconKey.Wizard, "Derslikleri Ekle", "primary", GenerateBulkHalls, iconSize: 13).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
+                        UiHelpers.MakeIconButton(AppIconKey.Plus, "Tek Derslik", null, AddSingleHall, iconSize: 13).Also(b => b.Margin = new Thickness(0, 18, 6, 0)),
+                        UiHelpers.MakeIconButton(AppIconKey.Trash, "Tümünü Sil", "danger", () => _ = ClearAllHallsAsync(), iconSize: 13).Also(b => b.Margin = new Thickness(0, 18, 0, 0))
                     }
                 }
             }
@@ -268,7 +323,7 @@ public class ExamSeatingView : UserControl, IDisposable
                         Children =
                         {
                             new TextBlock { Text = "Tanımlı Öğretmen Derslikleri ve Sıra Düzenleri", Classes = { "sectionTitle" } },
-                            new TextBlock { Text = "Sütun düzenine sütunlardaki sıra sayılarını tire ile yazın (örn. 5-4-5 = 1. sütun 5 sıra, 2. sütun 4 sıra, 3. sütun 5 sıra). Olmayan/pasif sıraları \"Derslik Oturma Krokisi\" sekmesinden kapatabilirsiniz.", Classes = { "muted" }, FontSize = 11.5, TextWrapping = TextWrapping.Wrap },
+                            new TextBlock { Text = "Sütun düzenine sütunlardaki sıra sayılarını tire ile yazın (örn. 5-4-5 = 1. sütun 5 sıra, 2. sütun 4 sıra, 3. sütun 5 sıra). Olmayan/pasif sıraları \"3. Oturma Krokisi\" sekmesinden kapatabilirsiniz.", Classes = { "muted" }, FontSize = 11.5, TextWrapping = TextWrapping.Wrap },
                             _hallsHost
                         }
                     })
@@ -277,7 +332,7 @@ public class ExamSeatingView : UserControl, IDisposable
         };
     }
 
-    // ─── Tab 2: Student List + Class Filter & Search ───
+    // ─── Tab 1: Student List + Class Filter & Search ───
 
     private Control BuildStudentsTab()
     {
@@ -294,9 +349,9 @@ public class ExamSeatingView : UserControl, IDisposable
             RebuildStudentList();
         };
 
-        void OnAddKeyDown(object? sender, Avalonia.Input.KeyEventArgs e)
+        void OnAddKeyDown(object? sender, KeyEventArgs e)
         {
-            if (e.Key == Avalonia.Input.Key.Enter)
+            if (e.Key == Key.Enter)
             {
                 AddSingleStudent();
                 e.Handled = true;
@@ -309,6 +364,7 @@ public class ExamSeatingView : UserControl, IDisposable
         var importBar = new Border
         {
             Classes = { "toolbar" },
+            Padding = new Thickness(10, 6),
             Child = UiHelpers.CreateResponsiveBar(
                 UiHelpers.MakeWrapRow(8, 4,
                     new TextBlock { Text = "Şube:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
@@ -316,13 +372,9 @@ public class ExamSeatingView : UserControl, IDisposable
                     _studentSearchBox,
                     _studentListCountLbl.Also(tb => { tb.Classes.Add("muted"); tb.VerticalAlignment = VerticalAlignment.Center; })),
                 UiHelpers.MakeWrapRow(6, 4,
-                    UiHelpers.MakeButton("📄 Sınıf Listesi Al (PDF/Excel/CSV)", "primary", () => _ = ImportStudentsFromFileAsync()),
-                    UiHelpers.MakeButton("📋 Liste Yapıştır", null, () => _ = BulkPasteStudentsAsync()),
-                    UiHelpers.MakeButton("Listeyi Temizle", "danger", () =>
-                    {
-                        _dataset.Students.Clear();
-                        SyncAllFromDataset();
-                    })))
+                    UiHelpers.MakeIconButton(AppIconKey.Upload, "Sınıf Listesi Al", "primary compact", () => _ = ImportStudentsFromFileAsync(), "PDF/Excel/CSV/TXT dosyasından öğrenci al", 13),
+                    UiHelpers.MakeIconButton(AppIconKey.Copy, "Liste Yapıştır", "compact", () => _ = BulkPasteStudentsAsync(), iconSize: 13),
+                    UiHelpers.MakeIconButton(AppIconKey.Trash, "Listeyi Temizle", "danger compact", () => _ = ClearStudentsAsync(), iconSize: 13)))
         };
 
         var manualBar = new Border
@@ -335,7 +387,7 @@ public class ExamSeatingView : UserControl, IDisposable
                 _addNoBox,
                 _addNameBox,
                 _addClsBox,
-                UiHelpers.MakeButton("+ Ekle", "primary", AddSingleStudent))
+                UiHelpers.MakeIconButton(AppIconKey.Plus, "Ekle", "primary compact", AddSingleStudent, iconSize: 13))
         };
 
         _studentsListBox.Margin = new Thickness(0, 8, 0, 0);
@@ -343,36 +395,43 @@ public class ExamSeatingView : UserControl, IDisposable
         {
             if (st is null) return new Border();
             var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(st.ClassName, null);
+            var adapted = ThemeManager.AdaptSubjectColors(bgHex, accHex);
+
             var clsBadge = new Border
             {
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(9, 2),
-                Background = new SolidColorBrush(Color.Parse(bgHex)),
+                BorderThickness = new Thickness(1),
+                Background = new SolidColorBrush(adapted.Background),
+                BorderBrush = new SolidColorBrush(adapted.Border),
                 Child = new TextBlock
                 {
                     Text = st.ClassName,
                     FontSize = 11.5,
                     FontWeight = FontWeight.Bold,
-                    Foreground = new SolidColorBrush(Color.Parse(accHex))
+                    Foreground = new SolidColorBrush(adapted.Accent)
                 }
             };
 
-            return new Border
+            var delBtn = UiHelpers.MakeIconOnlyButton(AppIconKey.Trash, "Öğrenciyi sil", () =>
             {
-                Classes = { "card" },
-                Padding = new Thickness(10, 6),
-                Margin = new Thickness(0, 0, 0, 2),
+                _dataset.Students.Remove(st);
+                RebuildStudentClassFilter();
+                RebuildStudentList();
+                UpdateCapacityBadge();
+            }, styleClass: "ghost", iconSize: 14, buttonSize: 28);
+            delBtn[!ForegroundProperty] = this.GetResourceObservable("DangerBrush").ToBinding();
+            DockPanel.SetDock(delBtn, Dock.Right);
+
+            var row = new Border
+            {
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(6, 5),
                 Child = new DockPanel
                 {
                     Children =
                     {
-                        UiHelpers.MakeButton("Sil", "ghost", () =>
-                        {
-                            _dataset.Students.Remove(st);
-                            RebuildStudentClassFilter();
-                            RebuildStudentList();
-                            UpdateCapacityBadge();
-                        }).Also(b => { b.Foreground = new SolidColorBrush(Color.Parse("#DC2626")); DockPanel.SetDock(b, Dock.Right); }),
+                        delBtn,
                         new StackPanel
                         {
                             Orientation = Orientation.Horizontal,
@@ -388,19 +447,24 @@ public class ExamSeatingView : UserControl, IDisposable
                     }
                 }
             };
+            row[!Border.BorderBrushProperty] = this.GetResourceObservable("DividerBrush").ToBinding();
+            return row;
         });
+
+        var listCard = UiHelpers.CreateCard(_studentsListBox, 6);
+        listCard.Margin = new Thickness(0, 8, 0, 0);
 
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
         Grid.SetRow(importBar, 0);
         Grid.SetRow(manualBar, 1);
-        Grid.SetRow(_studentsListBox, 2);
+        Grid.SetRow(listCard, 2);
         grid.Children.Add(importBar);
         grid.Children.Add(manualBar);
-        grid.Children.Add(_studentsListBox);
+        grid.Children.Add(listCard);
         return grid;
     }
 
-    // ─── Tab 3: Interactive Irregular Classroom Map ───
+    // ─── Tab 2: Interactive Irregular Classroom Map ───
 
     private Control BuildInteractiveMapTab()
     {
@@ -409,6 +473,7 @@ public class ExamSeatingView : UserControl, IDisposable
             if (_suppressUiEvents) return;
             _selectedHallIdx = Math.Max(0, _hallCombo.SelectedIndex);
             _pendingSeat = null;
+            UpdateMapModeHint();
             RebuildSeatGrid();
         };
 
@@ -421,26 +486,46 @@ public class ExamSeatingView : UserControl, IDisposable
         };
         UpdateMapModeHint();
 
+        var rightBarHost = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _mapModeHint, _swapCancelBar }
+        };
+
         var bar = new Border
         {
             Classes = { "toolbar" },
+            Padding = new Thickness(10, 6),
             Child = UiHelpers.CreateResponsiveBar(
                 UiHelpers.MakeWrapRow(8, 4,
                     new TextBlock { Text = "Derslik:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
                     _hallCombo,
                     _disabledModeToggle),
-                _mapModeHint)
+                rightBarHost)
         };
+
+        var boardIcon = AppIcons.Create(AppIconKey.School, 15);
+        boardIcon[!VectorIcon.IconBrushProperty] = this.GetResourceObservable("TableHeaderFgBrush").ToBinding();
+        _frontBoardText[!TextBlock.ForegroundProperty] = this.GetResourceObservable("TableHeaderFgBrush").ToBinding();
 
         var frontBoard = new Border
         {
-            Margin = new Thickness(0, 10, 0, 10),
+            Margin = new Thickness(0, 10, 0, 12),
             Padding = new Thickness(18, 8),
             CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Background = new SolidColorBrush(Color.Parse("#0F172A")),
-            Child = _frontBoardText
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { boardIcon, _frontBoardText }
+            }
         };
+        frontBoard[!Border.BackgroundProperty] = this.GetResourceObservable("TableHeaderBgBrush").ToBinding();
+        frontBoard[!Border.BorderBrushProperty] = this.GetResourceObservable("CellBorderBrush").ToBinding();
 
         var gridScroll = new ScrollViewer
         {
@@ -464,17 +549,25 @@ public class ExamSeatingView : UserControl, IDisposable
 
     private void UpdateMapModeHint()
     {
+        bool swapping = _pendingSeat is not null && !_editDisabledSeatsMode;
+        _swapCancelBar.IsVisible = swapping;
+        _mapModeHint.IsVisible = !swapping;
+        if (_pendingSeat is { } seat && swapping)
+        {
+            _swapCancelText.Text = $"Seçili: {seat.Col + 1}. Sütun, Sıra {seat.Row + 1} — Hedef koltuğa tıklayın";
+            return;
+        }
         _mapModeHint.Text = _editDisabledSeatsMode
             ? "Pasif sıra düzenleme modu: Herhangi bir koltuğa tıklayarak pasif/aktif yapın, ardından yeniden dağıtım yapın."
             : "İki koltuğa tıklayarak öğrencilerin yerlerini değiştirebilirsiniz.";
     }
 
-    // ─── Tab 4: Live A4 Print Preview ───
+    // ─── Tab 3: Live A4 Print Preview ───
 
     private Control BuildLivePreviewTab()
     {
-        _previewModeCombo.Items.Add(new ComboBoxItem { Content = "📐 1. Öğretmen Sınıf Düzeni (Yatay A4)", Tag = false });
-        _previewModeCombo.Items.Add(new ComboBoxItem { Content = "📋 2. Şube Yönlendirme Listesi (Dikey A4)", Tag = true });
+        _previewModeCombo.Items.Add(new ComboBoxItem { Content = "1. Öğretmen Sınıf Düzeni (Yatay A4)", Tag = false });
+        _previewModeCombo.Items.Add(new ComboBoxItem { Content = "2. Şube Yönlendirme Listesi (Dikey A4)", Tag = true });
         _previewModeCombo.SelectedIndex = 0;
         _previewModeCombo.SelectionChanged += (_, _) =>
         {
@@ -503,18 +596,25 @@ public class ExamSeatingView : UserControl, IDisposable
         var topBar = new Border
         {
             Classes = { "toolbar" },
+            Padding = new Thickness(10, 6),
             Child = UiHelpers.CreateResponsiveBar(
                 UiHelpers.MakeWrapRow(8, 4,
                     _previewModeCombo,
                     _previewTargetLbl,
                     _previewHallCombo,
                     _previewClassCombo),
-                UiHelpers.MakeWrapRow(6, 4,
-                    UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                    _previewZoomLabel,
-                    UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                    UiHelpers.MakeButton("📄 Öğretmen PDF", "primary", () => _ = ExportTeacherPlansPdfAsync()),
-                    UiHelpers.MakeButton("📋 Şube PDF", null, () => _ = ExportClassRoutingPdfAsync())))
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 4,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        UiHelpers.MakeIconOnlyButton(AppIconKey.ZoomOut, "Uzaklaştır", () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }, styleClass: "ghost", iconSize: 15, buttonSize: 30),
+                        _previewZoomLabel,
+                        UiHelpers.MakeIconOnlyButton(AppIconKey.ZoomIn, "Yakınlaştır", () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }, styleClass: "ghost", iconSize: 15, buttonSize: 30)
+                    }
+                })
         };
 
         var paperFrame = new Border
@@ -537,7 +637,7 @@ public class ExamSeatingView : UserControl, IDisposable
 
         var deskScroll = new ScrollViewer
         {
-            Margin = new Thickness(0, 10, 0, 0),
+            Margin = new Thickness(0, 8, 0, 0),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = paperFrame
@@ -651,11 +751,11 @@ public class ExamSeatingView : UserControl, IDisposable
                     patternTb,
                     seatTypeCombo,
                     capChip,
-                    UiHelpers.MakeButton("Sil", "danger", () =>
+                    UiHelpers.MakeIconButton(AppIconKey.Trash, "Sil", "danger compact", () =>
                     {
                         _dataset.Halls.RemoveAt(idx);
                         SyncAllFromDataset();
-                    }))
+                    }, iconSize: 12))
             };
             _hallsHost.Children.Add(card);
         }
@@ -762,13 +862,13 @@ public class ExamSeatingView : UserControl, IDisposable
 
         if (_dataset.Halls.Count == 0)
         {
-            _frontBoardText.Text = "📋 DERSLİK TANIMLI DEĞİL";
+            _frontBoardText.Text = "DERSLİK TANIMLI DEĞİL";
             return;
         }
         var hall = _dataset.Halls[Math.Clamp(_selectedHallIdx, 0, _dataset.Halls.Count - 1)];
         _frontBoardText.Text = string.IsNullOrWhiteSpace(hall.TeacherName)
-            ? $"📋 {hall.Name.ToUpper(CultureInfo.GetCultureInfo("tr-TR"))} — TAHTA VE ÖĞRETMEN MASASI (ÖN TARAF)"
-            : $"📋 {hall.Name.ToUpper(CultureInfo.GetCultureInfo("tr-TR"))} • {hall.TeacherName.ToUpper(CultureInfo.GetCultureInfo("tr-TR"))} (ÖN TARAF)";
+            ? $"{hall.Name.ToUpper(CultureInfo.GetCultureInfo("tr-TR"))} — TAHTA VE ÖĞRETMEN MASASI (ÖN TARAF)"
+            : $"{hall.Name.ToUpper(CultureInfo.GetCultureInfo("tr-TR"))} • {hall.TeacherName.ToUpper(CultureInfo.GetCultureInfo("tr-TR"))} (ÖN TARAF)";
 
         var colRows = hall.EffectiveColumnRows;
         int spd = hall.EffectiveSeatsPerDesk;
@@ -782,20 +882,22 @@ public class ExamSeatingView : UserControl, IDisposable
             int colIdx = c;
             var colStack = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
 
-            colStack.Children.Add(new Border
+            var colHeader = new Border
             {
                 Padding = new Thickness(10, 5),
                 CornerRadius = new CornerRadius(6),
-                Background = new SolidColorBrush(Color.Parse("#E2E8F0")),
+                BorderThickness = new Thickness(1),
                 Child = new TextBlock
                 {
                     Text = $"{c + 1}. Sütun ({colRows[c]} sıra)",
                     FontWeight = FontWeight.Bold,
                     FontSize = 11.5,
-                    Foreground = new SolidColorBrush(Color.Parse("#1E293B")),
                     HorizontalAlignment = HorizontalAlignment.Center
-                }
-            });
+                }.Also(tb => tb[!TextBlock.ForegroundProperty] = this.GetResourceObservable("PrimaryTextBrush").ToBinding())
+            };
+            colHeader[!Border.BackgroundProperty] = this.GetResourceObservable("SurfaceElevatedBrush").ToBinding();
+            colHeader[!Border.BorderBrushProperty] = this.GetResourceObservable("CardBorderBrush").ToBinding();
+            colStack.Children.Add(colHeader);
 
             for (int r = 0; r < colRows[c]; r++)
             {
@@ -807,30 +909,57 @@ public class ExamSeatingView : UserControl, IDisposable
                     int seatIdx = s;
                     bool isDisabled = hall.IsSeatDisabled(colIdx, rowIdx, seatIdx);
                     bool isSel = _pendingSeat == (colIdx, rowIdx, seatIdx);
-                    IBrush bg;
-                    IBrush border;
-                    Control content;
 
+                    var seatBtn = new Button
+                    {
+                        Width = spd == 2 ? 148 : 178,
+                        Height = 78,
+                        Padding = new Thickness(8, 5),
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                        CornerRadius = new CornerRadius(8),
+                        BorderThickness = new Thickness(isSel ? 2.5 : 1)
+                    };
+
+                    Control content;
                     if (isDisabled)
                     {
-                        bg = new SolidColorBrush(Color.Parse("#F1F5F9"));
-                        border = new SolidColorBrush(Color.Parse("#94A3B8"));
-                        content = new TextBlock
+                        seatBtn[!BackgroundProperty] = this.GetResourceObservable("CellClosedBgBrush").ToBinding();
+                        seatBtn[!BorderBrushProperty] = this.GetResourceObservable("CellBorderBrush").ToBinding();
+                        var banIcon = AppIcons.Create(AppIconKey.Ban, 13);
+                        banIcon[!VectorIcon.IconBrushProperty] = this.GetResourceObservable("CellClosedFgBrush").ToBinding();
+                        content = new StackPanel
                         {
-                            Text = "🚫 Pasif Sıra",
-                            FontSize = 11,
-                            FontWeight = FontWeight.SemiBold,
-                            Foreground = new SolidColorBrush(Color.Parse("#64748B")),
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 5,
                             HorizontalAlignment = HorizontalAlignment.Center,
-                            VerticalAlignment = VerticalAlignment.Center
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Children =
+                            {
+                                banIcon,
+                                new TextBlock
+                                {
+                                    Text = "Pasif Sıra",
+                                    FontSize = 11,
+                                    FontWeight = FontWeight.SemiBold
+                                }.Also(tb => tb[!TextBlock.ForegroundProperty] = this.GetResourceObservable("CellClosedFgBrush").ToBinding())
+                            }
                         };
                     }
                     else if (map.TryGetValue((colIdx, rowIdx, seatIdx), out var assign))
                     {
                         var (bgHex, accHex) = TimetableCourse.ResolveSubjectColors(assign.Student.ClassName, null);
-                        bg = new SolidColorBrush(Color.Parse(bgHex));
-                        border = new SolidColorBrush(Color.Parse(isSel ? "#2563EB" : accHex));
-                        string sideTag = spd == 2 ? (seatIdx == 0 ? "Sol" : "Sağ") : $"Sıra {rowIdx + 1}";
+                        var adapted = ThemeManager.AdaptSubjectColors(bgHex, accHex);
+                        seatBtn.Background = new SolidColorBrush(adapted.Background);
+                        if (isSel)
+                            seatBtn[!BorderBrushProperty] = this.GetResourceObservable("AccentBrush").ToBinding();
+                        else
+                            seatBtn.BorderBrush = new SolidColorBrush(adapted.Border);
+
+                        string rowMeta = spd == 2
+                            ? $"Sıra {rowIdx + 1} • {(seatIdx == 0 ? "Sol" : "Sağ")}"
+                            : $"Sıra {rowIdx + 1}";
+
                         content = new StackPanel
                         {
                             Spacing = 2,
@@ -840,8 +969,8 @@ public class ExamSeatingView : UserControl, IDisposable
                                 {
                                     Children =
                                     {
-                                        new TextBlock { Text = $"No: {assign.Student.Number}", FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#475569")) }.Also(t => DockPanel.SetDock(t, Dock.Right)),
-                                        new TextBlock { Text = $"#{assign.SeatNumber} • {assign.Student.ClassName}", FontWeight = FontWeight.Bold, FontSize = 11, Foreground = new SolidColorBrush(Color.Parse(accHex)) }
+                                        new TextBlock { Text = $"No: {assign.Student.Number}", FontSize = 10, Foreground = new SolidColorBrush(adapted.SubtitleForeground) }.Also(t => DockPanel.SetDock(t, Dock.Right)),
+                                        new TextBlock { Text = $"#{assign.SeatNumber} • {assign.Student.ClassName}", FontWeight = FontWeight.Bold, FontSize = 11, Foreground = new SolidColorBrush(adapted.Accent) }
                                     }
                                 },
                                 new TextBlock
@@ -849,61 +978,50 @@ public class ExamSeatingView : UserControl, IDisposable
                                     Text = assign.Student.Name,
                                     FontWeight = FontWeight.Bold,
                                     FontSize = 12,
-                                    Foreground = new SolidColorBrush(Color.Parse("#0F172A")),
+                                    Foreground = new SolidColorBrush(adapted.TitleForeground),
                                     TextTrimming = TextTrimming.CharacterEllipsis
                                 },
                                 new TextBlock
                                 {
-                                    Text = $"Sıra {rowIdx + 1} • {sideTag}",
-                                    FontSize = 9.5,
-                                    Foreground = new SolidColorBrush(Color.Parse("#64748B"))
+                                    Text = rowMeta,
+                                    FontSize = 10,
+                                    Foreground = new SolidColorBrush(adapted.SubtitleForeground)
                                 }
                             }
                         };
                     }
                     else
                     {
-                        bg = new SolidColorBrush(Color.Parse("#F8FAFC"));
-                        border = new SolidColorBrush(Color.Parse(isSel ? "#2563EB" : "#CBD5E1"));
+                        seatBtn[!BackgroundProperty] = this.GetResourceObservable("CellAltBgBrush").ToBinding();
+                        seatBtn[!BorderBrushProperty] = this.GetResourceObservable(isSel ? "AccentBrush" : "CellBorderBrush").ToBinding();
                         string emptyTxt = spd == 2 ? (seatIdx == 0 ? $"Sıra {rowIdx + 1} (Sol - Boş)" : $"Sıra {rowIdx + 1} (Sağ - Boş)") : $"Sıra {rowIdx + 1} (Boş)";
                         content = new TextBlock
                         {
                             Text = emptyTxt,
                             FontSize = 10.5,
-                            Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
+                            Classes = { "muted" },
                             HorizontalAlignment = HorizontalAlignment.Center,
                             VerticalAlignment = VerticalAlignment.Center
                         };
                     }
 
-                    var seatBtn = new Button
-                    {
-                        Width = spd == 2 ? 148 : 178,
-                        Height = 78,
-                        Padding = new Thickness(7, 5),
-                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                        VerticalContentAlignment = VerticalAlignment.Center,
-                        CornerRadius = new CornerRadius(8),
-                        Background = bg,
-                        BorderBrush = border,
-                        BorderThickness = new Thickness(isSel ? 2.5 : 1),
-                        Content = content
-                    };
+                    seatBtn.Content = content;
                     seatBtn.Click += (_, _) => HandleSeatClick(hall, colIdx, rowIdx, seatIdx);
                     deskRowPanel.Children.Add(seatBtn);
                 }
 
                 if (spd == 2)
                 {
-                    colStack.Children.Add(new Border
+                    var deskContainer = new Border
                     {
                         Padding = new Thickness(4),
                         CornerRadius = new CornerRadius(10),
                         BorderThickness = new Thickness(1),
-                        BorderBrush = new SolidColorBrush(Color.Parse("#94A3B8")),
-                        Background = new SolidColorBrush(Color.Parse("#F8FAFC")),
                         Child = deskRowPanel
-                    });
+                    };
+                    deskContainer[!Border.BorderBrushProperty] = this.GetResourceObservable("CardBorderBrush").ToBinding();
+                    deskContainer[!Border.BackgroundProperty] = this.GetResourceObservable("SurfaceAltBrush").ToBinding();
+                    colStack.Children.Add(deskContainer);
                 }
                 else
                 {
@@ -944,11 +1062,13 @@ public class ExamSeatingView : UserControl, IDisposable
         if (_pendingSeat is null)
         {
             _pendingSeat = (col, row, seatIdx);
+            UpdateMapModeHint();
             RebuildSeatGrid();
             return;
         }
         var (c1, r1, s1) = _pendingSeat.Value;
         _pendingSeat = null;
+        UpdateMapModeHint();
         if (c1 == col && r1 == row && s1 == seatIdx)
         {
             RebuildSeatGrid();
@@ -992,8 +1112,8 @@ public class ExamSeatingView : UserControl, IDisposable
     {
         int totalCap = _dataset.Halls.Sum(h => h.ActiveCapacity);
         int stCount = _dataset.Students.Count;
-        _capacityBadge.Text = $"Öğrenci: {stCount}  /  Aktif Kapasite: {totalCap} koltuk ({_dataset.Halls.Count} derslik)";
-        _capacityBadge.Foreground = new SolidColorBrush(Color.Parse(stCount > totalCap ? "#DC2626" : "#16A34A"));
+        _capacityBadge.Text = $"Öğrenci: {stCount}  /  Kapasite: {totalCap} ({_dataset.Halls.Count} derslik)";
+        _capacityBadge[!TextBlock.ForegroundProperty] = this.GetResourceObservable(stCount > totalCap ? "DangerBrush" : "SuccessBrush").ToBinding();
     }
 
     private async Task RunSolveAsync()
@@ -1005,6 +1125,7 @@ public class ExamSeatingView : UserControl, IDisposable
         try
         {
             _pendingSeat = null;
+            UpdateMapModeHint();
             var halls = _dataset.Halls.ToList();
             var students = _dataset.Students.ToList();
             int seed = Environment.TickCount;
@@ -1028,6 +1149,7 @@ public class ExamSeatingView : UserControl, IDisposable
     private void RunSolve()
     {
         _pendingSeat = null;
+        UpdateMapModeHint();
         _result = ExamSeatingSolver.Solve(_dataset.Halls, _dataset.Students, Environment.TickCount);
         ApplyResultUi();
     }
@@ -1041,7 +1163,7 @@ public class ExamSeatingView : UserControl, IDisposable
     }
 
     private void SetStatusBanner(string msg, bool ok) =>
-        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, msg, ok ? StatusBannerKind.Success : StatusBannerKind.Error);
+        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, msg, ok ? StatusBannerKind.Success : StatusBannerKind.Error, _statusIcon);
 
     // ─── Bulk / CRUD Helpers ───
 
@@ -1084,9 +1206,31 @@ public class ExamSeatingView : UserControl, IDisposable
         SyncAllFromDataset();
     }
 
-    private void ClearAllHalls()
+    private async Task ClearAllHallsAsync()
     {
+        if (_dataset.Halls.Count == 0) return;
+        if (TopLevel.GetTopLevel(this) is Window owner)
+        {
+            var choice = await UiHelpers.ShowChoiceAsync(owner, "Derslikleri Temizle",
+                $"Tanımlı {_dataset.Halls.Count} dersliğin tamamını silmek istiyor musunuz?",
+                "Tümünü Sil", "İptal");
+            if (choice != "Tümünü Sil") return;
+        }
         _dataset.Halls.Clear();
+        SyncAllFromDataset();
+    }
+
+    private async Task ClearStudentsAsync()
+    {
+        if (_dataset.Students.Count == 0) return;
+        if (TopLevel.GetTopLevel(this) is Window owner)
+        {
+            var choice = await UiHelpers.ShowChoiceAsync(owner, "Öğrenci Listesini Temizle",
+                $"Listede {_dataset.Students.Count} öğrenci bulunuyor. Tamamını silmek istiyor musunuz?",
+                "Listeyi Temizle", "İptal");
+            if (choice != "Listeyi Temizle") return;
+        }
+        _dataset.Students.Clear();
         SyncAllFromDataset();
     }
 
@@ -1415,6 +1559,7 @@ public class ExamSeatingView : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        ThemeManager.ThemeChanged -= _themeChangedHandler;
         _previewImage.Source = null;
         _previewBitmap?.Dispose();
         _previewBitmap = null;

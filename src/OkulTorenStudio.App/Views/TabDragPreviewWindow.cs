@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using OkulTorenStudio.App.Styling;
 
 namespace OkulTorenStudio.App.Views;
 
@@ -9,7 +10,7 @@ internal sealed class TabDragPreviewWindow : Window
 {
     private readonly TextBlock _titleBlock;
 
-    public TabDragPreviewWindow(string title)
+    public TabDragPreviewWindow(string title, AppIconKey iconKey = AppIconKey.PopOut)
     {
         SystemDecorations = SystemDecorations.None;
         CanResize = false;
@@ -29,14 +30,8 @@ internal sealed class TabDragPreviewWindow : Window
         };
         _titleBlock[!TextBlock.ForegroundProperty] = _titleBlock.GetResourceObservable("PrimaryTextBrush").ToBinding();
 
-        var iconBlock = new TextBlock
-        {
-            Text = "↗",
-            FontSize = 14,
-            FontWeight = FontWeight.Bold,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        iconBlock[!TextBlock.ForegroundProperty] = iconBlock.GetResourceObservable("AccentBrush").ToBinding();
+        var icon = AppIcons.Create(iconKey, 16);
+        icon[!VectorIcon.IconBrushProperty] = icon.GetResourceObservable("AccentTextBrush").ToBinding();
 
         var subtitleBlock = new TextBlock
         {
@@ -50,7 +45,7 @@ internal sealed class TabDragPreviewWindow : Window
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(14, 9),
             BorderThickness = new Thickness(1.5),
-            Opacity = 0.94,
+            Opacity = 0.96,
             Child = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -58,7 +53,7 @@ internal sealed class TabDragPreviewWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 Children =
                 {
-                    iconBlock,
+                    icon,
                     new StackPanel
                     {
                         Spacing = 1,

@@ -1,10 +1,12 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using OkulTorenStudio.App.Controls;
+using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Config;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.School;
@@ -15,6 +17,7 @@ public class DutyRosterView : UserControl, IDisposable
 {
     private static readonly string[] DayNames = { "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar" };
     private static readonly string[] DayShorts = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
+    private static readonly string[] NobetProjPatterns = { "*.nobetproj" };
 
     private DutyRosterDataset _dataset;
     private DutyRosterResult _result = new();
@@ -25,122 +28,143 @@ public class DutyRosterView : UserControl, IDisposable
     private bool _isSolving;
     private bool _previewDirty;
     private bool _disposed;
-    private readonly TabControl _tabs = new() { Margin = new Thickness(0, 8, 0, 0) };
+    private readonly TabControl _tabs = new() { Margin = new Thickness(0, 4, 0, 0) };
 
-    private readonly HarmonicDotLoader _solveLoader = new()
-    {
-        Width = 68,
-        Height = 68,
-        DotCount = 20,
-        CycleDurationSeconds = 1.65,
-        PaletteMode = LoaderPaletteMode.ActiveTheme,
-        ShowDarkBackdrop = true,
-        IsActive = false
-    };
     private readonly Border _busyOverlay;
+    private readonly HarmonicDotLoader _solveLoader;
 
     // Status Banner
-    private readonly Border _statusBanner = new() { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
-    private readonly TextBlock _statusText = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+    private readonly Border _statusBanner;
+    private readonly VectorIcon _statusIcon;
+    private readonly TextBlock _statusText;
 
-    // Tab 1: Teachers & Availability
-    private readonly TextBox _teacherSearchBox = new() { Watermark = "Öğretmen veya branş ara...", Width = 200 };
+    // Tab 0: Teachers & Availability
+    private readonly TextBox _teacherSearchBox = new() { Watermark = "Öğretmen veya branş ara...", Width = 210 };
     private readonly StackPanel _teachersHost = new() { Spacing = 8 };
 
-    // Tab 2: Locations & Settings
+    // Tab 1: Locations & Settings
     private readonly TextBox _titleBox = new() { MinWidth = 260 };
     private readonly TextBox _dateBox = new() { Width = 130 };
-    private readonly NumericUpDown _daysUpDown = new() { Minimum = 1, Maximum = 7, Value = 5, Width = 108, FormatString = "0" };
+    private readonly NumericUpDown _daysUpDown = new() { Minimum = 1, Maximum = 7, Value = 5, Width = 104, FormatString = "0" };
     private readonly TextBox _newLocBox = new() { Watermark = "Nöbet bölgesi adı (ör. Kütüphane)", Width = 220 };
     private readonly StackPanel _locationsHost = new() { Spacing = 6 };
 
-    // Tab 3: Weekly Matrix
+    // Tab 2: Weekly Matrix
+    private readonly TextBlock _matrixHintText = new()
+    {
+        Text = "İki nöbet kutusuna sırayla tıklayarak öğretmenlerin gün/yer görevlerini değiştirebilirsiniz (Kapalı günler korunur).",
+        Classes = { "muted" },
+        FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly Border _swapCancelBar;
+    private readonly TextBlock _swapCancelText = new() { FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly Grid _matrixGrid = new();
 
-    // Tab 4: Live A4 Preview
-    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 44 };
+    // Tab 3: Live A4 Preview
+    private readonly TextBlock _previewZoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, MinWidth = 44, TextAlignment = TextAlignment.Center };
     private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
     private Bitmap? _previewBitmap;
 
     public DutyRosterView()
     {
         _dataset = DutyRosterDataset.CreateSample();
+        (_busyOverlay, _solveLoader, _) = UiHelpers.CreateBusyOverlay("Nöbet çizelgesi dağıtılıyor...");
 
-        _busyOverlay = new Border
+        _swapCancelBar = new Border
         {
             IsVisible = false,
-            Background = new SolidColorBrush(Color.FromArgb(145, 6, 10, 20)),
-            IsHitTestVisible = true,
-            Child = new Border
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 4),
+            Child = new StackPanel
             {
-                HorizontalAlignment = HorizontalAlignment.Center,
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
                 VerticalAlignment = VerticalAlignment.Center,
-                Background = new SolidColorBrush(Color.FromArgb(242, 10, 10, 10)),
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(28, 22),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                Child = new StackPanel
+                Children =
                 {
-                    Spacing = 12,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Children =
-                    {
-                        _solveLoader,
-                        new TextBlock { Text = "Nöbet çizelgesi dağıtılıyor...", Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center }
-                    }
+                    _swapCancelText,
+                    UiHelpers.MakeButton("İptal (Esc)", "compact", CancelPendingSwap)
                 }
             }
         };
+        _swapCancelBar[!Border.BackgroundProperty] = this.GetResourceObservable("AccentSoftBrush").ToBinding();
+        _swapCancelBar[!Border.BorderBrushProperty] = this.GetResourceObservable("AccentBrush").ToBinding();
+        _swapCancelText[!TextBlock.ForegroundProperty] = this.GetResourceObservable("AccentTextBrush").ToBinding();
 
         var root = new Grid
         {
-            Margin = new Thickness(14, 8, 14, 14),
+            Margin = new Thickness(12, 8, 12, 10),
             RowDefinitions = new RowDefinitions("Auto,Auto,*")
         };
 
+        // Single-row Module Header Bar
         var fileFlyout = new MenuFlyout();
-        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Aç (.nobetproj)...", () => _ = OpenProjectAsync()));
-        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Kaydet (.nobetproj)...", () => _ = SaveProjectAsync()));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Aç (.nobetproj)...", () => _ = OpenProjectAsync(), AppIconKey.FolderOpen));
+        fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Proje Kaydet (.nobetproj)...", () => _ = SaveProjectAsync(), AppIconKey.Save));
         fileFlyout.Items.Add(new Separator());
         fileFlyout.Items.Add(UiHelpers.MakeMenuItem("Örnek Okul Nöbet Verisi Yükle", () =>
         {
             _dataset = DutyRosterDataset.CreateSample();
             SyncAllFromDataset();
             RunSolve();
-        }));
+        }, AppIconKey.School));
 
-        var topBar = new Border
+        var exportFlyout = new MenuFlyout();
+        exportFlyout.Items.Add(UiHelpers.MakeMenuItem("PDF Belgesi İndir...", () => _ = ExportPdfAsync(), AppIconKey.FileText));
+        exportFlyout.Items.Add(UiHelpers.MakeMenuItem("Word Belgesi (.docx) İndir...", () => _ = ExportDocxAsync(), AppIconKey.Download));
+
+        var headerIcon = AppIcons.Create(AppIconKey.DutyRoster, 18);
+        headerIcon[!VectorIcon.IconBrushProperty] = headerIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        var headerLeft = new StackPanel
         {
-            Classes = { "toolbar" },
-            Child = UiHelpers.CreateResponsiveBar(
-                UiHelpers.MakeWrapRow(8, 4,
-                    new TextBlock { Text = "Öğretmen Nöbet Dağıtımı", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
-                    new Button { Content = "Dosya (.nobetproj) ▾", Flyout = fileFlyout }),
-                UiHelpers.MakeWrapRow(6, 4,
-                    UiHelpers.MakeButton("⚖ Adaletli Nöbet Dağıt", "primary", () => _ = RunSolveAsync()),
-                    UiHelpers.MakeButton("PDF İndir", null, () => _ = ExportPdfAsync()),
-                    UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())))
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                headerIcon,
+                new TextBlock { Text = "Nöbet Çizelgesi", Classes = { "h2" }, FontSize = 15, VerticalAlignment = VerticalAlignment.Center },
+                UiHelpers.MakeDropdownButton(AppIconKey.FolderOpen, "Dosya", fileFlyout, tooltip: "Nöbet projesi aç/kaydet veya örnek veri yükle")
+            }
         };
+
+        var headerRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                UiHelpers.MakeIconButton(AppIconKey.Play, "Adaletli Nöbet Dağıt", "primary", () => _ = RunSolveAsync(), "Kapalı gün kısıtlarına göre adaletli dağıtım yap", 14),
+                UiHelpers.MakeDropdownButton(AppIconKey.Export, "Dışa Aktar", exportFlyout, tooltip: "PDF veya Word olarak dışa aktar")
+            }
+        };
+
+        var topBar = UiHelpers.CreateModuleHeaderBar(headerLeft, null, headerRight);
         Grid.SetRow(topBar, 0);
         root.Children.Add(topBar);
 
+        (_statusBanner, _statusIcon, _statusText) = UiHelpers.CreateStatusBanner();
         _statusBanner.Margin = new Thickness(0, 6, 0, 0);
-        _statusBanner.Child = _statusText;
         Grid.SetRow(_statusBanner, 1);
         root.Children.Add(_statusBanner);
 
-        _tabs.Items.Add(new TabItem { Header = "👨‍🏫 Öğretmenler, Kapalı Günler & Yük", Content = BuildTeachersTab() });
-        _tabs.Items.Add(new TabItem { Header = "📅 Haftalık Nöbet Matrisi", Content = BuildMatrixTab() });
-        _tabs.Items.Add(new TabItem { Header = "🖨 Canlı A4 Önizleme", Content = BuildLivePreviewTab() });
-        _tabs.Items.Add(new TabItem { Header = "📍 Nöbet Bölgeleri & Ayarlar", Content = BuildLocationsSettingsTab() });
+        // Standardized 4-Step Tabs
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.Users, "1. Öğretmenler"), Content = BuildTeachersTab() });
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.MapPin, "2. Bölgeler & Ayarlar"), Content = BuildLocationsSettingsTab() });
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.Calendar, "3. Nöbet Matrisi"), Content = BuildMatrixTab() });
+        _tabs.Items.Add(new TabItem { Header = UiHelpers.MakeTabHeader(AppIconKey.Printer, "4. Önizle & Yazdır"), Content = BuildLivePreviewTab() });
         _tabs.SelectionChanged += (_, _) =>
         {
-            if (_tabs.SelectedIndex == 2) RefreshLivePreviewBitmap();
+            if (_tabs.SelectedIndex == 3) RefreshLivePreviewBitmap();
         };
         EffectiveViewportChanged += (_, _) =>
         {
-            if (_previewDirty && _tabs.SelectedIndex == 2 && IsEffectivelyVisible)
+            if (_previewDirty && _tabs.SelectedIndex == 3 && IsEffectivelyVisible)
                 RefreshLivePreviewBitmap();
         };
         Grid.SetRow(_tabs, 2);
@@ -152,6 +176,15 @@ public class DutyRosterView : UserControl, IDisposable
 
         Content = root;
 
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && _pendingCell is not null)
+            {
+                CancelPendingSwap();
+                e.Handled = true;
+            }
+        };
+
         SyncAllFromDataset();
         RunSolve();
     }
@@ -162,7 +195,23 @@ public class DutyRosterView : UserControl, IDisposable
             _tabs.SelectedIndex = index;
     }
 
-    // ─── Tab 1: Teachers, Search, Toggle All Days, Duty Progress Bars ───
+    private void CancelPendingSwap()
+    {
+        _pendingCell = null;
+        UpdateSwapCancelBar();
+        RebuildMatrixGrid();
+    }
+
+    private void UpdateSwapCancelBar()
+    {
+        bool active = _pendingCell is not null;
+        _swapCancelBar.IsVisible = active;
+        _matrixHintText.IsVisible = !active;
+        if (_pendingCell is { } pc)
+            _swapCancelText.Text = $"Seçili: {DayShorts[pc.Day % DayShorts.Length]} • {pc.Loc} — Hedef kutuya tıklayın";
+    }
+
+    // ─── Tab 0: Teachers, Search, In-Place Day Toggles & Load Bars ───
 
     private Control BuildTeachersTab()
     {
@@ -175,15 +224,16 @@ public class DutyRosterView : UserControl, IDisposable
         var toolbar = new Border
         {
             Classes = { "toolbar" },
+            Padding = new Thickness(10, 6),
             Child = UiHelpers.CreateResponsiveBar(
                 UiHelpers.MakeWrapRow(8, 4,
                     _teacherSearchBox,
-                    new TextBlock { Text = "Kırmızı = Nöbete Kapalı Gün", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center }),
+                    new TextBlock { Text = "Kırmızı = Nöbete Kapalı Gün", Classes = { "muted" }, FontSize = 12, VerticalAlignment = VerticalAlignment.Center }),
                 UiHelpers.MakeWrapRow(6, 4,
-                    UiHelpers.MakeButton("📄 PDF / Excel Al", null, () => _ = ImportTeachersFromFileAsync()),
-                    UiHelpers.MakeButton("📋 Liste Yapıştır", null, () => _ = BulkPasteTeachersAsync()),
-                    UiHelpers.MakeButton("Tüm Günleri Aç", null, OpenAllTeacherDays),
-                    UiHelpers.MakeButton("+ Yeni Öğretmen", "primary", AddNewTeacher)))
+                    UiHelpers.MakeIconButton(AppIconKey.Upload, "PDF / Excel Al", "compact", () => _ = ImportTeachersFromFileAsync(), iconSize: 13),
+                    UiHelpers.MakeIconButton(AppIconKey.Copy, "Liste Yapıştır", "compact", () => _ = BulkPasteTeachersAsync(), iconSize: 13),
+                    UiHelpers.MakeButton("Tüm Günleri Aç", "compact", OpenAllTeacherDays),
+                    UiHelpers.MakeIconButton(AppIconKey.Plus, "Yeni Öğretmen", "primary compact", AddNewTeacher, iconSize: 13)))
         };
 
         var scroll = new ScrollViewer
@@ -200,91 +250,7 @@ public class DutyRosterView : UserControl, IDisposable
         return grid;
     }
 
-    // ─── Tab 2: Weekly Interactive Matrix ───
-
-    private Control BuildMatrixTab()
-    {
-        var bar = new Border
-        {
-            Classes = { "toolbar" },
-            Child = new TextBlock
-            {
-                Text = "İki nöbet kutusuna sırayla tıklayarak öğretmenlerin gün/yer görevlerini değiştirebilirsiniz (Kapalı günler korunur).",
-                Classes = { "muted" },
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-
-        var scroll = new ScrollViewer
-        {
-            Margin = new Thickness(0, 10, 0, 0),
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = _matrixGrid
-        };
-
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-        Grid.SetRow(bar, 0);
-        Grid.SetRow(scroll, 1);
-        grid.Children.Add(bar);
-        grid.Children.Add(scroll);
-        return grid;
-    }
-
-    // ─── Tab 3: Live A4 Preview ───
-
-    private Control BuildLivePreviewTab()
-    {
-        var topBar = new Border
-        {
-            Classes = { "toolbar" },
-            Child = UiHelpers.CreateResponsiveBar(
-                new TextBlock { Text = "Nöbet Çizelgesi A4 Önizleme", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
-                UiHelpers.MakeWrapRow(6, 4,
-                    UiHelpers.MakeButton("−", null, () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                    _previewZoomLabel,
-                    UiHelpers.MakeButton("+", null, () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }),
-                    UiHelpers.MakeButton("PDF Kaydet", "primary", () => _ = ExportPdfAsync()),
-                    UiHelpers.MakeButton("Word (.docx)", null, () => _ = ExportDocxAsync())))
-        };
-
-        var paperFrame = new Border
-        {
-            Background = Brushes.White,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(24),
-            Padding = new Thickness(3),
-            CornerRadius = new CornerRadius(3),
-            BoxShadow = new BoxShadows(new BoxShadow
-            {
-                OffsetX = 0,
-                OffsetY = 8,
-                Blur = 24,
-                Color = Color.FromArgb(46, 15, 23, 42)
-            }),
-            Child = _previewImage
-        };
-
-        var deskScroll = new ScrollViewer
-        {
-            Margin = new Thickness(0, 10, 0, 0),
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = paperFrame
-        };
-        deskScroll.Bind(BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
-
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-        Grid.SetRow(topBar, 0);
-        Grid.SetRow(deskScroll, 1);
-        root.Children.Add(topBar);
-        root.Children.Add(deskScroll);
-        return root;
-    }
-
-    // ─── Tab 4: Locations & Settings ───
+    // ─── Tab 1: Locations & Settings ───
 
     private Control BuildLocationsSettingsTab()
     {
@@ -300,7 +266,7 @@ public class DutyRosterView : UserControl, IDisposable
         };
         _newLocBox.KeyDown += (_, e) =>
         {
-            if (e.Key == Avalonia.Input.Key.Enter)
+            if (e.Key == Key.Enter)
             {
                 AddNewLocation();
                 e.Handled = true;
@@ -345,7 +311,7 @@ public class DutyRosterView : UserControl, IDisposable
                                 Children =
                                 {
                                     _newLocBox,
-                                    UiHelpers.MakeButton("+ Bölge Ekle", "primary", AddNewLocation)
+                                    UiHelpers.MakeIconButton(AppIconKey.Plus, "Bölge Ekle", "primary", AddNewLocation, iconSize: 13)
                                 }
                             },
                             _locationsHost
@@ -354,6 +320,96 @@ public class DutyRosterView : UserControl, IDisposable
                 }
             }
         };
+    }
+
+    // ─── Tab 2: Weekly Interactive Matrix ───
+
+    private Control BuildMatrixTab()
+    {
+        var bar = new Border
+        {
+            Classes = { "toolbar" },
+            Padding = new Thickness(10, 6),
+            Child = new Grid
+            {
+                Children = { _matrixHintText, _swapCancelBar }
+            }
+        };
+
+        var scroll = new ScrollViewer
+        {
+            Margin = new Thickness(0, 8, 0, 0),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = _matrixGrid
+        };
+        UiHelpers.BindViewportMinWidth(scroll, _matrixGrid);
+
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(bar, 0);
+        Grid.SetRow(scroll, 1);
+        grid.Children.Add(bar);
+        grid.Children.Add(scroll);
+        return grid;
+    }
+
+    // ─── Tab 3: Live A4 Preview ───
+
+    private Control BuildLivePreviewTab()
+    {
+        var topBar = new Border
+        {
+            Classes = { "toolbar" },
+            Padding = new Thickness(10, 6),
+            Child = UiHelpers.CreateResponsiveBar(
+                new TextBlock { Text = "Nöbet Çizelgesi A4 Önizleme", Classes = { "sectionTitle" }, VerticalAlignment = VerticalAlignment.Center },
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 4,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        UiHelpers.MakeIconOnlyButton(AppIconKey.ZoomOut, "Uzaklaştır", () => { _previewZoom = Math.Clamp(_previewZoom - 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }, styleClass: "ghost", iconSize: 15, buttonSize: 30),
+                        _previewZoomLabel,
+                        UiHelpers.MakeIconOnlyButton(AppIconKey.ZoomIn, "Yakınlaştır", () => { _previewZoom = Math.Clamp(_previewZoom + 0.15, 0.55, 1.85); RefreshLivePreviewBitmap(); }, styleClass: "ghost", iconSize: 15, buttonSize: 30)
+                    }
+                })
+        };
+
+        var paperFrame = new Border
+        {
+            Background = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(24),
+            Padding = new Thickness(3),
+            CornerRadius = new CornerRadius(3),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 8,
+                Blur = 24,
+                Color = Color.FromArgb(46, 15, 23, 42)
+            }),
+            Child = _previewImage
+        };
+
+        var deskScroll = new ScrollViewer
+        {
+            Margin = new Thickness(0, 8, 0, 0),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = paperFrame
+        };
+        deskScroll.Bind(BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(topBar, 0);
+        Grid.SetRow(deskScroll, 1);
+        root.Children.Add(topBar);
+        root.Children.Add(deskScroll);
+        return root;
     }
 
     // ─── Sync & Refresh ───
@@ -369,6 +425,27 @@ public class DutyRosterView : UserControl, IDisposable
         RebuildTeachersList();
         RebuildLocationsList();
         RebuildMatrixGrid();
+    }
+
+    private void ApplyDayButtonState(Button btn, VectorIcon icon, bool isClosed)
+    {
+        icon.IconKey = isClosed ? AppIconKey.Close : AppIconKey.Check;
+        btn[!BackgroundProperty] = this.GetResourceObservable(isClosed ? "CellClosedBgBrush" : "CellOpenBgBrush").ToBinding();
+        btn[!BorderBrushProperty] = this.GetResourceObservable(isClosed ? "DangerBrush" : "SuccessBrush").ToBinding();
+        btn[!ForegroundProperty] = this.GetResourceObservable(isClosed ? "CellClosedFgBrush" : "CellOpenFgBrush").ToBinding();
+        ToolTip.SetTip(btn, isClosed ? "Nöbete Kapalı (Tıklayarak aç)" : "Nöbete Açık (Tıklayarak kapat)");
+    }
+
+    private void ApplyFairnessState(ProgressBar bar, TextBlock label, int assignedCount, int targetCount)
+    {
+        int safeTarget = Math.Max(1, targetCount);
+        bar.Maximum = safeTarget;
+        bar.Value = assignedCount;
+        string fgKey = assignedCount == safeTarget
+            ? "SuccessBrush"
+            : (assignedCount == 0 ? "MutedTextBrush" : "WarningBrush");
+        bar[!ProgressBar.ForegroundProperty] = this.GetResourceObservable(fgKey).ToBinding();
+        label.Text = $"Atanan: {assignedCount} / {safeTarget}";
     }
 
     private void RebuildTeachersList()
@@ -387,93 +464,91 @@ public class DutyRosterView : UserControl, IDisposable
 
             var captured = t;
             int assignedCount = _result.Assignments.Count(a => a.TeacherId == t.Id);
-            int targetCount = Math.Max(1, t.WeeklyDuties);
 
-            var nameTb = new TextBox { Text = t.Name, Width = 165, FontWeight = FontWeight.SemiBold };
+            var nameTb = new TextBox { Text = t.Name, Width = 170, FontWeight = FontWeight.SemiBold };
             nameTb.TextChanged += (_, _) => { if (!string.IsNullOrWhiteSpace(nameTb.Text)) captured.Name = nameTb.Text.Trim(); };
             nameTb.LostFocus += (_, _) => { if (!string.IsNullOrWhiteSpace(nameTb.Text)) captured.Name = nameTb.Text.Trim(); };
 
-            var branchTb = new TextBox { Text = t.Branch, Width = 122, Watermark = "Branş" };
+            var branchTb = new TextBox { Text = t.Branch, Width = 128, Watermark = "Branş" };
             branchTb.TextChanged += (_, _) => captured.Branch = branchTb.Text?.Trim() ?? string.Empty;
             branchTb.LostFocus += (_, _) => captured.Branch = branchTb.Text?.Trim() ?? string.Empty;
 
-            var maxUp = new NumericUpDown { Minimum = 1, Maximum = 6, Value = Math.Clamp(t.WeeklyDuties, 1, 6), Width = 104, FormatString = "0" };
-            maxUp.ValueChanged += (_, _) =>
+            var bar = new ProgressBar { Minimum = 0, Width = 86, Height = 10 };
+            var fairnessLabel = new TextBlock { FontSize = 11, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
+            ApplyFairnessState(bar, fairnessLabel, assignedCount, Math.Max(1, captured.WeeklyDuties));
+
+            var fairnessStack = new StackPanel
             {
-                if (maxUp.Value.HasValue)
-                {
-                    captured.WeeklyDuties = (int)maxUp.Value.Value;
-                    RebuildTeachersList();
-                }
+                Spacing = 3,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { fairnessLabel, bar }
             };
 
+            var maxUp = new NumericUpDown { Minimum = 1, Maximum = 6, Value = Math.Clamp(t.WeeklyDuties, 1, 6), Width = 100, FormatString = "0" };
+            maxUp.ValueChanged += (_, _) =>
+            {
+                if (!maxUp.Value.HasValue) return;
+                captured.WeeklyDuties = (int)maxUp.Value.Value;
+                int currentAssigned = _result.Assignments.Count(a => a.TeacherId == captured.Id);
+                ApplyFairnessState(bar, fairnessLabel, currentAssigned, Math.Max(1, captured.WeeklyDuties));
+            };
+
+            var dayControls = new List<(Button Btn, VectorIcon Icon, int DayIdx)>(days);
             var dayButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
             for (int d = 0; d < days; d++)
             {
                 int dayIdx = d;
-                bool isClosed = captured.ClosedDays[dayIdx % 7];
+                var icon = AppIcons.Create(AppIconKey.Check, 11);
                 var dBtn = new Button
                 {
-                    Padding = new Thickness(8, 4),
+                    Padding = new Thickness(7, 4),
                     CornerRadius = new CornerRadius(6),
-                    Background = new SolidColorBrush(Color.Parse(isClosed ? "#FEE2E2" : "#DCFCE7")),
-                    BorderBrush = new SolidColorBrush(Color.Parse(isClosed ? "#FCA5A5" : "#86EFAC")),
-                    Foreground = new SolidColorBrush(Color.Parse(isClosed ? "#991B1B" : "#166534")),
-                    Content = new TextBlock { Text = isClosed ? $"{DayShorts[d]} ✕" : DayShorts[d], FontSize = 11.5, FontWeight = FontWeight.SemiBold }
+                    BorderThickness = new Thickness(1),
+                    Content = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 4,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            icon,
+                            new TextBlock { Text = DayShorts[d], FontSize = 11.5, FontWeight = FontWeight.SemiBold }
+                        }
+                    }
                 };
-                ToolTip.SetTip(dBtn, isClosed ? "Nöbete Kapalı (Tıklayarak aç)" : "Nöbete Açık (Tıklayarak kapat)");
+                ApplyDayButtonState(dBtn, icon, captured.ClosedDays[dayIdx % 7]);
                 dBtn.Click += (_, _) =>
                 {
-                    captured.ClosedDays[dayIdx % 7] = !captured.ClosedDays[dayIdx % 7];
-                    RebuildTeachersList();
+                    bool nextClosed = !captured.ClosedDays[dayIdx % 7];
+                    captured.ClosedDays[dayIdx % 7] = nextClosed;
+                    ApplyDayButtonState(dBtn, icon, nextClosed);
                 };
+                dayControls.Add((dBtn, icon, dayIdx));
                 dayButtons.Children.Add(dBtn);
             }
 
-            var toggleAllBtn = UiHelpers.MakeButton("Tüm Günleri Değiştir", null, () =>
+            var toggleAllBtn = UiHelpers.MakeButton("Tümünü Değiştir", "compact", () =>
             {
                 bool anyOpen = Enumerable.Range(0, days).Any(d => !captured.ClosedDays[d % 7]);
-                for (int d = 0; d < days; d++) captured.ClosedDays[d % 7] = anyOpen;
-                RebuildTeachersList();
+                for (int d = 0; d < days; d++)
+                    captured.ClosedDays[d % 7] = anyOpen;
+                foreach (var (btn, icon, dayIdx) in dayControls)
+                    ApplyDayButtonState(btn, icon, anyOpen);
             });
-            toggleAllBtn.FontSize = 11;
-            toggleAllBtn.Padding = new Thickness(8, 4);
-
-            // Visual fairness bar
-            var bar = new ProgressBar
-            {
-                Minimum = 0,
-                Maximum = targetCount,
-                Value = assignedCount,
-                Width = 82,
-                Height = 10,
-                Foreground = new SolidColorBrush(Color.Parse(assignedCount == targetCount ? "#16A34A" : (assignedCount == 0 ? "#94A3B8" : "#D97706")))
-            };
-
-            var fairnessStack = new StackPanel
-            {
-                Spacing = 2,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
-                {
-                    new TextBlock { Text = $"Atanan: {assignedCount} / {targetCount}", FontSize = 11, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center },
-                    bar
-                }
-            };
 
             var row = UiHelpers.MakeWrapRow(8, 4,
                 nameTb,
                 branchTb,
-                new TextBlock { Text = "Haftalık:", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+                new TextBlock { Text = "Haftalık:", Classes = { "muted" }, FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
                 maxUp,
                 dayButtons,
                 toggleAllBtn,
                 fairnessStack,
-                UiHelpers.MakeButton("Sil", "danger", () =>
+                UiHelpers.MakeIconButton(AppIconKey.Trash, "Sil", "danger compact", () =>
                 {
                     _dataset.Teachers.Remove(captured);
                     RebuildTeachersList();
-                }));
+                }, iconSize: 12));
 
             _teachersHost.Children.Add(new Border
             {
@@ -490,6 +565,9 @@ public class DutyRosterView : UserControl, IDisposable
         foreach (var loc in _dataset.Locations.ToList())
         {
             var lName = loc;
+            var icon = AppIcons.Create(AppIconKey.MapPin, 15);
+            icon[!VectorIcon.IconBrushProperty] = this.GetResourceObservable("AccentTextBrush").ToBinding();
+
             var card = new Border
             {
                 Classes = { "card" },
@@ -498,13 +576,23 @@ public class DutyRosterView : UserControl, IDisposable
                 {
                     Children =
                     {
-                        UiHelpers.MakeButton("Sil", "danger", () =>
+                        UiHelpers.MakeIconButton(AppIconKey.Trash, "Sil", "danger compact", () =>
                         {
                             _dataset.Locations.Remove(lName);
                             RebuildLocationsList();
                             RebuildMatrixGrid();
-                        }).Also(b => DockPanel.SetDock(b, Dock.Right)),
-                        new TextBlock { Text = "📍 " + lName, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
+                        }, iconSize: 12).Also(b => DockPanel.SetDock(b, Dock.Right)),
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 8,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Children =
+                            {
+                                icon,
+                                new TextBlock { Text = lName, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
+                            }
+                        }
                     }
                 }
             };
@@ -523,7 +611,7 @@ public class DutyRosterView : UserControl, IDisposable
 
         _matrixGrid.ColumnDefinitions.Add(new ColumnDefinition(158, GridUnitType.Pixel));
         for (int d = 0; d < days; d++)
-            _matrixGrid.ColumnDefinitions.Add(new ColumnDefinition(180, GridUnitType.Pixel));
+            _matrixGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 165 });
 
         _matrixGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         for (int r = 0; r < _dataset.Locations.Count; r++)
@@ -532,10 +620,13 @@ public class DutyRosterView : UserControl, IDisposable
         var corner = new Border
         {
             Padding = new Thickness(8),
-            Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
-            CornerRadius = new CornerRadius(6, 0, 0, 0),
-            Child = new TextBlock { Text = "Nöbet Bölgesi", Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center }
+            CornerRadius = new CornerRadius(7, 0, 0, 0),
+            BorderThickness = new Thickness(0, 0, 1, 1),
+            Child = new TextBlock { Text = "Nöbet Bölgesi", FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center }
+                .Also(tb => tb[!TextBlock.ForegroundProperty] = this.GetResourceObservable("TableHeaderFgBrush").ToBinding())
         };
+        corner[!Border.BackgroundProperty] = this.GetResourceObservable("TableHeaderBgBrush").ToBinding();
+        corner[!Border.BorderBrushProperty] = this.GetResourceObservable("CellBorderBrush").ToBinding();
         _matrixGrid.Children.Add(corner);
 
         for (int d = 0; d < days; d++)
@@ -543,11 +634,13 @@ public class DutyRosterView : UserControl, IDisposable
             var hdr = new Border
             {
                 Padding = new Thickness(8),
-                Background = new SolidColorBrush(Color.Parse("#1E3A8A")),
-                BorderBrush = Brushes.White,
-                BorderThickness = new Thickness(0.5, 0, 0, 0),
-                Child = new TextBlock { Text = DayNames[d % DayNames.Length], Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center }
+                CornerRadius = d == days - 1 ? new CornerRadius(0, 7, 0, 0) : new CornerRadius(0),
+                BorderThickness = new Thickness(0, 0, d == days - 1 ? 0 : 1, 1),
+                Child = new TextBlock { Text = DayNames[d % DayNames.Length], FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center }
+                    .Also(tb => tb[!TextBlock.ForegroundProperty] = this.GetResourceObservable("TableHeaderFgBrush").ToBinding())
             };
+            hdr[!Border.BackgroundProperty] = this.GetResourceObservable("TableHeaderBgBrush").ToBinding();
+            hdr[!Border.BorderBrushProperty] = this.GetResourceObservable("CellBorderBrush").ToBinding();
             Grid.SetColumn(hdr, d + 1);
             _matrixGrid.Children.Add(hdr);
         }
@@ -557,13 +650,14 @@ public class DutyRosterView : UserControl, IDisposable
             var loc = _dataset.Locations[r];
             var lCard = new Border
             {
-                Padding = new Thickness(8),
-                Margin = new Thickness(0, 3, 2, 0),
+                Padding = new Thickness(10, 8),
+                Margin = new Thickness(0, 3, 3, 0),
+                CornerRadius = new CornerRadius(6),
                 BorderThickness = new Thickness(1),
                 Child = new TextBlock { Text = loc, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }
             };
             lCard.Bind(Border.BackgroundProperty, this.GetResourceObservable("SurfaceAltBrush"));
-            lCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+            lCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CellBorderBrush"));
             Grid.SetRow(lCard, r + 1);
             _matrixGrid.Children.Add(lCard);
 
@@ -573,66 +667,67 @@ public class DutyRosterView : UserControl, IDisposable
                 var assign = _result.Assignments.FirstOrDefault(a => a.Day == dayIdx && a.Location == loc);
                 bool isSel = _pendingCell is { } pc && pc.Day == dayIdx && pc.Loc == loc;
 
-                IBrush bg;
-                IBrush border;
-                Control inner;
-                if (assign is not null)
-                {
-                    string br = branchMap.GetValueOrDefault(assign.TeacherId, string.Empty);
-                    bg = new SolidColorBrush(Color.Parse("#EFF6FF"));
-                    border = new SolidColorBrush(Color.Parse(isSel ? "#2563EB" : "#93C5FD"));
-                    inner = new StackPanel
-                    {
-                        Spacing = 2,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Children =
-                        {
-                            new TextBlock
-                            {
-                                Text = assign.TeacherName,
-                                FontWeight = FontWeight.Bold,
-                                FontSize = 12.5,
-                                Foreground = new SolidColorBrush(Color.Parse("#0F172A")),
-                                TextTrimming = TextTrimming.CharacterEllipsis
-                            },
-                            new TextBlock
-                            {
-                                Text = string.IsNullOrWhiteSpace(br) ? "Görevli Öğretmen" : br,
-                                FontSize = 11,
-                                Foreground = new SolidColorBrush(Color.Parse("#475569")),
-                                TextTrimming = TextTrimming.CharacterEllipsis
-                            }
-                        }
-                    };
-                }
-                else
-                {
-                    bg = new SolidColorBrush(Color.Parse("#FEF2F2"));
-                    border = new SolidColorBrush(Color.Parse(isSel ? "#2563EB" : "#FCA5A5"));
-                    inner = new TextBlock
-                    {
-                        Text = "(Atanmadı)",
-                        FontSize = 11.5,
-                        Foreground = new SolidColorBrush(Color.Parse("#991B1B")),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                }
-
                 var cellBtn = new Button
                 {
                     Margin = new Thickness(3, 3, 0, 0),
-                    Padding = new Thickness(8, 5),
+                    Padding = new Thickness(10, 6),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     VerticalAlignment = VerticalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     CornerRadius = new CornerRadius(8),
-                    Background = bg,
-                    BorderBrush = border,
-                    BorderThickness = new Thickness(isSel ? 2.5 : 1),
-                    Content = inner
+                    BorderThickness = new Thickness(isSel ? 2.5 : 1)
                 };
+
+                Control inner;
+                if (assign is not null)
+                {
+                    string br = branchMap.GetValueOrDefault(assign.TeacherId, string.Empty);
+                    cellBtn[!BackgroundProperty] = this.GetResourceObservable(isSel ? "CellHighlightBgBrush" : "CellBgBrush").ToBinding();
+                    cellBtn[!BorderBrushProperty] = this.GetResourceObservable(isSel ? "AccentBrush" : "SelectedItemBorderBrush").ToBinding();
+
+                    var nameTb = new TextBlock
+                    {
+                        Text = assign.TeacherName,
+                        FontWeight = FontWeight.Bold,
+                        FontSize = 12.5,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    nameTb[!TextBlock.ForegroundProperty] = this.GetResourceObservable("PrimaryTextBrush").ToBinding();
+
+                    var brTb = new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(br) ? "Görevli Öğretmen" : br,
+                        FontSize = 11,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    brTb[!TextBlock.ForegroundProperty] = this.GetResourceObservable("MutedTextBrush").ToBinding();
+
+                    inner = new StackPanel
+                    {
+                        Spacing = 2,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children = { nameTb, brTb }
+                    };
+                }
+                else
+                {
+                    cellBtn[!BackgroundProperty] = this.GetResourceObservable("CellClosedBgBrush").ToBinding();
+                    cellBtn[!BorderBrushProperty] = this.GetResourceObservable(isSel ? "AccentBrush" : "DangerBrush").ToBinding();
+
+                    var emptyTb = new TextBlock
+                    {
+                        Text = "(Atanmadı)",
+                        FontSize = 11.5,
+                        FontWeight = FontWeight.SemiBold,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    emptyTb[!TextBlock.ForegroundProperty] = this.GetResourceObservable("CellClosedFgBrush").ToBinding();
+                    inner = emptyTb;
+                }
+
+                cellBtn.Content = inner;
                 cellBtn.Click += (_, _) => HandleMatrixCellClick(dayIdx, loc);
                 Grid.SetRow(cellBtn, r + 1);
                 Grid.SetColumn(cellBtn, d + 1);
@@ -646,11 +741,13 @@ public class DutyRosterView : UserControl, IDisposable
         if (_pendingCell is null)
         {
             _pendingCell = (day, loc);
+            UpdateSwapCancelBar();
             RebuildMatrixGrid();
             return;
         }
         var (d1, l1) = _pendingCell.Value;
         _pendingCell = null;
+        UpdateSwapCancelBar();
         if (d1 == day && l1 == loc)
         {
             RebuildMatrixGrid();
@@ -667,7 +764,7 @@ public class DutyRosterView : UserControl, IDisposable
     private void RefreshLivePreviewBitmap()
     {
         if (_disposed) return;
-        if (_tabs.SelectedIndex != 2 || !IsEffectivelyVisible)
+        if (_tabs.SelectedIndex != 3 || !IsEffectivelyVisible)
         {
             _previewDirty = true;
             return;
@@ -696,6 +793,7 @@ public class DutyRosterView : UserControl, IDisposable
         try
         {
             _pendingCell = null;
+            UpdateSwapCancelBar();
             var ds = _dataset;
             int seed = Environment.TickCount;
 
@@ -718,6 +816,7 @@ public class DutyRosterView : UserControl, IDisposable
     private void RunSolve()
     {
         _pendingCell = null;
+        UpdateSwapCancelBar();
         _result = DutyRosterSolver.Solve(_dataset, Environment.TickCount);
         ApplyResultUi();
     }
@@ -731,7 +830,7 @@ public class DutyRosterView : UserControl, IDisposable
     }
 
     private void SetStatusBanner(string msg, bool ok) =>
-        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, msg, ok ? StatusBannerKind.Success : StatusBannerKind.Error);
+        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, msg, ok ? StatusBannerKind.Success : StatusBannerKind.Error, _statusIcon);
 
     private void AddNewTeacher()
     {
@@ -869,8 +968,6 @@ public class DutyRosterView : UserControl, IDisposable
         RebuildTeachersList();
         SetStatusBanner($"{uniqueParsed.Count} öğretmen nöbet listesine aktarıldı.", true);
     }
-
-    private static readonly string[] NobetProjPatterns = { "*.nobetproj" };
 
     private async Task OpenProjectAsync()
     {

@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using OkulTorenStudio.App.Styling;
@@ -16,27 +17,28 @@ public static class FirstRunSetupDialog
         int step = 0;
 
         var workingSettings = settings.Clone();
-        var originalThemeIndex = settings.ThemeIndex;
+        workingSettings.ThemeIndex = ThemeManager.NormalizeThemeIndex(workingSettings.ThemeIndex);
+        var originalThemeIndex = workingSettings.ThemeIndex;
         bool initialAutostart = AutostartManager.IsEnabled();
 
         var dlg = new Window
         {
-            Title = "Okul Stüdyo — İlk Kurulum Sihirbazı",
-            Width = 760,
-            Height = 560,
-            MinWidth = 580,
-            MinHeight = 440,
+            Title = "Okul Stüdyo — İlk Kurulum",
+            Width = 780,
+            Height = 620,
+            MinWidth = 600,
+            MinHeight = 460,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = true
         };
-
-        dlg.Opened += (_, _) => UiHelpers.ClampToWorkingArea(dlg, 480, 380, 32);
+        dlg[!Window.BackgroundProperty] = dlg.GetResourceObservable("WindowBgBrush").ToBinding();
+        dlg.Opened += (_, _) => UiHelpers.ClampToWorkingArea(dlg, 520, 420, 32);
 
         // ─── Step Header Badges ───
         var stepBadges = new Border[3];
         var stepBadgeTexts = new TextBlock[3];
-        var stepTitles = new[] { "1. Modül Seçimi", "2. Okul & Tema", "3. Sistem & Güncelleme" };
-        var stepHeaderRow = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 10) };
+        var stepTitles = new[] { "1. Modül Seçimi", "2. Okul & Tema", "3. Başlangıç & Sistem" };
+        var stepHeaderRow = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
 
         for (int i = 0; i < 3; i++)
         {
@@ -51,7 +53,7 @@ public static class FirstRunSetupDialog
             var bdr = new Border
             {
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(8, 6),
+                Padding = new Thickness(10, 7),
                 Margin = new Thickness(i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0),
                 BorderThickness = new Thickness(1),
                 Child = tb
@@ -61,7 +63,7 @@ public static class FirstRunSetupDialog
             stepHeaderRow.Children.Add(bdr);
         }
 
-        // ─── Step 1 Controls: Module Selection ───
+        // ─── Step 1: Module Selection ───
         var moduleChecks = new Dictionary<AppModuleId, CheckBox>();
         var moduleCountLabel = new TextBlock { FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         var startupCombo = new ComboBox { MinWidth = 260 };
@@ -70,13 +72,13 @@ public static class FirstRunSetupDialog
         {
             var prevTag = (startupCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? workingSettings.StartupPage;
             startupCombo.Items.Clear();
-            startupCombo.Items.Add(new ComboBoxItem { Content = "🏠 Ana Menü (Tüm seçili modüller)", Tag = "Home" });
+            startupCombo.Items.Add(new ComboBoxItem { Content = "Ana Menü (Seçili tüm modüller)", Tag = "Home" });
             int selIdx = 0;
             int idx = 1;
             foreach (var mod in AppModuleCatalog.All)
             {
                 if (!AppModuleCatalog.IsEnabled(workingSettings, mod.Id)) continue;
-                startupCombo.Items.Add(new ComboBoxItem { Content = $"{mod.Title}", Tag = mod.Key });
+                startupCombo.Items.Add(new ComboBoxItem { Content = mod.Title, Tag = mod.Key });
                 if (string.Equals(mod.Key, prevTag, StringComparison.OrdinalIgnoreCase))
                     selIdx = idx;
                 idx++;
@@ -104,10 +106,10 @@ public static class FirstRunSetupDialog
         }
 
         var presetRow = UiHelpers.MakeWrapRow(6, 4,
-            UiHelpers.MakeButton("Tümü (11)", "primary", () => ApplyPresetAndSync("All")),
-            UiHelpers.MakeButton("Okul İdaresi (6)", null, () => ApplyPresetAndSync("Admin")),
-            UiHelpers.MakeButton("Konferans & Tören (5)", null, () => ApplyPresetAndSync("Auditorium")),
-            UiHelpers.MakeButton("Hafif Paket (5)", null, () => ApplyPresetAndSync("Essential")),
+            UiHelpers.MakeButton("Tümü (11)", "primary compact", () => ApplyPresetAndSync("All")),
+            UiHelpers.MakeButton("Okul İdaresi (6)", "compact", () => ApplyPresetAndSync("Admin")),
+            UiHelpers.MakeButton("Konferans & Tören (5)", "compact", () => ApplyPresetAndSync("Auditorium")),
+            UiHelpers.MakeButton("Hafif Paket (5)", "compact", () => ApplyPresetAndSync("Essential")),
             moduleCountLabel);
 
         var modGrid = new Grid
@@ -136,44 +138,46 @@ public static class FirstRunSetupDialog
             };
             moduleChecks[mod.Id] = chk;
 
-            var pill = new Border
+            var accent = Color.Parse(mod.ColorHex);
+            var iconTile = new Border
             {
-                Background = new SolidColorBrush(Color.Parse(mod.ColorHex)),
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(6, 2),
+                Width = 28,
+                Height = 28,
+                CornerRadius = new CornerRadius(7),
+                Background = new SolidColorBrush(Color.FromArgb(30, accent.R, accent.G, accent.B)),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = mod.Badge, Foreground = Brushes.White, FontSize = 10, FontWeight = FontWeight.Bold }
+                Child = AppIcons.Create(AppIcons.ForModule(mod.Id), 15, new SolidColorBrush(accent))
             };
 
-            var cardBody = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+            var cardBody = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*") };
             Grid.SetColumn(chk, 0);
+            Grid.SetColumn(iconTile, 1);
+            iconTile.Margin = new Thickness(6, 0, 8, 0);
             var textCol = new StackPanel
             {
-                Spacing = 2,
-                Margin = new Thickness(6, 0, 6, 0),
+                Spacing = 1,
+                VerticalAlignment = VerticalAlignment.Center,
                 Children =
                 {
                     new TextBlock { Text = mod.Title, FontWeight = FontWeight.SemiBold, FontSize = 12.5 },
                     new TextBlock { Text = mod.ShortDescription, Classes = { "muted" }, FontSize = 11, TextWrapping = TextWrapping.Wrap }
                 }
             };
-            Grid.SetColumn(textCol, 1);
-            Grid.SetColumn(pill, 2);
+            Grid.SetColumn(textCol, 2);
             cardBody.Children.Add(chk);
+            cardBody.Children.Add(iconTile);
             cardBody.Children.Add(textCol);
-            cardBody.Children.Add(pill);
 
             var modCard = new Border
             {
-                Classes = { "card" },
-                Margin = new Thickness(4),
+                Classes = { "cardInteractive" },
+                Margin = new Thickness(col == 0 ? 0 : 4, row == 0 ? 0 : 4, col == 1 ? 0 : 4, 0),
                 Padding = new Thickness(10, 8),
-                Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
                 Child = cardBody
             };
             modCard.PointerPressed += (_, e) =>
             {
-                if (e.Source is not CheckBox)
+                if (!UiHelpers.IsInsideVisual<CheckBox>(e.Source, modCard) && e.GetCurrentPoint(modCard).Properties.IsLeftButtonPressed)
                     chk.IsChecked = !(chk.IsChecked == true);
             };
 
@@ -187,17 +191,11 @@ public static class FirstRunSetupDialog
             Spacing = 10,
             Children =
             {
+                new TextBlock { Text = "Hangi modüllerle çalışacaksınız?", Classes = { "h2" } },
                 new TextBlock
                 {
-                    Text = "Hangi modüllerle çalışmak istiyorsunuz?",
-                    FontSize = 15,
-                    FontWeight = FontWeight.Bold
-                },
-                new TextBlock
-                {
-                    Text = "Seçmediğiniz modüller Ana Menü ve sekme menülerinden gizlenir; ihtiyacınız oldukça Ayarlar'dan tek tıkla açıp kapatabilirsiniz.",
+                    Text = "Seçmediğiniz modüller gizlenerek arayüz sadeleşir. İhtiyacınız oldukça Ayarlar'dan tek tıkla açabilirsiniz.",
                     Classes = { "muted" },
-                    FontSize = 12,
                     TextWrapping = TextWrapping.Wrap
                 },
                 presetRow,
@@ -205,28 +203,25 @@ public static class FirstRunSetupDialog
             }
         };
 
-        // ─── Step 2 Controls: Optional School Info & Theme ───
+        // ─── Step 2: Optional School Info & Visual Theme Cards ───
         var schoolNameBox = new TextBox { Text = profile.SchoolName, Watermark = "Örn: Atatürk Anadolu Lisesi" };
         var provinceBox = new TextBox { Text = profile.Province, Watermark = "Örn: Ankara" };
         var districtBox = new TextBox { Text = profile.District, Watermark = "Örn: Çankaya" };
         var principalBox = new TextBox { Text = profile.PrincipalName, Watermark = "Örn: Ahmet Yılmaz" };
 
-        var themeCombo = new ComboBox { MinWidth = 280 };
-        for (int i = 0; i <= ThemeManager.MaxThemeIndex; i++)
-            themeCombo.Items.Add(ThemeManager.GetDisplayName((AppTheme)i));
-        themeCombo.SelectedIndex = Math.Clamp(workingSettings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
-        themeCombo.SelectionChanged += (_, _) =>
-        {
-            if (themeCombo.SelectedIndex >= 0)
+        var themePicker = SettingsView.BuildThemePicker(
+            (AppTheme)workingSettings.ThemeIndex,
+            theme =>
             {
-                workingSettings.ThemeIndex = themeCombo.SelectedIndex;
-                ThemeManager.ApplyTheme((AppTheme)themeCombo.SelectedIndex);
-            }
-        };
+                workingSettings.ThemeIndex = (int)theme;
+                ThemeManager.ApplyTheme(theme);
+            },
+            out _,
+            compact: true);
 
         var locGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
-        var provCol = MakeLabeled("İl:", provinceBox);
-        var distCol = MakeLabeled("İlçe:", districtBox);
+        var provCol = UiHelpers.MakeLabeled("İl", provinceBox);
+        var distCol = UiHelpers.MakeLabeled("İlçe", districtBox);
         Grid.SetColumn(provCol, 0);
         Grid.SetColumn(distCol, 2);
         locGrid.Children.Add(provCol);
@@ -237,31 +232,30 @@ public static class FirstRunSetupDialog
             Spacing = 10,
             Children =
             {
-                new TextBlock { Text = "Okul Bilgileri (İsteğe Bağlı) ve Görünüm", FontSize = 15, FontWeight = FontWeight.Bold },
+                new TextBlock { Text = "Okul Bilgileri (İsteğe Bağlı) ve Tema", Classes = { "h2" } },
                 new TextBlock
                 {
-                    Text = "Dilekçe, ders programı, kelebek sınav ve nöbet çıktılarında okul başlığının otomatik dolması için isterseniz şimdi girebilir veya boş bırakıp geçebilirsiniz.",
+                    Text = "Resmi çıktılarda başlıkların otomatik dolması için şimdi girebilir veya boş bırakabilirsiniz.",
                     Classes = { "muted" },
-                    FontSize = 12,
                     TextWrapping = TextWrapping.Wrap
                 },
-                MakeLabeled("Okul / Kurum Adı:", schoolNameBox),
+                UiHelpers.MakeLabeled("Okul / Kurum Adı", schoolNameBox),
                 locGrid,
-                MakeLabeled("Okul Müdürü Adı Soyadı:", principalBox),
-                new Separator { Margin = new Thickness(0, 6) },
-                MakeLabeled("Uygulama Teması (Anlık Önizlenir):", themeCombo)
+                UiHelpers.MakeLabeled("Okul Müdürü Adı Soyadı", principalBox),
+                new Separator { Margin = new Thickness(0, 4) },
+                themePicker
             }
         };
 
-        // ─── Step 3 Controls: System, Updates & Behavior ───
+        // ─── Step 3: System, Updates & Behavior ───
         var chkUpdates = new CheckBox
         {
-            Content = "Açılışta GitHub üzerinden yeni sürüm güncellemelerini sessizce kontrol et",
+            Content = "Açılışta yeni sürüm güncellemelerini sessizce kontrol et",
             IsChecked = workingSettings.CheckUpdatesOnStartup
         };
         var chkTray = new CheckBox
         {
-            Content = "Zil sistemi aktifken pencere kapatıldığında sistem tepsisinde arka planda çalışmaya devam et",
+            Content = "Zil aktifken pencere kapatıldığında sistem tepsisinde çalışmaya devam et",
             IsChecked = workingSettings.MinimizeToTrayWhenBellActive
         };
         var chkAutostart = new CheckBox
@@ -271,7 +265,7 @@ public static class FirstRunSetupDialog
         };
         var chkBounds = new CheckBox
         {
-            Content = "Pencere boyutunu hatırla ve sonraki açılışta aynı boyutta aç",
+            Content = "Pencere boyutunu hatırla",
             IsChecked = workingSettings.RememberWindowBounds
         };
 
@@ -282,15 +276,14 @@ public static class FirstRunSetupDialog
             Spacing = 12,
             Children =
             {
-                new TextBlock { Text = "Sistem, Güncelleme ve Başlangıç Tercihleri", FontSize = 15, FontWeight = FontWeight.Bold },
+                new TextBlock { Text = "Başlangıç ve Sistem Tercihleri", Classes = { "h2" } },
                 new TextBlock
                 {
-                    Text = "Uygulama içi güncelleme denetimi, arka plan zil çalışması ve başlangıç ekranını aşağıdan ayarlayabilirsiniz. Tüm ayarlara daha sonra '⚙ Ayarlar' sekmesinden ulaşabilirsiniz.",
+                    Text = "Bu ayarları istediğiniz zaman sağ üstteki Ayarlar butonundan değiştirebilirsiniz.",
                     Classes = { "muted" },
-                    FontSize = 12,
                     TextWrapping = TextWrapping.Wrap
                 },
-                MakeLabeled("Uygulama Açıldığında Başlangıç Ekranı:", startupCombo),
+                UiHelpers.MakeLabeled("Açılış Sayfası", startupCombo),
                 new Border
                 {
                     Classes = { "card" },
@@ -306,24 +299,15 @@ public static class FirstRunSetupDialog
 
         var stepHost = new ScrollViewer
         {
-            Margin = new Thickness(0, 4, 0, 10),
+            Margin = new Thickness(0, 4, 0, 12),
             Content = step1Panel
         };
 
         // ─── Footer Navigation ───
-        Button btnBack = UiHelpers.MakeButton("← Geri", null);
-        Button btnNext = UiHelpers.MakeButton("İleri →", "primary");
-        var btnSkip = UiHelpers.MakeButton("Hızlı Geç", null, () =>
-        {
-            AppModuleCatalog.ApplyPreset(workingSettings, "All");
-            CommitAll(useQuickSkip: true);
-        });
-        btnBack.Click += (_, _) => ShowStep(step - 1);
-        btnNext.Click += (_, _) =>
-        {
-            if (step < 2) ShowStep(step + 1);
-            else CommitAll(useQuickSkip: false);
-        };
+        var btnBack = UiHelpers.MakeIconButton(AppIconKey.ArrowLeft, "Geri", null, null, null, 14);
+        var btnNext = UiHelpers.MakeIconButton(AppIconKey.ArrowRight, "İleri", "primary", null, null, 14);
+        // Preserve existing customizations on quick skip instead of resetting to All
+        var btnSkip = UiHelpers.MakeButton("Şimdilik Geç", "ghost", () => CommitAll(useQuickSkip: true));
 
         void CommitAll(bool useQuickSkip)
         {
@@ -353,7 +337,6 @@ public static class FirstRunSetupDialog
                 }
             }
 
-            // Copy workingSettings back into caller's settings instance
             settings.ThemeIndex = workingSettings.ThemeIndex;
             settings.RoleFilter = workingSettings.RoleFilter;
             settings.EnabledModules = workingSettings.EnabledModules;
@@ -378,7 +361,16 @@ public static class FirstRunSetupDialog
                 _ => step3Panel
             };
             btnBack.IsVisible = step > 0;
-            btnNext.Content = step == 2 ? "✓ Kurulumu Tamamla" : "İleri →";
+            btnNext.Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    AppIcons.Create(step == 2 ? AppIconKey.Check : AppIconKey.ArrowRight, 14),
+                    new TextBlock { Text = step == 2 ? "Kurulumu Tamamla" : "İleri", VerticalAlignment = VerticalAlignment.Center }
+                }
+            };
             btnNext.Classes.Clear();
             btnNext.Classes.Add(step == 2 ? "success" : "primary");
 
@@ -386,13 +378,42 @@ public static class FirstRunSetupDialog
             {
                 bool active = i == step;
                 bool done = i < step;
-                stepBadges[i].Background = active
-                    ? new SolidColorBrush(Color.Parse("#2563EB"))
-                    : (done ? new SolidColorBrush(Color.Parse("#16A34A")) : Brushes.Transparent);
-                stepBadges[i].BorderBrush = new SolidColorBrush(Color.Parse(active ? "#2563EB" : (done ? "#16A34A" : "#64748B")));
-                stepBadgeTexts[i].Foreground = (active || done) ? Brushes.White : new SolidColorBrush(Color.Parse("#64748B"));
+                if (active)
+                {
+                    stepBadges[i][!Border.BackgroundProperty] = stepBadges[i].GetResourceObservable("AccentBrush").ToBinding();
+                    stepBadges[i][!Border.BorderBrushProperty] = stepBadges[i].GetResourceObservable("AccentBrush").ToBinding();
+                    stepBadgeTexts[i][!TextBlock.ForegroundProperty] = stepBadgeTexts[i].GetResourceObservable("TextOnAccentBrush").ToBinding();
+                }
+                else if (done)
+                {
+                    stepBadges[i][!Border.BackgroundProperty] = stepBadges[i].GetResourceObservable("SuccessSoftBrush").ToBinding();
+                    stepBadges[i][!Border.BorderBrushProperty] = stepBadges[i].GetResourceObservable("SuccessBrush").ToBinding();
+                    stepBadgeTexts[i][!TextBlock.ForegroundProperty] = stepBadgeTexts[i].GetResourceObservable("SuccessBrush").ToBinding();
+                }
+                else
+                {
+                    stepBadges[i].Background = Brushes.Transparent;
+                    stepBadges[i][!Border.BorderBrushProperty] = stepBadges[i].GetResourceObservable("CardBorderBrush").ToBinding();
+                    stepBadgeTexts[i][!TextBlock.ForegroundProperty] = stepBadgeTexts[i].GetResourceObservable("MutedTextBrush").ToBinding();
+                }
             }
         }
+
+        btnBack.Click += (_, _) => ShowStep(step - 1);
+        btnNext.Click += (_, _) =>
+        {
+            if (step < 2) ShowStep(step + 1);
+            else CommitAll(useQuickSkip: false);
+        };
+
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                dlg.Close();
+            }
+        };
 
         RefreshModuleCheckboxesFromWorking();
         ShowStep(0);
@@ -416,21 +437,11 @@ public static class FirstRunSetupDialog
         dlg.Closing += (_, _) =>
         {
             if (!completed)
-                ThemeManager.ApplyTheme((AppTheme)Math.Clamp(originalThemeIndex, 0, ThemeManager.MaxThemeIndex));
+                ThemeManager.ApplyTheme((AppTheme)ThemeManager.NormalizeThemeIndex(originalThemeIndex));
         };
 
         dlg.Content = rootGrid;
         await dlg.ShowDialog(owner);
         return completed;
     }
-
-    private static StackPanel MakeLabeled(string label, Control input) => new()
-    {
-        Spacing = 4,
-        Children =
-        {
-            new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeight.SemiBold },
-            input
-        }
-    };
 }

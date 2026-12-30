@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.IO;
 using OkulTorenStudio.Core.Photo;
 using SkiaSharp;
@@ -22,26 +23,29 @@ public class PhotoEditorView : UserControl, IDisposable
     private string _fileName = "duzenlenen_foto";
     private readonly PhotoAdjustments _adj = new();
 
-    private readonly Image _preview = new() { Stretch = Stretch.Uniform };
+    private readonly Border _fileInfoPill;
+    private readonly TextBlock _fileInfoText = new() { FontSize = 11.5, Classes = { "muted" }, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 260 };
+    private readonly Border _statusBanner;
+    private readonly VectorIcon _statusIcon;
+    private readonly TextBlock _statusText;
+    private readonly Button _btnReset;
+    private readonly Button _btnSendDesign;
+    private readonly Button _btnSavePng;
+    private readonly ScrollViewer _controlsScroll;
+    private readonly Border _emptyStateHost;
+
+    private readonly Image _preview = new() { Stretch = Stretch.Uniform, IsVisible = false };
     private readonly Slider _sBright, _sContrast, _sSat, _sWarmth, _sTol;
     private readonly CheckBox _chkGray, _chkSepia, _chkBg;
 
     // Crop & Eyedropper controls
     private readonly ComboBox _cropRatioCombo = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly ToggleButton _btnCropSelect = new() { Content = "✂ Kırpma Alanı Seç" };
-    private readonly TextBlock _cropInfoLabel = new() { Text = "Kırpma: Tam Görsel", FontSize = 11, Classes = { "muted" } };
-    private readonly ToggleButton _btnPickColor = new() { Content = "💧 Görselden Renk Seç" };
-    private readonly Border _pickedSwatch = new()
-    {
-        Width = 28,
-        Height = 24,
-        CornerRadius = new CornerRadius(5),
-        BorderBrush = new SolidColorBrush(Color.Parse("#CBD5E1")),
-        BorderThickness = new Thickness(1),
-        Background = Brushes.White
-    };
-    private readonly TextBox _pickedHexBox = new() { Text = "#FFFFFF", IsReadOnly = true, Width = 88, FontSize = 11.5 };
-    private readonly TextBlock _bgKeyModeLabel = new() { Text = "Arka Plan Anahtarı: Köşe Ortalaması", FontSize = 11, Classes = { "muted" } };
+    private readonly ToggleButton _btnCropSelect;
+    private readonly TextBlock _cropInfoLabel = new() { Text = "Kırpma: Tam Görsel", FontSize = 11.5, Classes = { "muted" } };
+    private readonly ToggleButton _btnPickColor;
+    private readonly Border _pickedSwatch;
+    private readonly TextBox _pickedHexBox = new() { Text = "#FFFFFF", IsReadOnly = true, Width = 92, FontSize = 12 };
+    private readonly TextBlock _bgKeyModeLabel = new() { Text = "Arka Plan Anahtarı: Köşe Ortalaması", FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap };
 
     private bool _syncing;
     private bool _draggingCrop;
@@ -51,42 +55,131 @@ public class PhotoEditorView : UserControl, IDisposable
 
     public PhotoEditorView()
     {
-        var root = new DockPanel { Margin = new Thickness(14, 10, 14, 14) };
+        _pickedSwatch = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Background = Brushes.White,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _pickedSwatch[!Border.BorderBrushProperty] = _pickedSwatch.GetResourceObservable("CardBorderBrush").ToBinding();
 
-        var rightBtns = UiHelpers.MakeWrapRow(6, 4,
-            UiHelpers.MakeButton("Aktif Tasarıma Ekle", "success", () =>
+        _btnCropSelect = new ToggleButton
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Content = new StackPanel
             {
-                if (_source is null) return;
-                using var full = ImageProcessor.ApplyAdjustments(_source, _adj);
-                SendPhotoToActiveDesign?.Invoke(ImageProcessor.EncodePng(full), _fileName);
-            }),
-            UiHelpers.MakeButton("PNG Kaydet", "primary", () => _ = SavePngAsync()));
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                Children =
+                {
+                    AppIcons.Create(AppIconKey.Crop, 14),
+                    new TextBlock { Text = "Alan Seç", VerticalAlignment = VerticalAlignment.Center }
+                }
+            }
+        };
 
-        var leftBtns = UiHelpers.MakeWrapRow(8, 4,
-            new TextBlock { Text = "Fotoğraf Editörü", FontSize = 16, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center },
-            UiHelpers.MakeButton("Fotoğraf Aç...", "primary", () => _ = OpenPhotoAsync()),
-            UiHelpers.MakeButton("Sıfırla", null, ResetAll));
+        _btnPickColor = new ToggleButton
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    AppIcons.Create(AppIconKey.Pipette, 14),
+                    new TextBlock { Text = "Görselden Renk Seç", VerticalAlignment = VerticalAlignment.Center }
+                }
+            }
+        };
 
-        var topBar = UiHelpers.CreateToolbar(UiHelpers.CreateResponsiveBar(leftBtns, rightBtns));
-        topBar.Margin = new Thickness(0, 0, 0, 10);
-        DockPanel.SetDock(topBar, Dock.Top);
-        root.Children.Add(topBar);
+        // ─── Single-row Header Bar ───
+        var headerIcon = AppIcons.Create(AppIconKey.Photo, 18);
+        headerIcon[!VectorIcon.IconBrushProperty] = headerIcon.GetResourceObservable("AccentTextBrush").ToBinding();
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("330,*") };
+        _fileInfoPill = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(9, 3),
+            BorderThickness = new Thickness(1),
+            IsVisible = false,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _fileInfoText
+        };
+        _fileInfoPill[!Border.BackgroundProperty] = _fileInfoPill.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        _fileInfoPill[!Border.BorderBrushProperty] = _fileInfoPill.GetResourceObservable("CardBorderBrush").ToBinding();
 
+        var headerLeft = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                headerIcon,
+                new TextBlock { Text = "Fotoğraf Editörü", Classes = { "h2" }, VerticalAlignment = VerticalAlignment.Center },
+                _fileInfoPill
+            }
+        };
+
+        _btnReset = UiHelpers.MakeIconButton(AppIconKey.Refresh, "Sıfırla", null, ResetAll, "Tüm düzenlemeleri sıfırla");
+        _btnSendDesign = UiHelpers.MakeIconButton(AppIconKey.ExternalLink, "Tasarıma Ekle", "success", () =>
+        {
+            if (_source is null) return;
+            using var full = ImageProcessor.ApplyAdjustments(_source, _adj);
+            SendPhotoToActiveDesign?.Invoke(ImageProcessor.EncodePng(full), _fileName);
+            ShowStatus("Fotoğraf aktif sunum/afiş tasarımına gönderildi.", StatusBannerKind.Success);
+        }, "Düzenlenmiş fotoğrafı aktif tasarıma ekle");
+        _btnSavePng = UiHelpers.MakeIconButton(AppIconKey.Save, "PNG Kaydet", "primary", () => _ = SavePngAsync(), "Tam çözünürlüklü PNG olarak kaydet");
+
+        var headerRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                UiHelpers.MakeIconButton(AppIconKey.FolderOpen, "Fotoğraf Aç", "primary", () => _ = OpenPhotoAsync(), "Bilgisayardan fotoğraf seç"),
+                _btnReset,
+                _btnSendDesign,
+                _btnSavePng
+            }
+        };
+
+        var headerBar = UiHelpers.CreateModuleHeaderBar(headerLeft, null, headerRight);
+
+        (_statusBanner, _statusIcon, _statusText) = UiHelpers.CreateStatusBanner();
+        _statusBanner.Margin = new Thickness(0, 8, 0, 0);
+        _statusBanner.IsVisible = false;
+
+        // ─── Left Tools Panel ───
         var ctrl = new StackPanel { Spacing = 8 };
-        ctrl.Children.Add(UiHelpers.SectionTitle("IŞIK VE RENK"));
-        _sBright = MakeSlider(ctrl, "Parlaklık", -100, 100, 0);
-        _sContrast = MakeSlider(ctrl, "Kontrast", -100, 100, 0);
-        _sSat = MakeSlider(ctrl, "Doygunluk", -100, 100, 0);
-        _sWarmth = MakeSlider(ctrl, "Sıcaklık", -100, 100, 0);
+        ctrl.Children.Add(UiHelpers.SectionTitle("Işık ve Renk"));
+        _sBright = MakeSlider(ctrl, "Parlaklık", -100, 100, 0, signed: true);
+        _sContrast = MakeSlider(ctrl, "Kontrast", -100, 100, 0, signed: true);
+        _sSat = MakeSlider(ctrl, "Doygunluk", -100, 100, 0, signed: true);
+        _sWarmth = MakeSlider(ctrl, "Sıcaklık", -100, 100, 0, signed: true);
 
         ctrl.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        ctrl.Children.Add(UiHelpers.SectionTitle("KIRPMA (CROP) VE DÖNDÜRME"));
-        var rotRow = new UniformGrid { Columns = 3 };
-        rotRow.Children.Add(UiHelpers.MakeButton("↻ 90°", null, () => { _adj.RotationDegrees = (_adj.RotationDegrees + 90) % 360; ResetCropOnly(); }));
-        rotRow.Children.Add(UiHelpers.MakeButton("⇆ Yatay", null, () => { _adj.FlipHorizontal = !_adj.FlipHorizontal; UpdatePreview(); }));
-        rotRow.Children.Add(UiHelpers.MakeButton("⇅ Dikey", null, () => { _adj.FlipVertical = !_adj.FlipVertical; UpdatePreview(); }));
+        ctrl.Children.Add(UiHelpers.SectionTitle("Kırpma ve Döndürme"));
+        var rotRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,*,6,*") };
+        var bRot = UiHelpers.MakeIconButton(AppIconKey.RotateCw, "90°", "compact", () => { _adj.RotationDegrees = (_adj.RotationDegrees + 90) % 360; ResetCropOnly(); }, "Saat yönünde 90° döndür", 13);
+        bRot.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var bFlipH = UiHelpers.MakeIconButton(AppIconKey.FlipHorizontal, "Yatay", "compact", () => { _adj.FlipHorizontal = !_adj.FlipHorizontal; UpdatePreview(); }, "Yatay çevir", 13);
+        bFlipH.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var bFlipV = UiHelpers.MakeIconButton(AppIconKey.FlipVertical, "Dikey", "compact", () => { _adj.FlipVertical = !_adj.FlipVertical; UpdatePreview(); }, "Dikey çevir", 13);
+        bFlipV.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Grid.SetColumn(bRot, 0);
+        Grid.SetColumn(bFlipH, 2);
+        Grid.SetColumn(bFlipV, 4);
+        rotRow.Children.Add(bRot);
+        rotRow.Children.Add(bFlipH);
+        rotRow.Children.Add(bFlipV);
         ctrl.Children.Add(rotRow);
 
         _cropRatioCombo.ItemsSource = new[] { "Serbest Kırpma", "1:1 (Kare)", "4:3", "16:9", "3:4 (Vesikalık / Dikey)" };
@@ -111,14 +204,18 @@ public class PhotoEditorView : UserControl, IDisposable
             UpdatePreview();
         };
 
-        var cropBtns = new UniformGrid { Columns = 2 };
+        var cropBtns = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,*") };
+        var bResetCrop = UiHelpers.MakeButton("Kırpmayı Sıfırla", "compact", ResetCropOnly);
+        bResetCrop.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Grid.SetColumn(_btnCropSelect, 0);
+        Grid.SetColumn(bResetCrop, 2);
         cropBtns.Children.Add(_btnCropSelect);
-        cropBtns.Children.Add(UiHelpers.MakeButton("Kırpmayı Sıfırla", null, ResetCropOnly));
+        cropBtns.Children.Add(bResetCrop);
         ctrl.Children.Add(cropBtns);
         ctrl.Children.Add(_cropInfoLabel);
 
         ctrl.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        ctrl.Children.Add(UiHelpers.SectionTitle("FİLTRE VE ARKA PLAN SİLME"));
+        ctrl.Children.Add(UiHelpers.SectionTitle("Filtre ve Arka Plan Silme"));
         _chkGray = new CheckBox { Content = "Siyah Beyaz (Grayscale)" };
         _chkSepia = new CheckBox { Content = "Sepya (Nostaljik)" };
         _chkGray.IsCheckedChanged += (_, _) => UpdatePreview();
@@ -129,11 +226,10 @@ public class PhotoEditorView : UserControl, IDisposable
         _chkBg = new CheckBox { Content = "Arka Planı Sil (Damalı Önizleme)" };
         _chkBg.IsCheckedChanged += (_, _) => UpdatePreview();
         ctrl.Children.Add(_chkBg);
-        _sTol = MakeSlider(ctrl, "Arka Plan Hassasiyeti", 10, 120, 36);
+        _sTol = MakeSlider(ctrl, "Arka Plan Hassasiyeti", 10, 120, 36, signed: false);
 
         ctrl.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        ctrl.Children.Add(UiHelpers.SectionTitle("DAMLALIK / RENK SEÇİCİ"));
-        _btnPickColor.HorizontalAlignment = HorizontalAlignment.Stretch;
+        ctrl.Children.Add(UiHelpers.SectionTitle("Damlalık / Renk Seçici"));
         _btnPickColor.IsCheckedChanged += (_, _) =>
         {
             if (_btnPickColor.IsChecked == true && _btnCropSelect.IsChecked == true)
@@ -145,17 +241,18 @@ public class PhotoEditorView : UserControl, IDisposable
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
                 _pickedSwatch,
                 _pickedHexBox,
-                UiHelpers.MakeButton("Kopyala", null, () => _ = CopyPickedHexAsync())
+                UiHelpers.MakeIconButton(AppIconKey.Copy, "Kopyala", "compact", () => _ = CopyPickedHexAsync(), "Renk kodunu panoya kopyala", 13)
             }
         };
         ctrl.Children.Add(pickRow);
 
-        var bgKeyBtns = new UniformGrid { Columns = 2 };
-        bgKeyBtns.Children.Add(UiHelpers.MakeButton("Arka Plan Rengi Yap", "primary", () =>
+        var bgKeyBtns = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,*") };
+        var bSetKey = UiHelpers.MakeButton("Arka Plan Yap", "primary compact", () =>
         {
             _adj.CustomBgKeyColorHex = _pickedHexBox.Text;
             _bgKeyModeLabel.Text = $"Arka Plan Anahtarı: {_pickedHexBox.Text}";
@@ -163,45 +260,155 @@ public class PhotoEditorView : UserControl, IDisposable
             _chkBg.IsChecked = true;
             _syncing = false;
             UpdatePreview();
-        }));
-        bgKeyBtns.Children.Add(UiHelpers.MakeButton("Köşe Ortalaması", null, () =>
+        });
+        bSetKey.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var bCornerKey = UiHelpers.MakeButton("Köşe Ortalaması", "compact", () =>
         {
             _adj.CustomBgKeyColorHex = null;
             _bgKeyModeLabel.Text = "Arka Plan Anahtarı: Köşe Ortalaması";
             UpdatePreview();
-        }));
+        });
+        bCornerKey.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Grid.SetColumn(bSetKey, 0);
+        Grid.SetColumn(bCornerKey, 2);
+        bgKeyBtns.Children.Add(bSetKey);
+        bgKeyBtns.Children.Add(bCornerKey);
         ctrl.Children.Add(bgKeyBtns);
         ctrl.Children.Add(_bgKeyModeLabel);
 
-        var leftCard = UiHelpers.CreateCard(new ScrollViewer { Content = ctrl }, 14);
-        Grid.SetColumn(leftCard, 0);
-        grid.Children.Add(leftCard);
+        _controlsScroll = new ScrollViewer
+        {
+            Padding = new Thickness(0, 0, 4, 0),
+            Content = ctrl
+        };
+        var leftCard = UiHelpers.CreateCard(_controlsScroll, 14);
+        leftCard.Margin = new Thickness(0);
 
+        // ─── Right Canvas / Empty State ───
         _preview.PointerPressed += OnPreviewPointerPressed;
         _preview.PointerMoved += OnPreviewPointerMoved;
         _preview.PointerReleased += OnPreviewPointerReleased;
 
+        _emptyStateHost = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = UiHelpers.MakeEmptyState(
+                AppIconKey.Photo,
+                "Düzenlemeye Başlayın",
+                "Işık, renk, kırpma veya arka plan temizleme yapmak için bilgisayardan bir fotoğraf açın.",
+                "Fotoğraf Aç",
+                () => _ = OpenPhotoAsync())
+        };
+
         var previewHost = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#F1F5F9")),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10),
-            Child = _preview
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12),
+            Child = new Grid
+            {
+                Children = { _emptyStateHost, _preview }
+            }
         };
-        var rightCard = UiHelpers.CreateCard(previewHost, 12);
-        Grid.SetColumn(rightCard, 1);
-        grid.Children.Add(rightCard);
+        previewHost[!Border.BackgroundProperty] = previewHost.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        previewHost[!Border.BorderBrushProperty] = previewHost.GetResourceObservable("CardBorderBrush").ToBinding();
 
+        var grid = new Grid
+        {
+            Margin = new Thickness(0, 8, 0, 0),
+            ColumnDefinitions = new ColumnDefinitions("336,6,*")
+        };
+        grid.ColumnDefinitions[0].MinWidth = 280;
+        grid.ColumnDefinitions[0].MaxWidth = 440;
+        var splitter = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
+
+        Grid.SetColumn(leftCard, 0);
+        Grid.SetColumn(splitter, 1);
+        Grid.SetColumn(previewHost, 2);
+        grid.Children.Add(leftCard);
+        grid.Children.Add(splitter);
+        grid.Children.Add(previewHost);
+
+        var root = new Grid
+        {
+            Margin = new Thickness(14, 10, 14, 14),
+            RowDefinitions = new RowDefinitions("Auto,Auto,*")
+        };
+        Grid.SetRow(headerBar, 0);
+        Grid.SetRow(_statusBanner, 1);
+        Grid.SetRow(grid, 2);
+        root.Children.Add(headerBar);
+        root.Children.Add(_statusBanner);
         root.Children.Add(grid);
+
         Content = root;
+        SyncLoadedState();
     }
 
-    private Slider MakeSlider(StackPanel host, string label, double min, double max, double val)
+    private void SyncLoadedState()
     {
-        host.Children.Add(new TextBlock { Text = label, FontSize = 11.5 });
-        var s = new Slider { Minimum = min, Maximum = max, Value = val };
-        s.PropertyChanged += (_, e) => { if (!_syncing && e.Property == Slider.ValueProperty) UpdatePreview(); };
-        host.Children.Add(s);
+        bool hasImage = _source is not null;
+        _btnReset.IsEnabled = hasImage;
+        _btnSendDesign.IsEnabled = hasImage;
+        _btnSavePng.IsEnabled = hasImage;
+        _controlsScroll.IsEnabled = hasImage;
+        _preview.IsVisible = hasImage;
+        _emptyStateHost.IsVisible = !hasImage;
+        _fileInfoPill.IsVisible = hasImage;
+    }
+
+    private void ShowStatus(string message, StatusBannerKind kind)
+    {
+        _statusBanner.IsVisible = true;
+        UiHelpers.ApplyStatusBanner(_statusBanner, _statusText, message, kind, _statusIcon);
+    }
+
+    private Slider MakeSlider(StackPanel host, string label, double min, double max, double defaultVal, bool signed)
+    {
+        string FormatVal(double v)
+        {
+            int iv = (int)Math.Round(v);
+            return signed && iv > 0 ? $"+{iv}" : $"{iv}";
+        }
+
+        var valText = new TextBlock
+        {
+            Text = FormatVal(defaultVal),
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        valText[!TextBlock.ForegroundProperty] = valText.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        var s = new Slider { Minimum = min, Maximum = max, Value = defaultVal };
+        var resetBtn = UiHelpers.MakeIconOnlyButton(AppIconKey.Refresh, $"{label} değerini sıfırla", () => s.Value = defaultVal, "ghost", 11, 20);
+
+        var header = new DockPanel
+        {
+            Children =
+            {
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 4,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { valText, resetBtn }
+                }.Also(sp => DockPanel.SetDock(sp, Dock.Right)),
+                new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center }
+            }
+        };
+
+        s.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == RangeBase.ValueProperty)
+            {
+                valText.Text = FormatVal(s.Value);
+                if (!_syncing) UpdatePreview();
+            }
+        };
+
+        host.Children.Add(new StackPanel { Spacing = 1, Children = { header, s } });
         return s;
     }
 
@@ -236,14 +443,21 @@ public class PhotoEditorView : UserControl, IDisposable
         var path = await UiHelpers.PickOpenFileAsync(this, "Fotoğraf Aç", ("Görseller", UiHelpers.ImagePatterns));
         if (string.IsNullOrEmpty(path)) return;
         var decoded = SKBitmap.Decode(path);
-        if (decoded is null) return;
+        if (decoded is null)
+        {
+            ShowStatus("Seçilen görsel dosyası okunamadı.", StatusBannerKind.Error);
+            return;
+        }
 
         _source?.Dispose();
         _previewSource?.Dispose();
         _source = decoded;
         _previewSource = ImageProcessor.CreatePreviewCopy(_source, 1200);
         _fileName = Path.GetFileNameWithoutExtension(path);
+        _fileInfoText.Text = $"{Path.GetFileName(path)} • {_source.Width}×{_source.Height}";
+        SyncLoadedState();
         ResetAll();
+        ShowStatus("Fotoğraf yüklendi. Soldaki araçlarla düzenleyebilirsiniz.", StatusBannerKind.Info);
     }
 
     private PhotoAdjustments CloneAdjustmentsForPreview(bool includeCrop) => new()
@@ -344,6 +558,7 @@ public class PhotoEditorView : UserControl, IDisposable
             var hex = $"#{c.Red:X2}{c.Green:X2}{c.Blue:X2}";
             _pickedHexBox.Text = hex;
             _pickedSwatch.Background = new SolidColorBrush(Color.FromRgb(c.Red, c.Green, c.Blue));
+            ShowStatus($"Renk seçildi: {hex}", StatusBannerKind.Info);
             return;
         }
 
@@ -419,7 +634,10 @@ public class PhotoEditorView : UserControl, IDisposable
     {
         var cb = TopLevel.GetTopLevel(this)?.Clipboard;
         if (cb is not null && !string.IsNullOrWhiteSpace(_pickedHexBox.Text))
+        {
             await cb.SetTextAsync(_pickedHexBox.Text);
+            ShowStatus($"Renk kodu panoya kopyalandı: {_pickedHexBox.Text}", StatusBannerKind.Success);
+        }
     }
 
     private async Task SavePngAsync()
@@ -435,8 +653,7 @@ public class PhotoEditorView : UserControl, IDisposable
             var bytes = ImageProcessor.EncodePng(fullOut);
             AtomicFileWriter.WriteWithTempFile(path, tmp => File.WriteAllBytes(tmp, bytes));
         });
-        if (TopLevel.GetTopLevel(this) is Window w)
-            await UiHelpers.ShowInfoAsync(w, "Kaydedildi", "Fotoğraf tam çözünürlüklü PNG olarak kaydedildi.");
+        ShowStatus($"PNG kaydedildi: {Path.GetFileName(path)}", StatusBannerKind.Success);
     }
 
     public void Dispose()

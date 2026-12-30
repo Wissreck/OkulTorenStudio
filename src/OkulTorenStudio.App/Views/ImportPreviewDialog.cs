@@ -1,8 +1,10 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.IO;
 
 namespace OkulTorenStudio.App.Views;
@@ -35,19 +37,46 @@ public static class ImportPreviewDialog
         {
             Title = title,
             Width = 580,
-            Height = 480,
+            Height = 490,
             MinWidth = 420,
             MinHeight = 360,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = true
         };
+        dlg[!Window.BackgroundProperty] = dlg.GetResourceObservable("WindowBgBrush").ToBinding();
+        dlg.Opened += (_, _) => UiHelpers.ClampToWorkingArea(dlg, 420, 340, 28);
 
-        var summaryTb = new TextBlock
+        var headerIcon = AppIcons.Create(AppIconKey.Upload, 18);
+        headerIcon[!VectorIcon.IconBrushProperty] = headerIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        var countText = new TextBlock { Text = $"{previewLines.Count} kayıt", FontSize = 11.5, FontWeight = FontWeight.SemiBold };
+        countText[!TextBlock.ForegroundProperty] = countText.GetResourceObservable("AccentTextBrush").ToBinding();
+        var countPill = new Border
         {
-            Text = summaryText,
-            FontWeight = FontWeight.Bold,
-            FontSize = 13.5,
-            TextWrapping = TextWrapping.Wrap
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 3),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = countText
+        };
+        countPill[!Border.BackgroundProperty] = countPill.GetResourceObservable("AccentSoftBrush").ToBinding();
+
+        var headerRow = new DockPanel
+        {
+            Children =
+            {
+                countPill.Also(p => DockPanel.SetDock(p, Dock.Right)),
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        headerIcon,
+                        new TextBlock { Text = summaryText, FontWeight = FontWeight.SemiBold, FontSize = 13.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }
+                    }
+                }
+            }
         };
 
         var previewStack = new StackPanel { Spacing = 4 };
@@ -75,11 +104,12 @@ public static class ImportPreviewDialog
         {
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 8),
+            Padding = new Thickness(12, 10),
+            Margin = new Thickness(0, 10, 0, 10),
             Child = new ScrollViewer { Content = previewStack }
         };
-        previewBox.Bind(Border.BackgroundProperty, dlg.GetResourceObservable("SurfaceAltBrush"));
-        previewBox.Bind(Border.BorderBrushProperty, dlg.GetResourceObservable("CardBorderBrush"));
+        previewBox[!Border.BackgroundProperty] = previewBox.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        previewBox[!Border.BorderBrushProperty] = previewBox.GetResourceObservable("CardBorderBrush").ToBinding();
 
         var defaultClsBox = new TextBox
         {
@@ -90,6 +120,7 @@ public static class ImportPreviewDialog
         var defaultClsPanel = new StackPanel
         {
             Spacing = 4,
+            Margin = new Thickness(0, 0, 0, 10),
             IsVisible = showDefaultClassInput,
             Children =
             {
@@ -112,8 +143,24 @@ public static class ImportPreviewDialog
             Children =
             {
                 UiHelpers.MakeButton("İptal", null, () => { action = ImportPreviewAction.Cancel; dlg.Close(); }),
-                UiHelpers.MakeButton("Mevcut Listeye Ekle", null, () => { action = ImportPreviewAction.Append; dlg.Close(); }),
-                UiHelpers.MakeButton("Mevcut Listeyi Değiştir", "primary", () => { action = ImportPreviewAction.Replace; dlg.Close(); })
+                UiHelpers.MakeIconButton(AppIconKey.Plus, "Mevcut Listeye Ekle", null, () => { action = ImportPreviewAction.Append; dlg.Close(); }, iconSize: 13),
+                UiHelpers.MakeIconButton(AppIconKey.Check, "Mevcut Listeyi Değiştir", "primary", () => { action = ImportPreviewAction.Replace; dlg.Close(); }, iconSize: 13)
+            }
+        };
+
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                action = ImportPreviewAction.Cancel;
+                dlg.Close();
+            }
+            else if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                action = ImportPreviewAction.Replace;
+                dlg.Close();
             }
         };
 
@@ -122,14 +169,12 @@ public static class ImportPreviewDialog
             Margin = new Thickness(18),
             RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto")
         };
-        Grid.SetRow(summaryTb, 0);
-        previewBox.Margin = new Thickness(0, 10, 0, 10);
+        Grid.SetRow(headerRow, 0);
         Grid.SetRow(previewBox, 1);
-        defaultClsPanel.Margin = new Thickness(0, 0, 0, 10);
         Grid.SetRow(defaultClsPanel, 2);
         Grid.SetRow(btnRow, 3);
 
-        grid.Children.Add(summaryTb);
+        grid.Children.Add(headerRow);
         grid.Children.Add(previewBox);
         grid.Children.Add(defaultClsPanel);
         grid.Children.Add(btnRow);
@@ -150,12 +195,14 @@ public static class ImportPreviewDialog
         {
             Title = "Toplu Şube Oluştur / Yapıştır",
             Width = 540,
-            Height = 460,
+            Height = 470,
             MinWidth = 420,
             MinHeight = 360,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = true
         };
+        dlg[!Window.BackgroundProperty] = dlg.GetResourceObservable("WindowBgBrush").ToBinding();
+        dlg.Opened += (_, _) => UiHelpers.ClampToWorkingArea(dlg, 420, 340, 28);
 
         var startUp = new NumericUpDown { Minimum = 1, Maximum = 12, Value = 9, Width = 108, FormatString = "0" };
         var endUp = new NumericUpDown { Minimum = 1, Maximum = 12, Value = 12, Width = 108, FormatString = "0" };
@@ -171,8 +218,21 @@ public static class ImportPreviewDialog
         {
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
-            FontWeight = FontWeight.SemiBold
+            FontWeight = FontWeight.Medium
         };
+        var countText = new TextBlock { FontSize = 11.5, FontWeight = FontWeight.SemiBold };
+        countText[!TextBlock.ForegroundProperty] = countText.GetResourceObservable("AccentTextBrush").ToBinding();
+        var countPill = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 3),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = countText
+        };
+        countPill[!Border.BackgroundProperty] = countPill.GetResourceObservable("AccentSoftBrush").ToBinding();
+
+        var btnAppend = UiHelpers.MakeIconButton(AppIconKey.Plus, "Mevcutlara Ekle", null, () => { action = ImportPreviewAction.Append; dlg.Close(); }, iconSize: 13);
+        var btnReplace = UiHelpers.MakeIconButton(AppIconKey.Check, "Şube Listesini Değiştir", "primary", () => { action = ImportPreviewAction.Replace; dlg.Close(); }, iconSize: 13);
 
         void RefreshPreview()
         {
@@ -213,9 +273,12 @@ public static class ImportPreviewDialog
             }
 
             generated = list;
+            countText.Text = $"{list.Count} şube";
             livePreviewTb.Text = list.Count == 0
                 ? "Henüz şube üretilmedi."
-                : $"{list.Count} şube: " + string.Join(", ", list);
+                : string.Join(", ", list);
+            btnAppend.IsEnabled = list.Count > 0;
+            btnReplace.IsEnabled = list.Count > 0;
         }
 
         startUp.ValueChanged += (_, _) => RefreshPreview();
@@ -224,20 +287,43 @@ public static class ImportPreviewDialog
         pasteBox.TextChanged += (_, _) => RefreshPreview();
         RefreshPreview();
 
+        var headerIcon = AppIcons.Create(AppIconKey.Users, 18);
+        headerIcon[!VectorIcon.IconBrushProperty] = headerIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+        var titleRow = new DockPanel
+        {
+            Margin = new Thickness(0, 0, 0, 10),
+            Children =
+            {
+                countPill.Also(p => DockPanel.SetDock(p, Dock.Right)),
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        headerIcon,
+                        new TextBlock { Text = "Hızlı Sınıf / Şube Matrisi", FontWeight = FontWeight.SemiBold, FontSize = 14, VerticalAlignment = VerticalAlignment.Center }
+                    }
+                }
+            }
+        };
+
         var genRow = UiHelpers.MakeWrapRow(10, 6,
-            UiHelpers.MakeLabeled("Başlangıç Sınıfı:", startUp),
-            UiHelpers.MakeLabeled("Bitiş Sınıfı:", endUp),
-            UiHelpers.MakeLabeled("Şube Harfleri:", secBox));
+            UiHelpers.MakeLabeled("Başlangıç Sınıfı", startUp),
+            UiHelpers.MakeLabeled("Bitiş Sınıfı", endUp),
+            UiHelpers.MakeLabeled("Şube Harfleri", secBox));
 
         var previewBorder = new Border
         {
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 8),
-            Child = new ScrollViewer { MaxHeight = 90, Content = livePreviewTb }
+            Padding = new Thickness(12, 9),
+            Margin = new Thickness(0, 8, 0, 10),
+            Child = new ScrollViewer { MaxHeight = 96, Content = livePreviewTb }
         };
-        previewBorder.Bind(Border.BackgroundProperty, dlg.GetResourceObservable("SurfaceAltBrush"));
-        previewBorder.Bind(Border.BorderBrushProperty, dlg.GetResourceObservable("CardBorderBrush"));
+        previewBorder[!Border.BackgroundProperty] = previewBorder.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        previewBorder[!Border.BorderBrushProperty] = previewBorder.GetResourceObservable("CardBorderBrush").ToBinding();
 
         var btnRow = new StackPanel
         {
@@ -247,27 +333,35 @@ public static class ImportPreviewDialog
             Children =
             {
                 UiHelpers.MakeButton("İptal", null, () => { action = ImportPreviewAction.Cancel; dlg.Close(); }),
-                UiHelpers.MakeButton("Mevcutlara Ekle", null, () => { action = ImportPreviewAction.Append; dlg.Close(); }),
-                UiHelpers.MakeButton("Şube Listesini Değiştir", "primary", () => { action = ImportPreviewAction.Replace; dlg.Close(); })
+                btnAppend,
+                btnReplace
             }
         };
 
-        var titleTb = new TextBlock { Text = "Hızlı Sınıf / Şube Matrisi", FontWeight = FontWeight.Bold, FontSize = 13.5, Margin = new Thickness(0, 0, 0, 8) };
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                action = ImportPreviewAction.Cancel;
+                dlg.Close();
+            }
+        };
+
         var pasteLbl = new TextBlock { Text = "Veya Liste Yapıştır (doluysa üstteki matris yerine kullanılır):", FontSize = 12, Classes = { "muted" }, Margin = new Thickness(0, 8, 0, 4) };
-        previewBorder.Margin = new Thickness(0, 8, 0, 10);
 
         var root = new Grid
         {
             Margin = new Thickness(18),
             RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto,Auto")
         };
-        Grid.SetRow(titleTb, 0);
+        Grid.SetRow(titleRow, 0);
         Grid.SetRow(genRow, 1);
         Grid.SetRow(pasteLbl, 2);
         Grid.SetRow(pasteBox, 3);
         Grid.SetRow(previewBorder, 4);
         Grid.SetRow(btnRow, 5);
-        root.Children.Add(titleTb);
+        root.Children.Add(titleRow);
         root.Children.Add(genRow);
         root.Children.Add(pasteLbl);
         root.Children.Add(pasteBox);

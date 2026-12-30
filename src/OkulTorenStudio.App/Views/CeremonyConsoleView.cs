@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using OkulTorenStudio.App.Styling;
 using OkulTorenStudio.Core.Audio;
 using OkulTorenStudio.Core.Ceremony;
 using OkulTorenStudio.Core.Config;
@@ -40,53 +41,62 @@ public class CeremonyConsoleView : UserControl, IDisposable
     private Bitmap? _previewBitmap;
 
     // Top controls
-    private readonly TextBox _rundownTitleBox = new() { MinWidth = 220, Watermark = "Tören adı..." };
-    private readonly ComboBox _screenCombo = new() { MinWidth = 240 };
+    private readonly TextBox _rundownTitleBox = new() { Width = 210, Watermark = "Tören adı..." };
+    private readonly ComboBox _screenCombo = new() { MinWidth = 220, MaxWidth = 305 };
     private readonly Button _btnStageToggle;
+    private readonly VectorIcon _stageToggleIcon = AppIcons.Create(AppIconKey.Play, 14);
+    private readonly TextBlock _stageToggleText = new() { Text = "Sahneyi Başlat", VerticalAlignment = VerticalAlignment.Center };
 
-    // Left column (Cue List & Navigation)
-    private readonly ListBox _cueListBox = new();
+    // Left column (Cue List, Go Controls & Overrides)
+    private readonly TextBlock _cueCountLbl = new() { FontSize = 11.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly ListBox _cueListBox = new() { ClipToBounds = true };
     private readonly Border _slideDeckBox;
-    private readonly TextBlock _slidePosLabel = new() { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _slidePosLabel = new() { FontWeight = FontWeight.SemiBold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox _slideJumpCombo = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-
-    // Center column (Preview, Clock, Stage Overrides, Video, KJ)
-    private readonly Border _onAirPill;
-    private readonly TextBlock _onAirPillText = new() { Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11 };
-    private readonly TextBlock _liveClockLbl = new() { FontSize = 14, FontWeight = FontWeight.Bold };
-    private readonly TextBlock _elapsedLbl = new() { FontSize = 14, FontWeight = FontWeight.ExtraBold };
-    private readonly Image _livePreviewImg = new() { Stretch = Stretch.Uniform };
-    private readonly TextBlock _nextCueLabel = new() { Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap };
 
     private readonly Button _btnBlackout;
     private readonly Button _btnWhiteout;
+    private readonly Border _stageNoticeBanner;
+    private readonly VectorIcon _stageNoticeIcon;
+    private readonly TextBlock _stageNoticeText;
     private readonly Border _silenceBanner;
-    private readonly TextBlock _silenceLbl = new() { FontWeight = FontWeight.Bold, FontSize = 12 };
-    private readonly ProgressBar _silenceProgress = new() { Minimum = 0, Maximum = 100, Height = 12 };
+    private readonly TextBlock _silenceLbl = new() { FontWeight = FontWeight.Bold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+    private readonly ProgressBar _silenceProgress = new() { Minimum = 0, Maximum = 100, Height = 10 };
+
+    // Right column (Monitor, Contextual Video, 2-Tab Operator Panel)
+    private readonly Border _onAirPill;
+    private readonly VectorIcon _onAirDot = AppIcons.Create(AppIconKey.Dot, 10, Brushes.White);
+    private readonly TextBlock _onAirPillText = new() { Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _liveClockLbl = new() { FontSize = 13.5, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _elapsedLbl = new() { FontSize = 13.5, FontWeight = FontWeight.ExtraBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Image _livePreviewImg = new() { Stretch = Stretch.Uniform };
+    private readonly TextBlock _nextCueLabel = new() { Classes = { "muted" }, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
 
     private readonly Border _videoCard;
     private readonly Button _btnVideoPlayPause;
-    private readonly Slider _videoSeekSlider = new() { Minimum = 0, Maximum = 100, Value = 0 };
-    private readonly TextBlock _videoTimeLabel = new() { Text = "00:00 / 00:00", FontSize = 11, Classes = { "muted" } };
-    private readonly Slider _videoVolSlider = new() { Minimum = 0, Maximum = 100, Value = 90, Width = 100 };
+    private readonly Slider _videoSeekSlider = new() { Minimum = 0, Maximum = 100, Value = 0, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _videoTimeLabel = new() { Text = "00:00 / 00:00", FontSize = 11.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Slider _videoVolSlider = new() { Minimum = 0, Maximum = 100, Value = 90, Width = 92, VerticalAlignment = VerticalAlignment.Center };
 
     private readonly TextBox _kjTitleBox = new() { Watermark = "Konuşmacı adı veya başlık" };
     private readonly TextBox _kjSubBox = new() { Watermark = "Unvan / Görev / Bölüm" };
-    private readonly Button _btnKjToggle;
+    private Button _btnKjToggle = null!;
+    private readonly TextBlock _kjToggleText = new() { Text = "KJ Göster", VerticalAlignment = VerticalAlignment.Center };
 
-    // Right column (Prompter, Dual Mixer, Default Silence/Anthem)
-    private readonly TextBox _prompterBox = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 135, Watermark = "Sunucu ve sahne notları..." };
-    private readonly TextBlock _mixerBadge = new() { FontSize = 11, FontWeight = FontWeight.Bold };
+    private readonly TextBox _prompterBox = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 148, MaxHeight = 210, Watermark = "Sunucu ve sahne notları..." };
+    private readonly TextBlock _mixerBadge = new() { FontSize = 11, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _mainAudioTitle = new() { Text = "Hazır", FontSize = 12, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-    private readonly TextBlock _mainAudioTimeLbl = new() { Text = "00:00", FontSize = 11, Classes = { "muted" } };
-    private readonly Slider _mainVolSlider = new() { Minimum = 0, Maximum = 100, Value = 90 };
+    private readonly TextBlock _mainAudioTimeLbl = new() { Text = "00:00", FontSize = 11, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Slider _mainVolSlider = new() { Minimum = 0, Maximum = 100, Value = 90, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _mainVolPctLbl = new() { Text = "%90", FontSize = 11, Classes = { "muted" }, MinWidth = 34, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _bgAudioTitle = new() { Text = "Kapalı", FontSize = 12, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-    private readonly Slider _bgVolSlider = new() { Minimum = 0, Maximum = 100, Value = 40 };
-    private readonly Button _btnDuck;
+    private readonly Slider _bgVolSlider = new() { Minimum = 0, Maximum = 100, Value = 40, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _bgVolPctLbl = new() { Text = "%40", FontSize = 11, Classes = { "muted" }, MinWidth = 34, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+    private Button _btnDuck = null!;
 
     private readonly TextBox _defSilenceBox = new() { Watermark = "Saygı duruşu / siren sesi..." };
     private readonly TextBox _defAnthemBox = new() { Watermark = "İstiklal Marşı ses dosyası..." };
-    private readonly NumericUpDown _defSilenceSecSpin = new() { Minimum = 5, Maximum = 600, Value = 60, Width = 112, FormatString = "0" };
+    private readonly NumericUpDown _defSilenceSecSpin = new() { Minimum = 5, Maximum = 600, Value = 60, Width = 108, FormatString = "0" };
 
     public CeremonyConsoleView(Func<List<SlideData>>? activeDesignSlidesProvider = null)
     {
@@ -94,93 +104,139 @@ public class CeremonyConsoleView : UserControl, IDisposable
         BellSoundSynthesizer.EnsureBuiltInSounds();
         _rundown = CeremonyRundown.CreatePreset("resmi_bayram", _profile);
 
-        var root = new DockPanel { Margin = new Thickness(12, 8, 12, 12) };
-
-        // 1. TOP TOOLBAR
-        var leftTop = UiHelpers.MakeWrapRow(8, 4);
-        leftTop.Children.Add(new TextBlock
+        var root = new Grid
         {
-            Text = "Tören & Sahne Masası",
-            FontSize = 15,
-            FontWeight = FontWeight.ExtraBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 4)
-        });
+            Margin = new Thickness(12, 8, 12, 10),
+            RowDefinitions = new RowDefinitions("Auto,*")
+        };
+
+        // 1. SINGLE-ROW MODULE HEADER BAR
+        var flowFlyout = new MenuFlyout();
+        flowFlyout.Items.Add(UiHelpers.MakeMenuItem("Paket Aç (.torenpak)...", () => _ = OpenPackageAsync(), AppIconKey.FolderOpen));
+        flowFlyout.Items.Add(UiHelpers.MakeMenuItem("Paket Kaydet (.torenpak)...", () => _ = SavePackageAsync(), AppIconKey.Save));
+        flowFlyout.Items.Add(new Separator());
+        flowFlyout.Items.Add(UiHelpers.MakeMenuItem("Resmî Bayram (29 Ekim / 23 Nisan / 19 Mayıs)", () => _ = LoadPresetWithConfirmAsync("resmi_bayram"), AppIconKey.Flag));
+        flowFlyout.Items.Add(UiHelpers.MakeMenuItem("10 Kasım Atatürk'ü Anma (120 sn)", () => _ = LoadPresetWithConfirmAsync("10_kasim"), AppIconKey.Clock));
+        flowFlyout.Items.Add(UiHelpers.MakeMenuItem("Konferans / Veli Bilgilendirme", () => _ = LoadPresetWithConfirmAsync("veli_konferans"), AppIconKey.Users));
+        flowFlyout.Items.Add(UiHelpers.MakeMenuItem("Boş Tören Akışı", () => _ = LoadPresetWithConfirmAsync("bos"), AppIconKey.FileText));
+
+        var headerIcon = AppIcons.Create(AppIconKey.Stage, 18);
+        headerIcon[!VectorIcon.IconBrushProperty] = headerIcon.GetResourceObservable("AccentTextBrush").ToBinding();
 
         _rundownTitleBox.Text = _rundown.Title;
         _rundownTitleBox.TextChanged += (_, _) => { if (!_syncing) _rundown.Title = _rundownTitleBox.Text ?? "Tören Akışı"; };
-        _rundownTitleBox.Margin = new Thickness(0, 0, 8, 4);
-        leftTop.Children.Add(_rundownTitleBox);
 
-        var btnPreset = UiHelpers.MakeButton("Şablon ▾");
-        btnPreset.Margin = new Thickness(0, 0, 6, 4);
-        var presetMenu = new ContextMenu();
-        presetMenu.ItemsSource = new Control[]
+        var headerLeft = new StackPanel
         {
-            UiHelpers.MakeMenuItem("Resmî Bayram (29 Ekim / 23 Nisan / 19 Mayıs)", () => _ = LoadPresetWithConfirmAsync("resmi_bayram")),
-            UiHelpers.MakeMenuItem("10 Kasım Atatürk'ü Anma (120 sn)", () => _ = LoadPresetWithConfirmAsync("10_kasim")),
-            UiHelpers.MakeMenuItem("Konferans / Veli Bilgilendirme", () => _ = LoadPresetWithConfirmAsync("veli_konferans")),
-            UiHelpers.MakeMenuItem("Boş Tören Akışı", () => _ = LoadPresetWithConfirmAsync("bos"))
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                headerIcon,
+                _rundownTitleBox,
+                UiHelpers.MakeDropdownButton(AppIconKey.FolderOpen, "Akış", flowFlyout, tooltip: "Paket aç/kaydet veya hazır tören şablonu yükle")
+            }
         };
-        btnPreset.Click += (_, _) => presetMenu.Open(btnPreset);
-        leftTop.Children.Add(btnPreset);
-        var btnOpenPkg = UiHelpers.MakeButton("Paket Aç (.torenpak)", null, () => _ = OpenPackageAsync());
-        btnOpenPkg.Margin = new Thickness(0, 0, 6, 4);
-        leftTop.Children.Add(btnOpenPkg);
-        var btnSavePkg = UiHelpers.MakeButton("Paket Kaydet (.torenpak)", "primary", () => _ = SavePackageAsync());
-        btnSavePkg.Margin = new Thickness(0, 0, 6, 4);
-        leftTop.Children.Add(btnSavePkg);
 
-        var rightTop = UiHelpers.MakeWrapRow(6, 4,
-            _screenCombo,
-            UiHelpers.MakeButton("🔄", null, RefreshScreens),
-            _btnStageToggle = UiHelpers.MakeButton("▶ Sahne Ekranını Başlat", "success", ToggleStageWindow));
+        _btnStageToggle = new Button
+        {
+            Classes = { "success" },
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _stageToggleIcon, _stageToggleText }
+            }
+        };
+        _btnStageToggle.Click += (_, _) => ToggleStageWindow();
 
-        var topBar = UiHelpers.CreateToolbar(UiHelpers.CreateResponsiveBar(leftTop, rightTop));
+        var headerRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                _screenCombo,
+                UiHelpers.MakeIconOnlyButton(AppIconKey.Refresh, "Ekranları yenile", RefreshScreens, styleClass: "ghost", iconSize: 15, buttonSize: 32),
+                _btnStageToggle
+            }
+        };
+
+        var topBar = UiHelpers.CreateModuleHeaderBar(headerLeft, null, headerRight);
         topBar.Margin = new Thickness(0, 0, 0, 8);
-        DockPanel.SetDock(topBar, Dock.Top);
+        Grid.SetRow(topBar, 0);
         root.Children.Add(topBar);
 
-        // 2. THREE-COLUMN WORKSPACE
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("268,*,310") };
+        // 2. TWO-FOCUS RESIZABLE WORKSPACE
+        var bodyGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions
+            {
+                new ColumnDefinition(420, GridUnitType.Pixel) { MinWidth = 340, MaxWidth = 540 },
+                new ColumnDefinition(6, GridUnitType.Pixel),
+                new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 460 }
+            }
+        };
 
-        // 2A. LEFT: CUE LIST
+        // 2A. LEFT FOCUS: CUE FLOW + GO + OVERRIDES
         var leftDock = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
 
-        var cueHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-        var btnAddCue = UiHelpers.MakeButton("+ Öğe Ekle ▾", "primary");
-        var addCueMenu = new ContextMenu();
-        addCueMenu.ItemsSource = new Control[]
-        {
-            UiHelpers.MakeMenuItem("Logo Bekleme Ekranı", () => AddQuickCue(CeremonyCueType.LogoHold)),
-            UiHelpers.MakeMenuItem("Saygı Duruşu & İstiklal Marşı", () => AddQuickCue(CeremonyCueType.MomentOfSilenceAndAnthem)),
-            UiHelpers.MakeMenuItem("Aktif Tasarımdan Slayt Ekle", InsertFromActiveDesign),
-            UiHelpers.MakeMenuItem("PPTX / .toren Dosyasından Slayt Ekle...", () => _ = ImportSlidesFileAsync()),
-            UiHelpers.MakeMenuItem("Video Ekle (MP4 / WEBM / MKV)...", () => _ = PickAndAddMediaCueAsync(isVideo: true)),
-            UiHelpers.MakeMenuItem("Ses / Fon Müziği Ekle (MP3 / WAV)...", () => _ = PickAndAddMediaCueAsync(isVideo: false)),
-            UiHelpers.MakeMenuItem("Ekran Karartma", () => AddQuickCue(CeremonyCueType.Blackout))
-        };
-        btnAddCue.Click += (_, _) => addCueMenu.Open(btnAddCue);
+        var addCueFlyout = new MenuFlyout();
+        addCueFlyout.Items.Add(UiHelpers.MakeMenuItem("Logo Bekleme Ekranı", () => AddQuickCue(CeremonyCueType.LogoHold), AppIconKey.LogoHold));
+        addCueFlyout.Items.Add(UiHelpers.MakeMenuItem("Saygı Duruşu & İstiklal Marşı", () => AddQuickCue(CeremonyCueType.MomentOfSilenceAndAnthem), AppIconKey.Flag));
+        addCueFlyout.Items.Add(UiHelpers.MakeMenuItem("Aktif Tasarımdan Slayt Ekle", InsertFromActiveDesign, AppIconKey.Presentation));
+        addCueFlyout.Items.Add(UiHelpers.MakeMenuItem("PPTX / .toren Dosyasından Slayt Ekle...", () => _ = ImportSlidesFileAsync(), AppIconKey.Upload));
+        addCueFlyout.Items.Add(UiHelpers.MakeMenuItem("Video Ekle (MP4 / WEBM / MKV)...", () => _ = PickAndAddMediaCueAsync(isVideo: true), AppIconKey.VideoDownload));
+        addCueFlyout.Items.Add(UiHelpers.MakeMenuItem("Ses / Fon Müziği Ekle (MP3 / WAV)...", () => _ = PickAndAddMediaCueAsync(isVideo: false), AppIconKey.Music));
+        addCueFlyout.Items.Add(UiHelpers.MakeMenuItem("Ekran Karartma", () => AddQuickCue(CeremonyCueType.Blackout), AppIconKey.Blackout));
+
+        var btnAddCue = UiHelpers.MakeDropdownButton(AppIconKey.Plus, "Öğe Ekle", addCueFlyout, "primary compact");
+        var cueHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         DockPanel.SetDock(btnAddCue, Dock.Right);
         cueHeader.Children.Add(btnAddCue);
-        cueHeader.Children.Add(UiHelpers.SectionTitle("SIRALI TÖREN AKIŞI"));
+        cueHeader.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { UiHelpers.SectionTitle("TÖREN AKIŞI"), _cueCountLbl }
+        });
         Grid.SetRow(cueHeader, 0);
         leftDock.Children.Add(cueHeader);
 
-        // Bottom controls in Left Column
-        var leftBottom = new StackPanel { Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
+        _cueListBox.SelectionChanged += (_, _) => OnCueSelectionChanged();
+        _cueListBox.DoubleTapped += (_, _) =>
+        {
+            if (_cueListBox.SelectedIndex >= 0) ActivateCueLive(_cueListBox.SelectedIndex);
+        };
+        Grid.SetRow(_cueListBox, 1);
+        leftDock.Children.Add(_cueListBox);
 
-        var editRow = new UniformGrid { Columns = 4 };
-        editRow.Children.Add(UiHelpers.MakeButton("↑", null, () => MoveSelectedCue(-1)));
-        editRow.Children.Add(UiHelpers.MakeButton("↓", null, () => MoveSelectedCue(+1)));
-        editRow.Children.Add(UiHelpers.MakeButton("Düzenle", null, () => _ = EditSelectedCueAsync()));
-        editRow.Children.Add(UiHelpers.MakeButton("Sil", "danger", DeleteSelectedCue));
+        var leftBottom = new StackPanel { Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
+
+        // Clean edit row with zero clipping
+        var editRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
+        var btnMoveUp = UiHelpers.MakeIconOnlyButton(AppIconKey.ArrowUp, "Seçili öğeyi yukarı taşı", () => MoveSelectedCue(-1), styleClass: "ghost", iconSize: 14, buttonSize: 30);
+        var btnMoveDown = UiHelpers.MakeIconOnlyButton(AppIconKey.ArrowDown, "Seçili öğeyi aşağı taşı", () => MoveSelectedCue(+1), styleClass: "ghost", iconSize: 14, buttonSize: 30);
+        var btnEditCue = UiHelpers.MakeIconButton(AppIconKey.Edit, "Düzenle", "compact", () => _ = EditSelectedCueAsync(), "Seçili öğeyi düzenle", 13);
+        var btnDelCue = UiHelpers.MakeIconButton(AppIconKey.Trash, "Sil", "danger compact", DeleteSelectedCue, "Seçili öğeyi akıştan sil", 13);
+        btnMoveDown.Margin = new Thickness(4, 0, 0, 0);
+        btnEditCue.Margin = new Thickness(6, 0, 6, 0);
+        btnEditCue.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Grid.SetColumn(btnMoveUp, 0);
+        Grid.SetColumn(btnMoveDown, 1);
+        Grid.SetColumn(btnEditCue, 2);
+        Grid.SetColumn(btnDelCue, 3);
+        editRow.Children.AddRange(new Control[] { btnMoveUp, btnMoveDown, btnEditCue, btnDelCue });
         leftBottom.Children.Add(editRow);
 
-        // Slide sub-deck box
+        // Contextual Slide Sub-deck Bar
         var slideNavRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        var btnPrevSlide = UiHelpers.MakeButton("◀ Slayt", null, () => StepSlide(-1));
-        var btnNextSlide = UiHelpers.MakeButton("Slayt ▶", null, () => StepSlide(+1));
+        var btnPrevSlide = UiHelpers.MakeIconButton(AppIconKey.ArrowLeft, "Önceki", "compact", () => StepSlide(-1), "Önceki slayt", 13);
+        var btnNextSlide = UiHelpers.MakeIconButton(AppIconKey.ArrowRight, "Sonraki", "compact", () => StepSlide(+1), "Sonraki slayt", 13);
         _slidePosLabel.HorizontalAlignment = HorizontalAlignment.Center;
         Grid.SetColumn(btnPrevSlide, 0);
         Grid.SetColumn(_slidePosLabel, 1);
@@ -202,50 +258,114 @@ public class CeremonyConsoleView : UserControl, IDisposable
             IsVisible = false,
             Child = new StackPanel { Spacing = 6, Children = { slideNavRow, _slideJumpCombo } }
         };
+        _slideDeckBox[!Border.BackgroundProperty] = this.GetResourceObservable("SurfaceAltBrush").ToBinding();
         _slideDeckBox[!Border.BorderBrushProperty] = this.GetResourceObservable("CardBorderBrush").ToBinding();
         leftBottom.Children.Add(_slideDeckBox);
 
+        // Primary Live Go Row
         var goRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-        var btnPrevCue = UiHelpers.MakeButton("◀ Önceki", null, () => StepCue(-1));
-        var btnNextCue = UiHelpers.MakeButton("▶ Sıradakine Geç (Canlı)", "primary", () => StepCue(+1));
+        var btnPrevCue = UiHelpers.MakeIconButton(AppIconKey.SkipPrev, "Önceki", null, () => StepCue(-1), "Önceki öğeye veya slayta geç (Sol / PageUp)", 14);
+        var btnNextCue = UiHelpers.MakeIconButton(AppIconKey.SkipNext, "Sıradakine Geç", "primary", () => StepCue(+1), "Sıradaki öğeyi veya slaytı canlıya al (Boşluk / Sağ / PageDown)", 15);
         btnPrevCue.Height = 40;
+        btnPrevCue.MinWidth = 104;
         btnNextCue.Height = 40;
-        btnNextCue.Margin = new Thickness(6, 0, 0, 0);
+        btnNextCue.Margin = new Thickness(8, 0, 0, 0);
+        btnNextCue.HorizontalAlignment = HorizontalAlignment.Stretch;
         Grid.SetColumn(btnPrevCue, 0);
         Grid.SetColumn(btnNextCue, 1);
         goRow.Children.Add(btnPrevCue);
         goRow.Children.Add(btnNextCue);
         leftBottom.Children.Add(goRow);
 
+        var divider = new Border { Height = 1, Margin = new Thickness(0, 2) };
+        divider[!Border.BackgroundProperty] = divider.GetResourceObservable("DividerBrush").ToBinding();
+        leftBottom.Children.Add(divider);
+
+        leftBottom.Children.Add(UiHelpers.SectionTitle("ANLIK SAHNE MÜDAHALE"));
+
+        // 2x2 Quick Override Grid
+        _btnBlackout = UiHelpers.MakeIconButton(AppIconKey.Blackout, "Karart (B)", "compact", () => ToggleBlackout(1), "Sahneyi siyaha al (B)", 13);
+        _btnWhiteout = UiHelpers.MakeIconButton(AppIconKey.Whiteout, "Beyaz (W)", "compact", () => ToggleBlackout(2), "Sahneyi beyaza al (W)", 13);
+        var btnHold = UiHelpers.MakeIconButton(AppIconKey.LogoHold, "Logo Bekleme (L)", "compact", ShowInstantLogoHold, "Logo bekleme ekranını göster (L)", 13);
+        var btnQuickSilence = UiHelpers.MakeIconButton(AppIconKey.Flag, "Saygı Duruşu & Marş", "secondary compact", StartInstantSilenceAndAnthem, "Hızlı Saygı Duruşu ve İstiklal Marşı başlat", 13);
+        _btnBlackout.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _btnWhiteout.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btnHold.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btnQuickSilence.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+        var overrideGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,8,*"),
+            RowDefinitions = new RowDefinitions("Auto,6,Auto")
+        };
+        Grid.SetRow(_btnBlackout, 0); Grid.SetColumn(_btnBlackout, 0);
+        Grid.SetRow(_btnWhiteout, 0); Grid.SetColumn(_btnWhiteout, 2);
+        Grid.SetRow(btnHold, 2); Grid.SetColumn(btnHold, 0);
+        Grid.SetRow(btnQuickSilence, 2); Grid.SetColumn(btnQuickSilence, 2);
+        overrideGrid.Children.AddRange(new Control[] { _btnBlackout, _btnWhiteout, btnHold, btnQuickSilence });
+        leftBottom.Children.Add(overrideGrid);
+
+        // Stage-closed warning notice (prevents silent no-op confusion)
+        var btnStartFromNotice = UiHelpers.MakeIconButton(AppIconKey.Play, "Sahneyi Başlat", "success compact", ToggleStageWindow, iconSize: 12);
+        (_stageNoticeBanner, _stageNoticeIcon, _stageNoticeText) = UiHelpers.CreateStatusBanner(btnStartFromNotice);
+        _stageNoticeBanner.IsVisible = false;
+        leftBottom.Children.Add(_stageNoticeBanner);
+
+        // Active Moment of Silence Banner
+        var silenceRow = new DockPanel();
+        var btnCancelSilence = UiHelpers.MakeIconButton(AppIconKey.Close, "İptal", "danger compact", () => _audio.CancelMomentOfSilence(), iconSize: 12);
+        DockPanel.SetDock(btnCancelSilence, Dock.Right);
+        silenceRow.Children.Add(btnCancelSilence);
+        silenceRow.Children.Add(_silenceLbl);
+
+        _silenceBanner = new Border
+        {
+            IsVisible = false,
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8),
+            Child = new StackPanel { Spacing = 6, Children = { silenceRow, _silenceProgress } }
+        };
+        _silenceBanner[!Border.BackgroundProperty] = this.GetResourceObservable("DangerSoftBrush").ToBinding();
+        _silenceBanner[!Border.BorderBrushProperty] = this.GetResourceObservable("DangerBrush").ToBinding();
+        leftBottom.Children.Add(_silenceBanner);
+
         Grid.SetRow(leftBottom, 2);
         leftDock.Children.Add(leftBottom);
 
-        _cueListBox.ClipToBounds = true;
-        _cueListBox.SelectionChanged += (_, _) => OnCueSelectionChanged();
-        _cueListBox.DoubleTapped += (_, _) =>
-        {
-            if (_cueListBox.SelectedIndex >= 0) ActivateCueLive(_cueListBox.SelectedIndex);
-        };
-        Grid.SetRow(_cueListBox, 1);
-        leftDock.Children.Add(_cueListBox);
-
         var leftCard = UiHelpers.CreateCard(leftDock, 12);
+        leftCard.Margin = new Thickness(0, 0, 2, 0);
         Grid.SetColumn(leftCard, 0);
-        grid.Children.Add(leftCard);
+        bodyGrid.Children.Add(leftCard);
 
-        // 2B. CENTER: LIVE STAGE MONITOR & CONTROLS
-        var centerStack = new StackPanel { Spacing = 8 };
+        var splitter = new GridSplitter { Width = 6, ResizeDirection = GridResizeDirection.Columns };
+        Grid.SetColumn(splitter, 1);
+        bodyGrid.Children.Add(splitter);
 
-        // Status & Timer header
-        _onAirPillText.Text = "HAZIRLIK MODU";
+        // 2B. RIGHT FOCUS: LIVE MONITOR + CONTEXTUAL VIDEO + 2-TAB OPERATOR PANEL
+        var rightGrid = new Grid
+        {
+            Margin = new Thickness(2, 0, 0, 0),
+            RowDefinitions = new RowDefinitions("*,Auto,Auto")
+        };
+
+        // Monitor Card
+        _onAirPillText.Text = "HAZIRLIK MODU (SAHNE KAPALI)";
         _onAirPill = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#64748B")),
             CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(10, 4),
+            Padding = new Thickness(9, 4),
+            HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
-            Child = _onAirPillText
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _onAirDot, _onAirPillText }
+            }
         };
+        _onAirPill.Background = new SolidColorBrush(Color.Parse("#475569"));
 
         var timerRow = new StackPanel
         {
@@ -257,11 +377,11 @@ public class CeremonyConsoleView : UserControl, IDisposable
                 _liveClockLbl,
                 new TextBlock { Text = "|", Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
                 _elapsedLbl,
-                UiHelpers.MakeButton("⏱", null, ToggleStopwatch),
-                UiHelpers.MakeButton("↺", null, ResetStopwatch)
+                UiHelpers.MakeIconOnlyButton(AppIconKey.Clock, "Kronometreyi başlat / duraklat", ToggleStopwatch, styleClass: "ghost", iconSize: 14, buttonSize: 28),
+                UiHelpers.MakeIconOnlyButton(AppIconKey.Refresh, "Kronometreyi sıfırla", ResetStopwatch, styleClass: "ghost", iconSize: 14, buttonSize: 28)
             }
         };
-        var monitorTopDock = new DockPanel();
+        var monitorTopDock = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         DockPanel.SetDock(timerRow, Dock.Right);
         monitorTopDock.Children.Add(timerRow);
         monitorTopDock.Children.Add(_onAirPill);
@@ -270,253 +390,94 @@ public class CeremonyConsoleView : UserControl, IDisposable
         {
             Background = Brushes.Black,
             CornerRadius = new CornerRadius(8),
-            Height = 300,
+            MinHeight = 185,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             ClipToBounds = true,
             Child = _livePreviewImg
         };
 
-        var monitorCard = UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 8,
-            Children = { monitorTopDock, previewFrame, _nextCueLabel }
-        }, 12);
-        centerStack.Children.Add(monitorCard);
+        _nextCueLabel.Margin = new Thickness(0, 6, 0, 0);
 
-        // Quick Stage Overrides
-        _btnBlackout = UiHelpers.MakeButton("■ Karart (B)", null, () => ToggleBlackout(1));
-        _btnWhiteout = UiHelpers.MakeButton("□ Beyaz (W)", null, () => ToggleBlackout(2));
-        var btnHold = UiHelpers.MakeButton("🏛 Logo Bekleme (L)", null, ShowInstantLogoHold);
-        var btnQuickSilence = UiHelpers.MakeButton("🇹🇷 Hızlı Saygı Duruşu & Marş", "primary", StartInstantSilenceAndAnthem);
+        var monitorLayout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        Grid.SetRow(monitorTopDock, 0);
+        Grid.SetRow(previewFrame, 1);
+        Grid.SetRow(_nextCueLabel, 2);
+        monitorLayout.Children.AddRange(new Control[] { monitorTopDock, previewFrame, _nextCueLabel });
 
-        var overrideGrid = new UniformGrid { Columns = 2 };
-        _btnBlackout.Margin = new Thickness(0, 0, 4, 4);
-        _btnWhiteout.Margin = new Thickness(4, 0, 0, 4);
-        btnHold.Margin = new Thickness(0, 4, 4, 0);
-        btnQuickSilence.Margin = new Thickness(4, 4, 0, 0);
-        overrideGrid.Children.Add(_btnBlackout);
-        overrideGrid.Children.Add(_btnWhiteout);
-        overrideGrid.Children.Add(btnHold);
-        overrideGrid.Children.Add(btnQuickSilence);
+        var monitorCard = UiHelpers.CreateCard(monitorLayout, 12);
+        monitorCard.Margin = new Thickness(0, 0, 0, 6);
+        Grid.SetRow(monitorCard, 0);
+        rightGrid.Children.Add(monitorCard);
 
-        var silenceRow = new DockPanel();
-        var btnCancelSilence = UiHelpers.MakeButton("İptal", "danger", () => _audio.CancelMomentOfSilence());
-        DockPanel.SetDock(btnCancelSilence, Dock.Right);
-        silenceRow.Children.Add(btnCancelSilence);
-        silenceRow.Children.Add(_silenceLbl);
-
-        _silenceBanner = new Border
-        {
-            IsVisible = false,
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 8),
-            Margin = new Thickness(0, 6, 0, 0),
-            Background = new SolidColorBrush(Color.FromArgb(30, 220, 38, 38)),
-            Child = new StackPanel { Spacing = 6, Children = { silenceRow, _silenceProgress } }
-        };
-
-        var overrideCard = UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 6,
-            Children = { UiHelpers.SectionTitle("ANLIK SAHNE MÜDAHALE"), overrideGrid, _silenceBanner }
-        }, 12);
-        centerStack.Children.Add(overrideCard);
-
-        // Video Playback Strip
-        _btnVideoPlayPause = UiHelpers.MakeButton("▶/⏸", null, () => _stageWindow?.PauseOrResumeVideo());
-        var btnVideoStop = UiHelpers.MakeButton("■ Durdur", "danger", () => _stageWindow?.StopVideo());
+        // Contextual Video Strip (hidden unless video cue is selected/active)
+        _btnVideoPlayPause = UiHelpers.MakeIconButton(AppIconKey.Play, "Oynat / Duraklat", "compact", () => _stageWindow?.PauseOrResumeVideo(), "Videoyu oynat veya duraklat", 13);
+        var btnVideoStop = UiHelpers.MakeIconButton(AppIconKey.Stop, "Durdur", "danger compact", () => _stageWindow?.StopVideo(), "Videoyu durdur", 12);
         _videoSeekSlider.AddHandler(PointerPressedEvent, (_, _) => _seekingVideo = true, Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
         _videoSeekSlider.AddHandler(PointerReleasedEvent, (_, _) =>
         {
             _seekingVideo = false;
             _stageWindow?.SeekVideoMs((long)_videoSeekSlider.Value);
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
-        KeyDown += (_, e) =>
-        {
-            if (e.Source is TextBox || TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox) return;
-            if (e.KeyModifiers != KeyModifiers.None) return;
-            if (e.Key == Key.B) { ToggleBlackout(1); e.Handled = true; }
-            else if (e.Key == Key.W) { ToggleBlackout(2); e.Handled = true; }
-            else if (e.Key == Key.L) { ShowInstantLogoHold(); e.Handled = true; }
-        };
         _videoVolSlider.PropertyChanged += (_, e) =>
         {
             if (e.Property == Slider.ValueProperty)
                 _stageWindow?.SetVideoVolume((int)Math.Round(_videoVolSlider.Value));
         };
 
-        var videoRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto") };
-        _btnVideoPlayPause.Margin = new Thickness(0, 0, 4, 0);
-        btnVideoStop.Margin = new Thickness(0, 0, 8, 0);
-        _videoTimeLabel.VerticalAlignment = VerticalAlignment.Center;
-        _videoTimeLabel.Margin = new Thickness(8, 0, 8, 0);
+        var videoVolIcon = AppIcons.Create(AppIconKey.Volume, 14);
+        videoVolIcon[!VectorIcon.IconBrushProperty] = videoVolIcon.GetResourceObservable("MutedTextBrush").ToBinding();
+
+        var videoRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto,Auto") };
+        _btnVideoPlayPause.Margin = new Thickness(0, 0, 6, 0);
+        btnVideoStop.Margin = new Thickness(0, 0, 10, 0);
+        _videoTimeLabel.Margin = new Thickness(10, 0, 10, 0);
+        videoVolIcon.Margin = new Thickness(0, 0, 6, 0);
         Grid.SetColumn(_btnVideoPlayPause, 0);
         Grid.SetColumn(btnVideoStop, 1);
         Grid.SetColumn(_videoSeekSlider, 2);
         Grid.SetColumn(_videoTimeLabel, 3);
-        Grid.SetColumn(_videoVolSlider, 4);
-        videoRow.Children.AddRange(new Control[] { _btnVideoPlayPause, btnVideoStop, _videoSeekSlider, _videoTimeLabel, _videoVolSlider });
+        Grid.SetColumn(videoVolIcon, 4);
+        Grid.SetColumn(_videoVolSlider, 5);
+        videoRow.Children.AddRange(new Control[] { _btnVideoPlayPause, btnVideoStop, _videoSeekSlider, _videoTimeLabel, videoVolIcon, _videoVolSlider });
 
         _videoCard = UiHelpers.CreateCard(new StackPanel
         {
             Spacing = 6,
             Children = { UiHelpers.SectionTitle("SAHNE VİDEO KONTROLÜ"), videoRow }
-        }, 12);
-        centerStack.Children.Add(_videoCard);
+        }, 10);
+        _videoCard.Margin = new Thickness(0, 0, 0, 6);
+        _videoCard.IsVisible = false;
+        Grid.SetRow(_videoCard, 1);
+        rightGrid.Children.Add(_videoCard);
 
-        // Lower-Third (KJ) Control Card
-        var kjInputs = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        _kjTitleBox.Margin = new Thickness(0, 0, 4, 0);
-        _kjSubBox.Margin = new Thickness(4, 0, 0, 0);
-        Grid.SetColumn(_kjTitleBox, 0);
-        Grid.SetColumn(_kjSubBox, 1);
-        kjInputs.Children.Add(_kjTitleBox);
-        kjInputs.Children.Add(_kjSubBox);
-
-        var btnFillKj = UiHelpers.MakeButton("Öğeden Doldur", null, FillKjFromSelectedCue);
-        _btnKjToggle = UiHelpers.MakeButton("KJ Alt Yazıyı Göster", "primary", ToggleKj);
-        var kjBtns = new StackPanel
+        // 2-Tab Operator Panel (Ses Mikseri | Prompter & KJ)
+        var operatorTabs = new TabControl { Margin = new Thickness(0, 2, 0, 0) };
+        operatorTabs.Items.Add(new TabItem
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { btnFillKj, _btnKjToggle }
-        };
-
-        var kjCard = UiHelpers.CreateCard(new StackPanel
+            Header = UiHelpers.MakeTabHeader(AppIconKey.Sliders, "Ses Mikseri"),
+            Content = BuildAudioMixerTab()
+        });
+        operatorTabs.Items.Add(new TabItem
         {
-            Spacing = 6,
-            Children = { UiHelpers.SectionTitle("KONUŞMACI ALT YAZISI (KJ)"), kjInputs, kjBtns }
-        }, 12);
-        centerStack.Children.Add(kjCard);
+            Header = UiHelpers.MakeTabHeader(AppIconKey.Subtitles, "Prompter & KJ"),
+            Content = BuildPrompterKjTab()
+        });
 
-        var centerScroll = new ScrollViewer { Content = centerStack };
-        Grid.SetColumn(centerScroll, 1);
-        grid.Children.Add(centerScroll);
+        var operatorCard = UiHelpers.CreateCard(operatorTabs, 10);
+        operatorCard.Margin = new Thickness(0);
+        Grid.SetRow(operatorCard, 2);
+        rightGrid.Children.Add(operatorCard);
 
-        // 2C. RIGHT: PROMPTER & DUAL-CHANNEL MIXER
-        var rightStack = new StackPanel { Spacing = 8 };
+        Grid.SetColumn(rightGrid, 2);
+        bodyGrid.Children.Add(rightGrid);
 
-        // Prompter Card
-        var prompterHdr = new DockPanel();
-        var fontBtns = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            Children =
-            {
-                UiHelpers.MakeButton("A-", null, () => AdjustPrompterFont(-2)),
-                UiHelpers.MakeButton("A+", null, () => AdjustPrompterFont(+2))
-            }
-        };
-        DockPanel.SetDock(fontBtns, Dock.Right);
-        prompterHdr.Children.Add(fontBtns);
-        prompterHdr.Children.Add(UiHelpers.SectionTitle("SUNUCU / KONUŞMACI PROMPTERI"));
-
-        _prompterBox.FontSize = _prompterFontSize;
-        _prompterBox.TextChanged += (_, _) =>
-        {
-            if (_syncing) return;
-            var cue = SelectedOrLiveCue();
-            if (cue is not null) cue.PrompterNotes = _prompterBox.Text ?? string.Empty;
-        };
-
-        rightStack.Children.Add(UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 6,
-            Children = { prompterHdr, _prompterBox }
-        }, 12));
-
-        // Dual Audio Mixer Card
-        bool nativeOk = AudioEngine.IsNativeMixerAvailable;
-        _mixerBadge.Text = nativeOk ? "● LibVLC Yerleşik Mikser Etkin" : "● Yedek Sistem Ses Oynatıcı";
-        _mixerBadge.Foreground = new SolidColorBrush(Color.Parse(nativeOk ? "#16A34A" : "#D97706"));
-
-        var mainAudioBtns = new WrapPanel { Orientation = Orientation.Horizontal };
-        void AddMixBtn(WrapPanel host, Button b) { b.Margin = new Thickness(0, 0, 5, 4); host.Children.Add(b); }
-        AddMixBtn(mainAudioBtns, UiHelpers.MakeButton("Seç & Çal", "primary", () => _ = PickAndPlayAudioAsync(isBg: false)));
-        AddMixBtn(mainAudioBtns, UiHelpers.MakeButton("▶/⏸", null, () => _audio.PauseOrResumeMain()));
-        AddMixBtn(mainAudioBtns, UiHelpers.MakeButton("■", "danger", () => _audio.StopMain()));
-        AddMixBtn(mainAudioBtns, UiHelpers.MakeButton("↘ Yumuşak Kıs", null, () => _ = _audio.FadeOutMainAsync(1500)));
-
-        _mainVolSlider.Value = _audio.VolumePercent;
-        _mainVolSlider.PropertyChanged += (_, e) =>
-        {
-            if (!_syncing && e.Property == Slider.ValueProperty)
-                _audio.SetMainVolume((int)Math.Round(_mainVolSlider.Value));
-        };
-
-        var mainTimeRow = new DockPanel();
-        DockPanel.SetDock(_mainAudioTimeLbl, Dock.Right);
-        mainTimeRow.Children.Add(_mainAudioTimeLbl);
-        mainTimeRow.Children.Add(_mainAudioTitle);
-
-        var bgAudioBtns = new WrapPanel { Orientation = Orientation.Horizontal };
-        AddMixBtn(bgAudioBtns, UiHelpers.MakeButton("Fon Seç & Başlat", null, () => _ = PickAndPlayAudioAsync(isBg: true)));
-        AddMixBtn(bgAudioBtns, UiHelpers.MakeButton("▶/⏸", null, () => _audio.PauseOrResumeBackground()));
-        AddMixBtn(bgAudioBtns, UiHelpers.MakeButton("■", "danger", () => _audio.StopBackgroundMusic()));
-        AddMixBtn(bgAudioBtns, UiHelpers.MakeButton("↘ Yumuşak Kıs", null, () => _ = _audio.FadeOutBackgroundAsync(1800)));
-        _btnDuck = UiHelpers.MakeButton("🔇 Kıs (Duck)", null, () => _audio.SetDuckingActive(!_audio.IsDuckingActive));
-        AddMixBtn(bgAudioBtns, _btnDuck);
-
-        _bgVolSlider.Value = _audio.BackgroundVolumePercent;
-        _bgVolSlider.PropertyChanged += (_, e) =>
-        {
-            if (!_syncing && e.Property == Slider.ValueProperty)
-                _audio.SetBackgroundVolume((int)Math.Round(_bgVolSlider.Value));
-        };
-
-        rightStack.Children.Add(UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 6,
-            Children =
-            {
-                UiHelpers.SectionTitle("ÇİFT KANALLI CANLI SES MİKSERİ"),
-                _mixerBadge,
-                new TextBlock { Text = "Ana Ses Kanalı:", FontSize = 11, Classes = { "muted" } },
-                mainTimeRow,
-                mainAudioBtns,
-                _mainVolSlider,
-                new Separator { Margin = new Thickness(0, 4) },
-                new TextBlock { Text = "Fon Müziği Kanalı (Döngü):", FontSize = 11, Classes = { "muted" } },
-                _bgAudioTitle,
-                bgAudioBtns,
-                _bgVolSlider
-            }
-        }, 12));
-
-        // Default Silence & Anthem Settings Card
-        _defSilenceBox.Text = _rundown.DefaultSilenceAudioPath;
-        _defSilenceBox.TextChanged += (_, _) => { if (!_syncing) _rundown.DefaultSilenceAudioPath = _defSilenceBox.Text ?? string.Empty; };
-        _defAnthemBox.Text = _rundown.DefaultAnthemPath;
-        _defAnthemBox.TextChanged += (_, _) => { if (!_syncing) _rundown.DefaultAnthemPath = _defAnthemBox.Text ?? string.Empty; };
-
-        rightStack.Children.Add(UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 6,
-            Children =
-            {
-                UiHelpers.SectionTitle("SAYGI DURUŞU & İSTİKLAL MARŞI VARSAYILANLARI"),
-                MakeAudioPickerRow("Siren / Ti Sesi:", _defSilenceBox),
-                MakeAudioPickerRow("İstiklal Marşı:", _defAnthemBox),
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    Children =
-                    {
-                        new TextBlock { Text = "Hızlı Saygı Duruşu (sn):", FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
-                        _defSilenceSecSpin
-                    }
-                }
-            }
-        }, 12));
-
-        var rightScroll = new ScrollViewer { Content = rightStack };
-        Grid.SetColumn(rightScroll, 2);
-        grid.Children.Add(rightScroll);
-
-        root.Children.Add(grid);
+        Grid.SetRow(bodyGrid, 1);
+        root.Children.Add(bodyGrid);
         Content = root;
+
+        // Keyboard shortcuts (ignored while typing or adjusting input controls)
+        KeyDown += OnConsoleKeyDown;
 
         // Wire AudioEngine events
         _audio.StatusChanged += (msg, _) => Dispatcher.UIThread.Post(() =>
@@ -579,7 +540,294 @@ public class CeremonyConsoleView : UserControl, IDisposable
         RebuildCueList();
         if (_rundown.Cues.Count > 0) _cueListBox.SelectedIndex = 0;
         RefreshMixerUi();
+        UpdateVideoCardVisibility();
         UpdatePreviewMonitor();
+    }
+
+    private Control BuildAudioMixerTab()
+    {
+        bool nativeOk = AudioEngine.IsNativeMixerAvailable;
+        var badgeDot = AppIcons.Create(AppIconKey.Dot, 9);
+        badgeDot[!VectorIcon.IconBrushProperty] = badgeDot.GetResourceObservable(nativeOk ? "SuccessBrush" : "WarningBrush").ToBinding();
+        _mixerBadge.Text = nativeOk ? "Yerleşik LibVLC" : "Sistem Oynatıcı";
+        _mixerBadge[!TextBlock.ForegroundProperty] = _mixerBadge.GetResourceObservable(nativeOk ? "SuccessBrush" : "WarningBrush").ToBinding();
+        var badgeRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { badgeDot, _mixerBadge }
+        };
+
+        var mainBtns = UiHelpers.MakeWrapRow(5, 4,
+            UiHelpers.MakeIconButton(AppIconKey.FolderOpen, "Seç & Çal", "primary compact", () => _ = PickAndPlayAudioAsync(isBg: false), iconSize: 12),
+            UiHelpers.MakeIconOnlyButton(AppIconKey.Pause, "Ana sesi oynat / duraklat", () => _audio.PauseOrResumeMain(), styleClass: "ghost", iconSize: 13, buttonSize: 28),
+            UiHelpers.MakeIconOnlyButton(AppIconKey.Stop, "Ana sesi durdur", () => _audio.StopMain(), styleClass: "danger", iconSize: 12, buttonSize: 28),
+            UiHelpers.MakeIconButton(AppIconKey.VolumeMute, "Yumuşak Kıs", "compact", () => _ = _audio.FadeOutMainAsync(1500), "1.5 saniyede yumuşakça kıs", 12));
+
+        _mainVolSlider.Value = _audio.VolumePercent;
+        _mainVolPctLbl.Text = $"%{_audio.VolumePercent}";
+        _mainVolSlider.PropertyChanged += (_, e) =>
+        {
+            if (!_syncing && e.Property == Slider.ValueProperty)
+            {
+                int val = (int)Math.Round(_mainVolSlider.Value);
+                _mainVolPctLbl.Text = $"%{val}";
+                _audio.SetMainVolume(val);
+            }
+        };
+
+        var mainVolIcon = AppIcons.Create(AppIconKey.Volume, 14);
+        mainVolIcon[!VectorIcon.IconBrushProperty] = mainVolIcon.GetResourceObservable("MutedTextBrush").ToBinding();
+        var mainVolRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        mainVolIcon.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(mainVolIcon, 0);
+        Grid.SetColumn(_mainVolSlider, 1);
+        Grid.SetColumn(_mainVolPctLbl, 2);
+        mainVolRow.Children.AddRange(new Control[] { mainVolIcon, _mainVolSlider, _mainVolPctLbl });
+
+        var mainTimeRow = new DockPanel();
+        DockPanel.SetDock(_mainAudioTimeLbl, Dock.Right);
+        mainTimeRow.Children.Add(_mainAudioTimeLbl);
+        mainTimeRow.Children.Add(_mainAudioTitle);
+
+        var mainPanel = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new DockPanel
+                    {
+                        Children =
+                        {
+                            new TextBlock { Text = "Ana Ses Kanalı", FontSize = 11.5, FontWeight = FontWeight.SemiBold, Classes = { "muted" } }
+                        }
+                    },
+                    mainTimeRow,
+                    mainBtns,
+                    mainVolRow
+                }
+            }
+        };
+        mainPanel[!Border.BackgroundProperty] = this.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        mainPanel[!Border.BorderBrushProperty] = this.GetResourceObservable("CardBorderBrush").ToBinding();
+
+        _btnDuck = UiHelpers.MakeIconButton(AppIconKey.VolumeMute, "Kıs (Duck)", "compact", () => _audio.SetDuckingActive(!_audio.IsDuckingActive), "Konuşmacı mikrofonu için fon sesini geçici kıs", 12);
+
+        var bgBtns = UiHelpers.MakeWrapRow(5, 4,
+            UiHelpers.MakeIconButton(AppIconKey.Music, "Fon Seç", "compact", () => _ = PickAndPlayAudioAsync(isBg: true), iconSize: 12),
+            UiHelpers.MakeIconOnlyButton(AppIconKey.Pause, "Fon müziğini oynat / duraklat", () => _audio.PauseOrResumeBackground(), styleClass: "ghost", iconSize: 13, buttonSize: 28),
+            UiHelpers.MakeIconOnlyButton(AppIconKey.Stop, "Fon müziğini durdur", () => _audio.StopBackgroundMusic(), styleClass: "danger", iconSize: 12, buttonSize: 28),
+            UiHelpers.MakeIconButton(AppIconKey.VolumeMute, "Kıs", "compact", () => _ = _audio.FadeOutBackgroundAsync(1800), "Fon müziğini yumuşakça kıs", 12),
+            _btnDuck);
+
+        _bgVolSlider.Value = _audio.BackgroundVolumePercent;
+        _bgVolPctLbl.Text = $"%{_audio.BackgroundVolumePercent}";
+        _bgVolSlider.PropertyChanged += (_, e) =>
+        {
+            if (!_syncing && e.Property == Slider.ValueProperty)
+            {
+                int val = (int)Math.Round(_bgVolSlider.Value);
+                _bgVolPctLbl.Text = $"%{val}";
+                _audio.SetBackgroundVolume(val);
+            }
+        };
+
+        var bgVolIcon = AppIcons.Create(AppIconKey.Music, 14);
+        bgVolIcon[!VectorIcon.IconBrushProperty] = bgVolIcon.GetResourceObservable("MutedTextBrush").ToBinding();
+        var bgVolRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        bgVolIcon.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(bgVolIcon, 0);
+        Grid.SetColumn(_bgVolSlider, 1);
+        Grid.SetColumn(_bgVolPctLbl, 2);
+        bgVolRow.Children.AddRange(new Control[] { bgVolIcon, _bgVolSlider, _bgVolPctLbl });
+
+        var bgHeader = new DockPanel();
+        DockPanel.SetDock(badgeRow, Dock.Right);
+        bgHeader.Children.Add(badgeRow);
+        bgHeader.Children.Add(new TextBlock { Text = "Fon Müziği (Döngü)", FontSize = 11.5, FontWeight = FontWeight.SemiBold, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center });
+
+        var bgPanel = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children = { bgHeader, _bgAudioTitle, bgBtns, bgVolRow }
+            }
+        };
+        bgPanel[!Border.BackgroundProperty] = this.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        bgPanel[!Border.BorderBrushProperty] = this.GetResourceObservable("CardBorderBrush").ToBinding();
+
+        var mixerCols = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
+        Grid.SetColumn(mainPanel, 0);
+        Grid.SetColumn(bgPanel, 2);
+        mixerCols.Children.Add(mainPanel);
+        mixerCols.Children.Add(bgPanel);
+
+        // Collapsed-by-default default silence & anthem audio settings
+        _defSilenceBox.Text = _rundown.DefaultSilenceAudioPath;
+        _defSilenceBox.TextChanged += (_, _) => { if (!_syncing) _rundown.DefaultSilenceAudioPath = _defSilenceBox.Text ?? string.Empty; };
+        _defAnthemBox.Text = _rundown.DefaultAnthemPath;
+        _defAnthemBox.TextChanged += (_, _) => { if (!_syncing) _rundown.DefaultAnthemPath = _defAnthemBox.Text ?? string.Empty; };
+
+        var defaultsGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*,12,Auto") };
+        var silenceRow = MakeAudioPickerRow("Siren / Ti Sesi", _defSilenceBox);
+        var anthemRow = MakeAudioPickerRow("İstiklal Marşı", _defAnthemBox);
+        var secRow = UiHelpers.MakeLabeled("Süre (sn)", _defSilenceSecSpin, 2);
+        Grid.SetColumn(silenceRow, 0);
+        Grid.SetColumn(anthemRow, 2);
+        Grid.SetColumn(secRow, 4);
+        defaultsGrid.Children.AddRange(new Control[] { silenceRow, anthemRow, secRow });
+
+        var defaultsExpander = new Expander
+        {
+            Header = "Saygı Duruşu & İstiklal Marşı Varsayılan Sesleri",
+            IsExpanded = false,
+            Content = defaultsGrid
+        };
+
+        return new ScrollViewer
+        {
+            MaxHeight = 250,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Margin = new Thickness(0, 6, 0, 0),
+                Children = { mixerCols, defaultsExpander }
+            }
+        };
+    }
+
+    private Control BuildPrompterKjTab()
+    {
+        var prompterHdr = new DockPanel();
+        var fontBtns = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Children =
+            {
+                UiHelpers.MakeButton("A-", "compact", () => AdjustPrompterFont(-2)),
+                UiHelpers.MakeButton("A+", "compact", () => AdjustPrompterFont(+2))
+            }
+        };
+        DockPanel.SetDock(fontBtns, Dock.Right);
+        prompterHdr.Children.Add(fontBtns);
+        prompterHdr.Children.Add(new TextBlock { Text = "Sunucu Prompteri", FontSize = 12, FontWeight = FontWeight.SemiBold, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center });
+
+        _prompterBox.FontSize = _prompterFontSize;
+        _prompterBox.TextChanged += (_, _) =>
+        {
+            if (_syncing) return;
+            var cue = SelectedOrLiveCue();
+            if (cue is not null) cue.PrompterNotes = _prompterBox.Text ?? string.Empty;
+        };
+
+        var prompterPanel = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children = { prompterHdr, _prompterBox }
+            }
+        };
+        prompterPanel[!Border.BackgroundProperty] = this.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        prompterPanel[!Border.BorderBrushProperty] = this.GetResourceObservable("CardBorderBrush").ToBinding();
+
+        var btnFillKj = UiHelpers.MakeIconButton(AppIconKey.Download, "Öğeden Doldur", "compact", FillKjFromSelectedCue, "Seçili öğenin konuşmacı bilgisini al", 13);
+        _btnKjToggle = new Button
+        {
+            Classes = { "primary", "compact" },
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { AppIcons.Create(AppIconKey.Subtitles, 13), _kjToggleText }
+            }
+        };
+        _btnKjToggle.Click += (_, _) => ToggleKj();
+
+        var kjPanel = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "Konuşmacı Alt Yazısı (KJ)", FontSize = 12, FontWeight = FontWeight.SemiBold, Classes = { "muted" } },
+                    UiHelpers.MakeLabeled("Başlık / İsim", _kjTitleBox, 3),
+                    UiHelpers.MakeLabeled("Unvan / Görev", _kjSubBox, 3),
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 6,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Children = { btnFillKj, _btnKjToggle }
+                    }
+                }
+            }
+        };
+        kjPanel[!Border.BackgroundProperty] = this.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        kjPanel[!Border.BorderBrushProperty] = this.GetResourceObservable("CardBorderBrush").ToBinding();
+
+        var cols = new Grid { ColumnDefinitions = new ColumnDefinitions("1.35*,10,*"), Margin = new Thickness(0, 6, 0, 0) };
+        Grid.SetColumn(prompterPanel, 0);
+        Grid.SetColumn(kjPanel, 2);
+        cols.Children.Add(prompterPanel);
+        cols.Children.Add(kjPanel);
+        return cols;
+    }
+
+    private void OnConsoleKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers != KeyModifiers.None) return;
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        if (e.Source is TextBox or ComboBox or NumericUpDown or Slider ||
+            focused is TextBox or ComboBox or NumericUpDown or Slider)
+            return;
+
+        switch (e.Key)
+        {
+            case Key.B:
+                ToggleBlackout(1);
+                e.Handled = true;
+                break;
+            case Key.W:
+                ToggleBlackout(2);
+                e.Handled = true;
+                break;
+            case Key.L:
+                ShowInstantLogoHold();
+                e.Handled = true;
+                break;
+            case Key.Space:
+            case Key.Right:
+            case Key.PageDown:
+                StepCue(+1);
+                e.Handled = true;
+                break;
+            case Key.Left:
+            case Key.PageUp:
+                StepCue(-1);
+                e.Handled = true;
+                break;
+        }
     }
 
     public void LoadRundown(CeremonyRundown rundown, string? sourcePath = null)
@@ -597,6 +845,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
 
         RebuildCueList();
         if (_rundown.Cues.Count > 0) _cueListBox.SelectedIndex = 0;
+        UpdateVideoCardVisibility();
         UpdatePreviewMonitor();
     }
 
@@ -629,12 +878,12 @@ public class CeremonyConsoleView : UserControl, IDisposable
     private StackPanel MakeAudioPickerRow(string label, TextBox box)
     {
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
-        var btnPick = UiHelpers.MakeButton("Seç", null, async () =>
+        var btnPick = UiHelpers.MakeButton("Seç", "compact", async () =>
         {
             var path = await UiHelpers.PickOpenFileAsync(this, label, ("Ses Dosyaları", UiHelpers.ShortAudioPatterns));
             if (!string.IsNullOrEmpty(path)) box.Text = path;
         });
-        var btnPlay = UiHelpers.MakeButton("▶", "success", () => _audio.PlayFile(box.Text ?? string.Empty, label));
+        var btnPlay = UiHelpers.MakeIconOnlyButton(AppIconKey.Play, $"{label} test çal", () => _audio.PlayFile(box.Text ?? string.Empty, label), styleClass: "success", iconSize: 12, buttonSize: 28);
         btnPick.Margin = new Thickness(4, 0, 4, 0);
         Grid.SetColumn(box, 0);
         Grid.SetColumn(btnPick, 1);
@@ -663,6 +912,17 @@ public class CeremonyConsoleView : UserControl, IDisposable
         _screenCombo.SelectedIndex = defaultIdx >= 0 ? defaultIdx : items.Count - 1;
     }
 
+    private void ShowStageClosedNotice(string actionName)
+    {
+        UiHelpers.ApplyStatusBanner(
+            _stageNoticeBanner,
+            _stageNoticeText,
+            $"{actionName} için önce sahne ekranını başlatın.",
+            StatusBannerKind.Warning,
+            _stageNoticeIcon);
+        _stageNoticeBanner.IsVisible = true;
+    }
+
     private void ToggleStageWindow()
     {
         if (_stageWindow is not null)
@@ -671,6 +931,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
             return;
         }
 
+        _stageNoticeBanner.IsVisible = false;
         _profile = SchoolProfileStore.Load();
         var win = new StageProjectionWindow();
         win.StageStateChanged += () => Dispatcher.UIThread.Post(() =>
@@ -716,20 +977,24 @@ public class CeremonyConsoleView : UserControl, IDisposable
             win.ShowLogoHold(_profile, _rundown.Title, _profile.SchoolName);
 
         RefreshStageStatusUi();
+        UpdateVideoCardVisibility();
         UpdatePreviewMonitor();
     }
 
     private void RefreshStageStatusUi()
     {
         bool open = _stageWindow is not null;
-        _btnStageToggle.Content = open ? "■ Sahneyi Kapat" : "▶ Sahne Ekranını Başlat";
+        if (open) _stageNoticeBanner.IsVisible = false;
+
+        _stageToggleIcon.IconKey = open ? AppIconKey.Stop : AppIconKey.Play;
+        _stageToggleText.Text = open ? "Sahneyi Kapat" : "Sahneyi Başlat";
         _btnStageToggle.Classes.Clear();
         _btnStageToggle.Classes.Add(open ? "danger" : "success");
 
         if (!open)
         {
             _onAirPillText.Text = "HAZIRLIK MODU (SAHNE KAPALI)";
-            _onAirPill.Background = new SolidColorBrush(Color.Parse("#64748B"));
+            _onAirPill.Background = new SolidColorBrush(Color.Parse("#475569"));
         }
         else if (_stageWindow!.BlackoutMode == 1)
         {
@@ -743,16 +1008,27 @@ public class CeremonyConsoleView : UserControl, IDisposable
         }
         else
         {
-            _onAirPillText.Text = "● SAHNE YAYINDA (CANLI)";
-            _onAirPill.Background = new SolidColorBrush(Color.Parse("#DC2626"));
+            _onAirPillText.Text = "SAHNE YAYINDA (CANLI)";
+            _onAirPill.Background = UiHelpers.GetBrush(this, "DangerBrush", "#DC2626");
         }
 
         _btnBlackout.Classes.Clear();
+        _btnBlackout.Classes.Add("compact");
         if (_stageWindow?.BlackoutMode == 1) _btnBlackout.Classes.Add("danger");
+
         _btnWhiteout.Classes.Clear();
+        _btnWhiteout.Classes.Add("compact");
         if (_stageWindow?.BlackoutMode == 2) _btnWhiteout.Classes.Add("primary");
 
-        _btnKjToggle.Content = (_stageWindow?.IsKjVisible ?? false) ? "KJ Alt Yazıyı Gizle" : "KJ Alt Yazıyı Göster";
+        _kjToggleText.Text = (_stageWindow?.IsKjVisible ?? false) ? "KJ Gizle" : "KJ Göster";
+    }
+
+    private void UpdateVideoCardVisibility()
+    {
+        var activeCue = (_liveCueIndex >= 0 && _liveCueIndex < _rundown.Cues.Count)
+            ? _rundown.Cues[_liveCueIndex]
+            : SelectedOrLiveCue();
+        _videoCard.IsVisible = activeCue?.Type == CeremonyCueType.Video;
     }
 
     private void RebuildCueList()
@@ -761,20 +1037,103 @@ public class CeremonyConsoleView : UserControl, IDisposable
         bool prev = _syncing;
         _syncing = true;
 
-        var items = new List<string>(_rundown.Cues.Count);
+        var items = new List<ListBoxItem>(_rundown.Cues.Count);
         for (int i = 0; i < _rundown.Cues.Count; i++)
         {
             var c = _rundown.Cues[i];
-            var badge = CeremonyCue.GetTypeShortBadge(c.Type);
-            var liveMark = i == _liveCueIndex ? "▶ " : "";
-            var extra = c.Type == CeremonyCueType.SlideDeck ? $" ({c.Slides.Count} slayt)" : string.Empty;
-            items.Add($"{liveMark}{i + 1}. [{badge}] {c.Title}{extra}");
+            bool isLive = i == _liveCueIndex;
+            var badgeText = CeremonyCue.GetTypeShortBadge(c.Type);
+
+            Control indexCtrl;
+            if (isLive)
+            {
+                var liveIcon = AppIcons.Create(AppIconKey.Play, 12);
+                liveIcon[!VectorIcon.IconBrushProperty] = liveIcon.GetResourceObservable("DangerBrush").ToBinding();
+                indexCtrl = liveIcon;
+            }
+            else
+            {
+                indexCtrl = new TextBlock
+                {
+                    Text = $"{i + 1}.",
+                    FontSize = 11.5,
+                    Classes = { "muted" },
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+            }
+
+            var (pillBgKey, pillFgKey) = c.Type switch
+            {
+                CeremonyCueType.MomentOfSilenceAndAnthem => ("DangerSoftBrush", "DangerBrush"),
+                CeremonyCueType.SlideDeck => ("AccentSoftBrush", "AccentTextBrush"),
+                CeremonyCueType.Video => ("WarningSoftBrush", "WarningBrush"),
+                CeremonyCueType.Audio => ("SuccessSoftBrush", "SuccessBrush"),
+                _ => ("SurfaceAltBrush", "MutedTextBrush")
+            };
+
+            var typePill = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1),
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = badgeText,
+                    FontSize = 9.5,
+                    FontWeight = FontWeight.Bold
+                }.Also(tb => tb[!TextBlock.ForegroundProperty] = tb.GetResourceObservable(pillFgKey).ToBinding())
+            };
+            typePill[!Border.BackgroundProperty] = typePill.GetResourceObservable(pillBgKey).ToBinding();
+
+            var titleTb = new TextBlock
+            {
+                Text = c.Title,
+                FontSize = 12.5,
+                FontWeight = isLive ? FontWeight.Bold : FontWeight.Medium,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(titleTb, $"{i + 1}. {c.Title}");
+
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("22,Auto,*,Auto")
+            };
+            Grid.SetColumn(indexCtrl, 0);
+            Grid.SetColumn(typePill, 1);
+            Grid.SetColumn(titleTb, 2);
+            row.Children.AddRange(new Control[] { indexCtrl, typePill, titleTb });
+
+            if (c.Type == CeremonyCueType.SlideDeck && c.Slides.Count > 0)
+            {
+                var slideCountTb = new TextBlock
+                {
+                    Text = $"{c.Slides.Count} slayt",
+                    FontSize = 10.5,
+                    Classes = { "muted" },
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(slideCountTb, 3);
+                row.Children.Add(slideCountTb);
+            }
+
+            items.Add(new ListBoxItem
+            {
+                Content = row,
+                Padding = new Thickness(6, 6)
+            });
         }
+
         _cueListBox.ItemsSource = items;
         if (prevSel >= 0 && prevSel < items.Count) _cueListBox.SelectedIndex = prevSel;
+        _cueCountLbl.Text = $"({_rundown.Cues.Count})";
         _syncing = prev;
 
         UpdateNextCueSummary();
+        UpdateVideoCardVisibility();
     }
 
     private CeremonyCue? SelectedOrLiveCue()
@@ -795,6 +1154,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
 
         RefreshSlideDeckControls(cue);
         UpdateNextCueSummary();
+        UpdateVideoCardVisibility();
         if (_stageWindow is null) UpdatePreviewMonitor();
     }
 
@@ -842,9 +1202,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
         RefreshSlideDeckControls(cue);
 
         if (_stageWindow is not null)
-        {
             _stageWindow.ShowSlide(cue.Slides[_selectedSlideIndex]);
-        }
 
         var notes = cue.Slides[_selectedSlideIndex].SpeakerNotes;
         if (!string.IsNullOrWhiteSpace(notes))
@@ -900,14 +1258,10 @@ public class CeremonyConsoleView : UserControl, IDisposable
         RefreshSlideDeckControls(cue);
 
         if (_audio.IsSilenceActive && cue.Type != CeremonyCueType.MomentOfSilenceAndAnthem)
-        {
             _audio.CancelMomentOfSilence();
-        }
 
         if (!_ceremonyWatch.IsRunning && _stageWindow is not null)
-        {
             _ceremonyWatch.Start();
-        }
 
         if (cue.AutoShowKj && (!string.IsNullOrWhiteSpace(cue.SpeakerOrKjTitle) || !string.IsNullOrWhiteSpace(cue.SpeakerOrKjSubtitle)))
         {
@@ -976,35 +1330,44 @@ public class CeremonyConsoleView : UserControl, IDisposable
         }
 
         RefreshStageStatusUi();
+        UpdateVideoCardVisibility();
         UpdatePreviewMonitor();
     }
 
     private void UpdateNextCueSummary()
     {
         int nextIdx = _liveCueIndex >= 0 ? _liveCueIndex + 1 : Math.Max(0, _cueListBox.SelectedIndex);
+        string msg;
         if (_rundown.Cues.Count == 0)
         {
-            _nextCueLabel.Text = "Akışta öğe yok.";
+            msg = "Akışta öğe yok.";
         }
         else if (_liveCueIndex < 0)
         {
             var first = _rundown.Cues[0];
-            _nextCueLabel.Text = $"Başlamaya Hazır  •  İlk Öğe: [{CeremonyCue.GetTypeDisplayName(first.Type)}] {first.Title}";
+            msg = $"Başlamaya Hazır  •  İlk Öğe: [{CeremonyCue.GetTypeDisplayName(first.Type)}] {first.Title}";
         }
         else if (nextIdx < _rundown.Cues.Count)
         {
             var next = _rundown.Cues[nextIdx];
-            _nextCueLabel.Text = $"Sıradaki ({nextIdx + 1}/{_rundown.Cues.Count}): [{CeremonyCue.GetTypeDisplayName(next.Type)}] {next.Title}";
+            msg = $"Sıradaki ({nextIdx + 1}/{_rundown.Cues.Count}): [{CeremonyCue.GetTypeDisplayName(next.Type)}] {next.Title}";
         }
         else
         {
-            _nextCueLabel.Text = "Akışın son öğesi yayında.";
+            msg = "Akışın son öğesi yayında.";
         }
+
+        _nextCueLabel.Text = msg;
+        ToolTip.SetTip(_nextCueLabel, msg);
     }
 
     private void ToggleBlackout(int targetMode)
     {
-        if (_stageWindow is null) return;
+        if (_stageWindow is null)
+        {
+            ShowStageClosedNotice(targetMode == 1 ? "Ekranı karartmak" : "Beyaz ekran göstermek");
+            return;
+        }
         int next = _stageWindow.BlackoutMode == targetMode ? 0 : targetMode;
         _stageWindow.SetBlackoutMode(next);
         RefreshStageStatusUi();
@@ -1013,7 +1376,11 @@ public class CeremonyConsoleView : UserControl, IDisposable
 
     private void ShowInstantLogoHold()
     {
-        if (_stageWindow is null) return;
+        if (_stageWindow is null)
+        {
+            ShowStageClosedNotice("Logo bekleme ekranı");
+            return;
+        }
         _stageWindow.SetBlackoutMode(0);
         _stageWindow.ShowLogoHold(_profile, _rundown.Title, _profile.SchoolName);
         RefreshStageStatusUi();
@@ -1037,7 +1404,11 @@ public class CeremonyConsoleView : UserControl, IDisposable
 
     private void ToggleKj()
     {
-        if (_stageWindow is null) return;
+        if (_stageWindow is null)
+        {
+            ShowStageClosedNotice("KJ alt yazısını göstermek");
+            return;
+        }
         bool next = !_stageWindow.IsKjVisible;
         _stageWindow.SetLowerThird(_kjTitleBox.Text ?? string.Empty, _kjSubBox.Text ?? string.Empty, next);
         RefreshStageStatusUi();
@@ -1073,7 +1444,9 @@ public class CeremonyConsoleView : UserControl, IDisposable
     {
         _syncing = true;
         _mainVolSlider.Value = _audio.VolumePercent;
+        _mainVolPctLbl.Text = $"%{_audio.VolumePercent}";
         _bgVolSlider.Value = _audio.BackgroundVolumePercent;
+        _bgVolPctLbl.Text = $"%{_audio.BackgroundVolumePercent}";
         _syncing = false;
 
         _bgAudioTitle.Text = _audio.IsBackgroundPlaying
@@ -1081,6 +1454,7 @@ public class CeremonyConsoleView : UserControl, IDisposable
             : "Kapalı";
 
         _btnDuck.Classes.Clear();
+        _btnDuck.Classes.Add("compact");
         if (_audio.IsDuckingActive) _btnDuck.Classes.Add("primary");
     }
 
@@ -1233,6 +1607,8 @@ public class CeremonyConsoleView : UserControl, IDisposable
 
         RebuildCueList();
         if (_rundown.Cues.Count > 0) _cueListBox.SelectedIndex = Math.Clamp(idx, 0, _rundown.Cues.Count - 1);
+        UpdateVideoCardVisibility();
+        UpdatePreviewMonitor();
     }
 
     private async Task EditSelectedCueAsync()
@@ -1250,6 +1626,16 @@ public class CeremonyConsoleView : UserControl, IDisposable
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = false
         };
+        dlg[!Window.BackgroundProperty] = dlg.GetResourceObservable("WindowBgBrush").ToBinding();
+        dlg.Opened += (_, _) => UiHelpers.ClampToWorkingArea(dlg, 360, 260, 28);
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                dlg.Close();
+            }
+        };
 
         var titleBox = new TextBox { Text = cue.Title };
         var kjTitle = new TextBox { Text = cue.SpeakerOrKjTitle, Watermark = "Konuşmacı / Başlık" };
@@ -1263,58 +1649,53 @@ public class CeremonyConsoleView : UserControl, IDisposable
         var silSec = new NumericUpDown { Minimum = 5, Maximum = 600, Value = Math.Clamp(cue.SilenceDurationSeconds, 5, 600), Width = 110 };
         var silAudio = new TextBox { Text = cue.SilenceAudioPath, Watermark = "Siren / Saygı duruşu sesi" };
         var antAudio = new TextBox { Text = cue.AnthemAudioPath, Watermark = "İstiklal Marşı dosyası" };
-        var notesBox = new TextBox { Text = cue.PrompterNotes, AcceptsReturn = true, Height = 80, TextWrapping = TextWrapping.Wrap };
+        var notesBox = new TextBox { Text = cue.PrompterNotes, AcceptsReturn = true, Height = 86, TextWrapping = TextWrapping.Wrap };
 
         var btnPickMedia = UiHelpers.MakeButton("Dosya Seç...", null, async () =>
         {
             var p = await UiHelpers.PickOpenFileAsync(dlg, "Medya Seç", ("Medya", UiHelpers.MediaPatterns));
             if (!string.IsNullOrEmpty(p)) mediaBox.Text = p;
         });
+        btnPickMedia.Margin = new Thickness(6, 0, 0, 0);
         var mediaRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumn(mediaBox, 0);
         Grid.SetColumn(btnPickMedia, 1);
         mediaRow.Children.Add(mediaBox);
         mediaRow.Children.Add(btnPickMedia);
 
-        var body = new StackPanel { Margin = new Thickness(18), Spacing = 8 };
-        body.Children.Add(new TextBlock { Text = "Öğe Başlığı:", FontSize = 12, FontWeight = FontWeight.SemiBold });
-        body.Children.Add(titleBox);
-        body.Children.Add(new TextBlock { Text = "Konuşmacı / KJ Alt Yazısı:", FontSize = 12, FontWeight = FontWeight.SemiBold });
-        body.Children.Add(kjTitle);
+        var body = new StackPanel { Margin = new Thickness(20), Spacing = 10 };
+        body.Children.Add(UiHelpers.MakeLabeled("Öğe Başlığı", titleBox));
+        body.Children.Add(UiHelpers.MakeLabeled("Konuşmacı / KJ Başlığı", kjTitle));
         body.Children.Add(kjSub);
         body.Children.Add(chkAutoKj);
 
         if (cue.Type is CeremonyCueType.Video or CeremonyCueType.Audio)
         {
-            body.Children.Add(new TextBlock { Text = "Medya Dosyası:", FontSize = 12, FontWeight = FontWeight.SemiBold });
-            body.Children.Add(mediaRow);
+            body.Children.Add(UiHelpers.MakeLabeled("Medya Dosyası", mediaRow));
             body.Children.Add(chkLoop);
             if (cue.Type == CeremonyCueType.Audio) body.Children.Add(chkBg);
         }
         else if (cue.Type == CeremonyCueType.LogoHold)
         {
-            body.Children.Add(new TextBlock { Text = "Bekleme Ekranı Başlık / Alt Başlık:", FontSize = 12, FontWeight = FontWeight.SemiBold });
-            body.Children.Add(holdHead);
+            body.Children.Add(UiHelpers.MakeLabeled("Bekleme Ekranı Başlık / Alt Başlık", holdHead));
             body.Children.Add(holdSub);
         }
         else if (cue.Type == CeremonyCueType.MomentOfSilenceAndAnthem)
         {
-            body.Children.Add(new TextBlock { Text = "Saygı Duruşu Süresi (sn):", FontSize = 12, FontWeight = FontWeight.SemiBold });
-            body.Children.Add(silSec);
-            body.Children.Add(silAudio);
-            body.Children.Add(antAudio);
+            body.Children.Add(UiHelpers.MakeLabeled("Saygı Duruşu Süresi (sn)", silSec));
+            body.Children.Add(UiHelpers.MakeLabeled("Siren / Saygı Duruşu Sesi", silAudio));
+            body.Children.Add(UiHelpers.MakeLabeled("İstiklal Marşı Dosyası", antAudio));
         }
 
-        body.Children.Add(new TextBlock { Text = "Sunucu Notları (Prompter):", FontSize = 12, FontWeight = FontWeight.SemiBold });
-        body.Children.Add(notesBox);
+        body.Children.Add(UiHelpers.MakeLabeled("Sunucu Notları (Prompter)", notesBox));
 
-        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
         bool saved = false;
         actionRow.Children.Add(UiHelpers.MakeButton("İptal", null, () => dlg.Close()));
         actionRow.Children.Add(UiHelpers.MakeButton("Kaydet", "primary", () => { saved = true; dlg.Close(); }));
         body.Children.Add(actionRow);
 
-        dlg.Content = new ScrollViewer { MaxHeight = 640, Content = body };
+        dlg.Content = new ScrollViewer { MaxHeight = 620, Content = body };
         await dlg.ShowDialog(owner);
         if (!saved) return;
 

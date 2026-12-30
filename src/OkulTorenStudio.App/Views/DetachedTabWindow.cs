@@ -17,7 +17,7 @@ internal sealed class DetachedTabWindow : Window
     private readonly TexturedGradientBackdrop _themeBackdrop = new() { IsVisible = false };
     private readonly Action<AppTheme> _themeChangedHandler;
     private readonly TextBlock _titleText;
-    private readonly TextBlock _dockHintBadge;
+    private readonly StackPanel _dockHintBadge;
     private readonly Border _gripArea;
     private readonly Border _contentHost;
 
@@ -55,30 +55,37 @@ internal sealed class DetachedTabWindow : Window
         _titleText = new TextBlock
         {
             FontWeight = FontWeight.SemiBold,
-            FontSize = 13,
+            FontSize = 12.5,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
-        _dockHintBadge = new TextBlock
+        var hintIcon = AppIcons.Create(AppIconKey.DockIn, 13);
+        hintIcon[!VectorIcon.IconBrushProperty] = hintIcon.GetResourceObservable("AccentTextBrush").ToBinding();
+        var hintLabel = new TextBlock
         {
-            Text = "↙ Ana pencereye eklemek için bırakın",
+            Text = "Ana pencereye eklemek için bırakın",
             FontSize = 11.5,
             FontWeight = FontWeight.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            IsVisible = false,
-            Margin = new Thickness(10, 0, 0, 0)
-        };
-        _dockHintBadge[!TextBlock.ForegroundProperty] = _dockHintBadge.GetResourceObservable("AccentBrush").ToBinding();
-
-        var gripGlyph = new TextBlock
-        {
-            Text = "≡",
-            FontSize = 15,
-            FontWeight = FontWeight.Bold,
-            Classes = { "muted" },
             VerticalAlignment = VerticalAlignment.Center
         };
+        hintLabel[!TextBlock.ForegroundProperty] = hintLabel.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        _dockHintBadge = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+            Margin = new Thickness(10, 0, 0, 0),
+            Children = { hintIcon, hintLabel }
+        };
+
+        var gripIcon = AppIcons.Create(AppIconKey.Grip, 14);
+        gripIcon[!VectorIcon.IconBrushProperty] = gripIcon.GetResourceObservable("MutedTextBrush").ToBinding();
+
+        var tabIcon = AppIcons.Create(_entry.IconKey, 14);
+        tabIcon[!VectorIcon.IconBrushProperty] = tabIcon.GetResourceObservable("AccentTextBrush").ToBinding();
 
         _gripArea = new Border
         {
@@ -88,9 +95,9 @@ internal sealed class DetachedTabWindow : Window
             Child = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 8,
+                Spacing = 7,
                 VerticalAlignment = VerticalAlignment.Center,
-                Children = { gripGlyph, _titleText, _dockHintBadge }
+                Children = { gripIcon, tabIcon, _titleText, _dockHintBadge }
             }
         };
         ToolTip.SetTip(_gripArea, "Pencereyi taşımak veya ana pencerenin sekme şeridine sürükleyip geri bırakmak için sürükleyin");
@@ -105,21 +112,17 @@ internal sealed class DetachedTabWindow : Window
 
         if (_entry.Content is SlideEditorView ed)
         {
-            var saveBtn = UiHelpers.MakeButton("💾 Kaydet", "ghost", () => _ = _host.SaveDesignFromWindowAsync(ed, false, this));
-            saveBtn.Padding = new Thickness(8, 4);
-            saveBtn.FontSize = 12;
-
-            var presentBtn = UiHelpers.MakeButton("▶ Sunum", "primary", () => MainWindow.LaunchPresentationFromWindow(ed, ed.CurrentSlideIndex));
-            presentBtn.Padding = new Thickness(9, 4);
-            presentBtn.FontSize = 12;
+            var saveBtn = UiHelpers.MakeIconButton(AppIconKey.Save, "Kaydet", "ghost compact",
+                () => _ = _host.SaveDesignFromWindowAsync(ed, false, this), "Kaydet (Ctrl+S)", 14);
+            var presentBtn = UiHelpers.MakeIconButton(AppIconKey.Play, "Sunum", "primary compact",
+                () => MainWindow.LaunchPresentationFromWindow(ed, ed.CurrentSlideIndex), "Sunumu Başlat (F5)", 13);
 
             actionsRow.Children.Add(saveBtn);
             actionsRow.Children.Add(presentBtn);
         }
 
-        var redockBtn = UiHelpers.MakeButton("↙ Ana Pencereye Al", "ghost", () => _host.RedockEntry(_entry));
-        redockBtn.Padding = new Thickness(9, 4);
-        redockBtn.FontSize = 12;
+        var redockBtn = UiHelpers.MakeIconButton(AppIconKey.DockIn, "Ana Pencereye Al", "ghost compact",
+            () => _host.RedockEntry(_entry), "Sekmeyi ana pencereye geri taşı", 14);
         actionsRow.Children.Add(redockBtn);
 
         var topStripInner = new DockPanel { LastChildFill = true };
@@ -129,12 +132,12 @@ internal sealed class DetachedTabWindow : Window
 
         var topStrip = new Border
         {
-            MinHeight = 38,
+            Height = 38,
             BorderThickness = new Thickness(0, 0, 0, 1),
             Child = topStripInner
         };
-        topStrip[!Border.BackgroundProperty] = topStrip.GetResourceObservable("RailBgBrush").ToBinding();
-        topStrip[!Border.BorderBrushProperty] = topStrip.GetResourceObservable("CardBorderBrush").ToBinding();
+        topStrip[!Border.BackgroundProperty] = topStrip.GetResourceObservable("ChromeBgBrush").ToBinding();
+        topStrip[!Border.BorderBrushProperty] = topStrip.GetResourceObservable("DividerBrush").ToBinding();
 
         _contentHost = new Border { Child = _entry.Content };
 
@@ -150,15 +153,20 @@ internal sealed class DetachedTabWindow : Window
 
         UpdateTitle(_entry.DisplayTitle);
 
-        // Drag-to-dock handlers on grip area
         _gripArea.PointerPressed += OnGripPointerPressed;
         _gripArea.PointerMoved += OnGripPointerMoved;
         _gripArea.PointerReleased += OnGripPointerReleased;
         _gripArea.PointerCaptureLost += OnGripPointerCaptureLost;
 
-        // Keyboard shortcuts
         KeyDown += (_, e) =>
         {
+            if (e.Key == Key.W && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            {
+                e.Handled = true;
+                Close();
+                return;
+            }
+
             if (_entry.Content is SlideEditorView slideEd)
             {
                 if (e.Key == Key.S && e.KeyModifiers.HasFlag(KeyModifiers.Control))

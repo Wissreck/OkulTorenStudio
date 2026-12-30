@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
+using OkulTorenStudio.App.Controls;
+using OkulTorenStudio.App.Styling;
 using SkiaSharp;
 
 namespace OkulTorenStudio.App.Views;
@@ -24,6 +28,19 @@ public static class UiHelpers
         configure(control);
         return control;
     }
+
+    public static bool IsInsideVisual<T>(object? source, Visual? stopAt = null) where T : Visual
+    {
+        var cur = source as Visual;
+        while (cur is not null && !ReferenceEquals(cur, stopAt))
+        {
+            if (cur is T)
+                return true;
+            cur = cur.GetVisualParent();
+        }
+        return false;
+    }
+
     public static Bitmap ToAvaloniaBitmap(SKBitmap skBitmap)
     {
         if (skBitmap.Width > 0 && skBitmap.Height > 0)
@@ -52,10 +69,10 @@ public static class UiHelpers
         return new Bitmap(ms);
     }
 
-    public static Border CreateCard(Control child, double padding = 16) => new()
+    public static Border CreateCard(Control child, double padding = 14) => new()
     {
         Classes = { "card" },
-        Margin = new Thickness(5),
+        Margin = new Thickness(4),
         Padding = new Thickness(padding),
         Child = child
     };
@@ -63,9 +80,160 @@ public static class UiHelpers
     public static Border CreateToolbar(Control child) => new()
     {
         Classes = { "toolbar" },
-        Padding = new Thickness(12, 8),
+        Padding = new Thickness(10, 7),
         Child = child
     };
+
+    /// <summary>
+    /// Standard single-row module header bar shared across modules (Title/File | Optional Center Tabs | Actions).
+    /// </summary>
+    public static Border CreateModuleHeaderBar(Control left, Control? center, Control right)
+    {
+        var grid = new Grid
+        {
+            ColumnDefinitions = center is not null
+                ? new ColumnDefinitions("Auto,*,Auto")
+                : new ColumnDefinitions("*,Auto"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        left.VerticalAlignment = VerticalAlignment.Center;
+        right.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(left, 0);
+        grid.Children.Add(left);
+
+        if (center is not null)
+        {
+            center.VerticalAlignment = VerticalAlignment.Center;
+            center.HorizontalAlignment = HorizontalAlignment.Center;
+            center.Margin = new Thickness(12, 0);
+            Grid.SetColumn(center, 1);
+            grid.Children.Add(center);
+            Grid.SetColumn(right, 2);
+        }
+        else
+        {
+            left.Margin = new Thickness(left.Margin.Left, left.Margin.Top, left.Margin.Right + 10, left.Margin.Bottom);
+            Grid.SetColumn(right, 1);
+        }
+
+        grid.Children.Add(right);
+
+        return new Border
+        {
+            Classes = { "toolbar" },
+            Padding = new Thickness(12, 6),
+            Child = grid
+        };
+    }
+
+    public static (Border Overlay, HarmonicDotLoader Loader, TextBlock Message) CreateBusyOverlay(string initialMessage = "İşleniyor...")
+    {
+        var loader = new HarmonicDotLoader
+        {
+            Width = 34,
+            Height = 34,
+            PaletteMode = LoaderPaletteMode.ActiveTheme,
+            IsActive = false,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+
+        var msg = new TextBlock
+        {
+            Text = initialMessage,
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        msg[!TextBlock.ForegroundProperty] = msg.GetResourceObservable("PrimaryTextBrush").ToBinding();
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(28, 22),
+            BorderThickness = new Thickness(1),
+            MaxWidth = 380,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Spacing = 12,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { loader, msg }
+            }
+        };
+        card[!Border.BackgroundProperty] = card.GetResourceObservable("CardBgBrush").ToBinding();
+        card[!Border.BorderBrushProperty] = card.GetResourceObservable("CardBorderBrush").ToBinding();
+
+        var overlay = new Border
+        {
+            IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Child = card
+        };
+        overlay[!Border.BackgroundProperty] = overlay.GetResourceObservable("OverlayScrimBrush").ToBinding();
+
+        return (overlay, loader, msg);
+    }
+
+    public static Border MakeEmptyState(
+        AppIconKey icon,
+        string title,
+        string subtitle,
+        string? actionLabel = null,
+        Action? onAction = null)
+    {
+        var iconHost = new Border
+        {
+            Width = 48,
+            Height = 48,
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = AppIcons.Create(icon, 22)
+        };
+        iconHost[!Border.BackgroundProperty] = iconHost.GetResourceObservable("AccentSoftBrush").ToBinding();
+        iconHost[!Avalonia.Controls.Documents.TextElement.ForegroundProperty] = iconHost.GetResourceObservable("AccentTextBrush").ToBinding();
+
+        var stack = new StackPanel
+        {
+            Spacing = 8,
+            MaxWidth = 420,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children =
+            {
+                iconHost,
+                new TextBlock
+                {
+                    Text = title,
+                    Classes = { "h2" },
+                    TextAlignment = TextAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                },
+                new TextBlock
+                {
+                    Text = subtitle,
+                    Classes = { "muted" },
+                    TextAlignment = TextAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                }
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(actionLabel) && onAction is not null)
+        {
+            var btn = MakeButton(actionLabel, "primary", onAction);
+            btn.HorizontalAlignment = HorizontalAlignment.Center;
+            btn.Margin = new Thickness(0, 6, 0, 0);
+            stack.Children.Add(btn);
+        }
+
+        return CreateCard(stack, 24);
+    }
 
     public static TextBlock SectionTitle(string text) => new()
     {
@@ -78,13 +246,187 @@ public static class UiHelpers
         var btn = new Button
         {
             Content = text,
-            Padding = new Thickness(12, 7),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center
         };
-        if (!string.IsNullOrEmpty(styleClass)) btn.Classes.Add(styleClass);
+        if (!string.IsNullOrEmpty(styleClass))
+        {
+            foreach (var cls in styleClass.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                btn.Classes.Add(cls);
+        }
         if (onClick is not null) btn.Click += (_, _) => onClick();
         return btn;
+    }
+
+    public static Button MakeIconButton(
+        AppIconKey icon,
+        string label,
+        string? styleClass = null,
+        Action? onClick = null,
+        string? tooltip = null,
+        double iconSize = 15)
+    {
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                AppIcons.Create(icon, iconSize),
+                new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center }
+            }
+        };
+
+        var btn = new Button
+        {
+            Content = content,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        if (!string.IsNullOrEmpty(styleClass))
+        {
+            foreach (var cls in styleClass.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                btn.Classes.Add(cls);
+        }
+        if (!string.IsNullOrEmpty(tooltip))
+            ToolTip.SetTip(btn, tooltip);
+        if (onClick is not null) btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    public static Button MakeIconOnlyButton(
+        AppIconKey icon,
+        string tooltip,
+        Action? onClick = null,
+        string styleClass = "ghost",
+        double iconSize = 15,
+        double buttonSize = 30)
+    {
+        var btn = new Button
+        {
+            Content = AppIcons.Create(icon, iconSize),
+            Width = buttonSize,
+            Height = buttonSize,
+            MinWidth = buttonSize,
+            MinHeight = buttonSize,
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        btn.Classes.Add("icon");
+        if (!string.IsNullOrEmpty(styleClass))
+        {
+            foreach (var cls in styleClass.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                btn.Classes.Add(cls);
+        }
+        ToolTip.SetTip(btn, tooltip);
+        if (onClick is not null) btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    public static StackPanel MakeTabHeader(AppIconKey icon, string text) => new()
+    {
+        Orientation = Orientation.Horizontal,
+        Spacing = 6,
+        VerticalAlignment = VerticalAlignment.Center,
+        Children =
+        {
+            AppIcons.Create(icon, 14),
+            new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center }
+        }
+    };
+
+    public static Button MakeDropdownButton(
+        AppIconKey icon,
+        string label,
+        Avalonia.Controls.Primitives.FlyoutBase flyout,
+        string? styleClass = null,
+        string? tooltip = null,
+        double iconSize = 14)
+    {
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                AppIcons.Create(icon, iconSize),
+                new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center },
+                AppIcons.Create(AppIconKey.ChevronDown, 12)
+            }
+        };
+
+        var btn = new Button
+        {
+            Content = content,
+            Flyout = flyout,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        if (!string.IsNullOrEmpty(styleClass))
+        {
+            foreach (var cls in styleClass.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                btn.Classes.Add(cls);
+        }
+        if (!string.IsNullOrEmpty(tooltip))
+            ToolTip.SetTip(btn, tooltip);
+        return btn;
+    }
+
+    public static (Border Banner, VectorIcon Icon, TextBlock Text) CreateStatusBanner(Control? rightContent = null)
+    {
+        var icon = AppIcons.Create(AppIconKey.Info, 15);
+        icon.Margin = new Thickness(0, 0, 8, 0);
+        icon.VerticalAlignment = VerticalAlignment.Center;
+
+        var text = new TextBlock
+        {
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = rightContent is not null
+                ? new ColumnDefinitions("Auto,*,Auto")
+                : new ColumnDefinitions("Auto,*")
+        };
+
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(icon);
+        grid.Children.Add(text);
+
+        if (rightContent is not null)
+        {
+            rightContent.VerticalAlignment = VerticalAlignment.Center;
+            rightContent.Margin = new Thickness(10, 0, 0, 0);
+            Grid.SetColumn(rightContent, 2);
+            grid.Children.Add(rightContent);
+        }
+
+        var banner = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 6),
+            BorderThickness = new Thickness(1),
+            Child = grid
+        };
+
+        return (banner, icon, text);
+    }
+
+    public static void BindViewportMinWidth(ScrollViewer scroll, Control child)
+    {
+        scroll.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == ScrollViewer.ViewportProperty)
+                child.MinWidth = Math.Max(0, scroll.Viewport.Width - 2);
+        };
     }
 
     public static async Task ShowInfoAsync(Window? owner, string title, string message)
@@ -93,14 +435,26 @@ public static class UiHelpers
         {
             Title = title,
             Width = 460,
-            MaxHeight = 460,
+            MaxHeight = 520,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = owner is not null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
             CanResize = false
         };
+        dlg[!Window.BackgroundProperty] = dlg.GetResourceObservable("WindowBgBrush").ToBinding();
+        dlg.Opened += (_, _) => ClampToWorkingArea(dlg, 320, 160, 28);
+
         var ok = MakeButton("Tamam", "primary", () => dlg.Close());
         ok.MinWidth = 96;
         ok.HorizontalAlignment = HorizontalAlignment.Right;
+
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key is Key.Escape or Key.Enter)
+            {
+                e.Handled = true;
+                dlg.Close();
+            }
+        };
 
         dlg.Content = new StackPanel
         {
@@ -108,10 +462,11 @@ public static class UiHelpers
             Spacing = 14,
             Children =
             {
+                new TextBlock { Text = title, Classes = { "h2" }, TextWrapping = TextWrapping.Wrap },
                 new ScrollViewer
                 {
                     MaxHeight = 320,
-                    Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 }
+                    Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 20 }
                 },
                 ok
             }
@@ -131,6 +486,8 @@ public static class UiHelpers
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = false
         };
+        dlg[!Window.BackgroundProperty] = dlg.GetResourceObservable("WindowBgBrush").ToBinding();
+        dlg.Opened += (_, _) => ClampToWorkingArea(dlg, 320, 160, 28);
 
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         for (int i = 0; i < buttons.Length; i++)
@@ -140,13 +497,30 @@ public static class UiHelpers
             row.Children.Add(MakeButton(label, cls, () => { result = label; dlg.Close(); }));
         }
 
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                result = string.Empty;
+                dlg.Close();
+            }
+            else if (e.Key == Key.Enter && buttons.Length > 0)
+            {
+                e.Handled = true;
+                result = buttons[0];
+                dlg.Close();
+            }
+        };
+
         dlg.Content = new StackPanel
         {
             Margin = new Thickness(20),
-            Spacing = 16,
+            Spacing = 14,
             Children =
             {
-                new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 },
+                new TextBlock { Text = title, Classes = { "h2" }, TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 20 },
                 row
             }
         };
@@ -165,6 +539,9 @@ public static class UiHelpers
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = multiline
         };
+        dlg[!Window.BackgroundProperty] = dlg.GetResourceObservable("WindowBgBrush").ToBinding();
+        dlg.Opened += (_, _) => ClampToWorkingArea(dlg, 320, 180, 28);
+
         var tb = new TextBox
         {
             Text = initialValue,
@@ -177,17 +554,35 @@ public static class UiHelpers
         row.Children.Add(MakeButton("İptal", null, () => dlg.Close()));
         row.Children.Add(MakeButton("Tamam", "primary", () => { result = tb.Text; dlg.Close(); }));
 
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                result = null;
+                dlg.Close();
+            }
+            else if (e.Key == Key.Enter && !multiline)
+            {
+                e.Handled = true;
+                result = tb.Text;
+                dlg.Close();
+            }
+        };
+
         dlg.Content = new StackPanel
         {
             Margin = new Thickness(20),
             Spacing = 12,
             Children =
             {
-                new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = title, Classes = { "h2" }, TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Classes = { "muted" } },
                 tb,
                 row
             }
         };
+        dlg.Opened += (_, _) => tb.Focus();
         await dlg.ShowDialog(owner);
         return result;
     }
@@ -218,19 +613,43 @@ public static class UiHelpers
         return g;
     }
 
-    public static MenuItem MakeMenuItem(string header, Action onClick)
+    public static MenuItem MakeMenuItem(string header, Action onClick, AppIconKey? icon = null, string? shortcutHint = null)
     {
-        var mi = new MenuItem { Header = header };
+        var mi = new MenuItem();
+        if (icon is { } key)
+            mi.Icon = AppIcons.Create(key, 14);
+
+        if (!string.IsNullOrEmpty(shortcutHint))
+        {
+            var hint = new TextBlock
+            {
+                Text = shortcutHint,
+                FontSize = 11,
+                Classes = { "muted" },
+                Margin = new Thickness(18, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var row = new DockPanel { LastChildFill = true };
+            DockPanel.SetDock(hint, Dock.Right);
+            row.Children.Add(hint);
+            row.Children.Add(new TextBlock { Text = header, VerticalAlignment = VerticalAlignment.Center });
+            mi.Header = row;
+        }
+        else
+        {
+            mi.Header = header;
+        }
+
         mi.Click += (_, _) => onClick();
         return mi;
     }
 
-    public static StackPanel MakeLabeled(string label, Control field, double spacing = 3) => new()
+    public static StackPanel MakeLabeled(string label, Control field, double spacing = 4) => new()
     {
         Spacing = spacing,
         Children =
         {
-            new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" } },
+            new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeight.Medium, Classes = { "muted" } },
             field
         }
     };
@@ -244,17 +663,23 @@ public static class UiHelpers
         return new SolidColorBrush(Color.Parse(fallbackHex));
     }
 
-    public static void ApplyStatusBanner(Border banner, TextBlock label, string message, StatusBannerKind kind)
+    public static void ApplyStatusBanner(Border banner, TextBlock label, string message, StatusBannerKind kind, VectorIcon? icon = null)
     {
-        var (bgKey, bgFallback, borderKey, borderFallback) = kind switch
+        var (bgKey, bgFallback, borderKey, borderFallback, iconKey) = kind switch
         {
-            StatusBannerKind.Success => ("SuccessSoftBrush", "#1816A34A", "SuccessBrush", "#16A34A"),
-            StatusBannerKind.Warning => ("WarningSoftBrush", "#18D97706", "WarningBrush", "#D97706"),
-            StatusBannerKind.Error => ("DangerSoftBrush", "#18DC2626", "DangerBrush", "#DC2626"),
-            _ => ("AccentSoftBrush", "#1A2563EB", "AccentBrush", "#2563EB")
+            StatusBannerKind.Success => ("SuccessSoftBrush", "#1815803D", "SuccessBrush", "#15803D", AppIconKey.Check),
+            StatusBannerKind.Warning => ("WarningSoftBrush", "#18B45309", "WarningBrush", "#B45309", AppIconKey.Warning),
+            StatusBannerKind.Error => ("DangerSoftBrush", "#18B91C1C", "DangerBrush", "#B91C1C", AppIconKey.Error),
+            _ => ("AccentSoftBrush", "#181D4ED8", "AccentBrush", "#1D4ED8", AppIconKey.Info)
         };
 
         label.Text = message;
+        if (icon is not null)
+        {
+            icon.IconKey = iconKey;
+            icon[!VectorIcon.IconBrushProperty] = icon.GetResourceObservable(borderKey).ToBinding();
+        }
+
         if (Application.Current is { } app && app.Resources.ContainsKey(bgKey))
         {
             banner[!Border.BackgroundProperty] = banner.GetResourceObservable(bgKey).ToBinding();

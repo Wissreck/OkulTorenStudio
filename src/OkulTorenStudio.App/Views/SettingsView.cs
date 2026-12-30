@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -36,14 +37,15 @@ public class SettingsView : UserControl, IDisposable
     private SchoolProfile _profile = new();
     private string _logoBase64 = string.Empty;
     private bool _syncing;
+    private bool _profileDirty;
     private bool _disposed;
     private SettingsSection _activeSection = SettingsSection.General;
 
-    private readonly Dictionary<SettingsSection, Button> _navButtons = new();
+    private readonly Dictionary<SettingsSection, (Border Row, Border Indicator, VectorIcon Icon, TextBlock Label)> _navItems = new();
     private readonly ScrollViewer _contentScroll = new();
 
     // ─── Section 1: General & Appearance ───
-    private readonly ComboBox _themeCombo = new() { MinWidth = 260 };
+    private Dictionary<AppTheme, (Border Card, Border CheckBadge)> _themeCards = new();
     private readonly ComboBox _startupCombo = new() { MinWidth = 260 };
     private readonly ComboBox _autoSaveCombo = new() { MinWidth = 220 };
     private readonly CheckBox _chkRememberBounds = new() { Content = "Son pencere boyutunu hatırla" };
@@ -76,7 +78,7 @@ public class SettingsView : UserControl, IDisposable
 
     // ─── Section 4: Storage, Backup & Tools ───
     private readonly TextBlock _exportDirText = new() { Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock _modeBadgeText = new() { Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11 };
+    private readonly TextBlock _modeBadgeText = new() { FontWeight = FontWeight.SemiBold, FontSize = 11 };
     private readonly Border _modeBadge = new() { CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 3), HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock _dataDirText = new() { Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly Button _btnEnablePortable;
@@ -101,6 +103,7 @@ public class SettingsView : UserControl, IDisposable
     public SettingsView(AppSettings currentSettings, SettingsSection initialSection = SettingsSection.General)
     {
         _settings = currentSettings.Clone();
+        _settings.ThemeIndex = ThemeManager.NormalizeThemeIndex(_settings.ThemeIndex);
 
         _toolInstaller.LogLine += msg => Dispatcher.UIThread.Post(() =>
         {
@@ -115,9 +118,12 @@ public class SettingsView : UserControl, IDisposable
                 _ = UiHelpers.ShowInfoAsync(owner, ok ? $"{tool} Hazır" : $"{tool} Uyarısı", msg);
         });
 
-        _btnEnablePortable = UiHelpers.MakeButton("Taşınabilir (USB) Modu Etkinleştir", null, () => _ = EnablePortableModeAsync());
-        _btnCheckUpdates = UiHelpers.MakeButton("🔍 Güncellemeleri Şimdi Denetle", "primary", () => _ = CheckForUpdatesAsync());
-        _btnApplyUpdate = UiHelpers.MakeButton("⬇ İndir, Güncelle ve Yeniden Başlat", "success", () => _ = DownloadAndInstallUpdateAsync());
+        _btnEnablePortable = UiHelpers.MakeIconButton(AppIconKey.HardDrive, "Taşınabilir (USB) Modu Etkinleştir", null,
+            () => _ = EnablePortableModeAsync(), null, 14);
+        _btnCheckUpdates = UiHelpers.MakeIconButton(AppIconKey.Refresh, "Güncellemeleri Denetle", "primary",
+            () => _ = CheckForUpdatesAsync(), null, 14);
+        _btnApplyUpdate = UiHelpers.MakeIconButton(AppIconKey.Download, "İndir, Güncelle ve Yeniden Başlat", "success",
+            () => _ = DownloadAndInstallUpdateAsync(), null, 14);
         _btnApplyUpdate.IsVisible = false;
 
         _sectionPanels[(int)SettingsSection.General] = BuildGeneralSection();
@@ -127,28 +133,32 @@ public class SettingsView : UserControl, IDisposable
         _sectionPanels[(int)SettingsSection.Updates] = BuildUpdatesSection();
 
         // Left navigation rail
-        var navStack = new StackPanel { Spacing = 4 };
+        var navStack = new StackPanel { Spacing = 3 };
         navStack.Children.Add(new TextBlock
         {
-            Text = "AYARLAR MERKEZİ",
-            FontSize = 11,
-            FontWeight = FontWeight.Bold,
+            Text = "Ayarlar",
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
             Classes = { "muted" },
-            Margin = new Thickness(6, 2, 6, 6)
+            Margin = new Thickness(10, 4, 8, 6)
         });
-        navStack.Children.Add(MakeNavButton(SettingsSection.General, "🎨 Genel & Görünüm"));
-        navStack.Children.Add(MakeNavButton(SettingsSection.Modules, "🧩 Modüller & Özelleştir"));
-        navStack.Children.Add(MakeNavButton(SettingsSection.SchoolProfile, "🏫 Okul Profili & Logo"));
-        navStack.Children.Add(MakeNavButton(SettingsSection.StorageTools, "💾 Depolama & Araçlar"));
-        navStack.Children.Add(MakeNavButton(SettingsSection.Updates, "🔄 Güncelleme & Bilgi"));
+        navStack.Children.Add(MakeNavItem(SettingsSection.General, AppIconKey.Palette, "Genel & Görünüm"));
+        navStack.Children.Add(MakeNavItem(SettingsSection.Modules, AppIconKey.Shapes, "Modüller"));
+        navStack.Children.Add(MakeNavItem(SettingsSection.SchoolProfile, AppIconKey.School, "Okul Profili & Logo"));
+        navStack.Children.Add(MakeNavItem(SettingsSection.StorageTools, AppIconKey.HardDrive, "Depolama & Araçlar"));
+        navStack.Children.Add(MakeNavItem(SettingsSection.Updates, AppIconKey.Update, "Güncelleme & Bilgi"));
 
-        var navCard = UiHelpers.CreateCard(new ScrollViewer { Content = navStack }, 10);
-        navCard.Margin = new Thickness(0);
+        var navCard = new Border
+        {
+            Classes = { "card" },
+            Padding = new Thickness(8),
+            Child = new ScrollViewer { Content = navStack }
+        };
 
         var root = new Grid
         {
-            Margin = new Thickness(12, 8, 12, 12),
-            ColumnDefinitions = new ColumnDefinitions("232,10,*")
+            Margin = new Thickness(14, 12, 14, 14),
+            ColumnDefinitions = new ColumnDefinitions("220,12,*")
         };
         Grid.SetColumn(navCard, 0);
         Grid.SetColumn(_contentScroll, 2);
@@ -156,6 +166,7 @@ public class SettingsView : UserControl, IDisposable
         root.Children.Add(_contentScroll);
         Content = root;
 
+        WireProfileDirtyHandlers();
         ReloadFromDisk(_settings);
         SelectSection(initialSection);
     }
@@ -165,12 +176,25 @@ public class SettingsView : UserControl, IDisposable
         _activeSection = section;
         _contentScroll.Content = _sectionPanels[(int)section];
 
-        foreach (var kv in _navButtons)
+        foreach (var kv in _navItems)
         {
             bool active = kv.Key == section;
-            kv.Value.Classes.Clear();
-            if (active) kv.Value.Classes.Add("primary");
-            else kv.Value.Classes.Add("ghost");
+            var (row, indicator, icon, label) = kv.Value;
+            indicator.IsVisible = active;
+            if (active)
+            {
+                row[!Border.BackgroundProperty] = row.GetResourceObservable("SelectedItemBgBrush").ToBinding();
+                icon[!VectorIcon.IconBrushProperty] = icon.GetResourceObservable("AccentTextBrush").ToBinding();
+                label[!TextBlock.ForegroundProperty] = label.GetResourceObservable("PrimaryTextBrush").ToBinding();
+                label.FontWeight = FontWeight.SemiBold;
+            }
+            else
+            {
+                row.Background = Brushes.Transparent;
+                icon[!VectorIcon.IconBrushProperty] = icon.GetResourceObservable("MutedTextBrush").ToBinding();
+                label[!TextBlock.ForegroundProperty] = label.GetResourceObservable("MutedTextBrush").ToBinding();
+                label.FontWeight = FontWeight.Medium;
+            }
         }
 
         if (section == SettingsSection.StorageTools)
@@ -180,8 +204,9 @@ public class SettingsView : UserControl, IDisposable
     public void SyncSettings(AppSettings updated)
     {
         _settings = updated.Clone();
+        _settings.ThemeIndex = ThemeManager.NormalizeThemeIndex(_settings.ThemeIndex);
         _syncing = true;
-        _themeCombo.SelectedIndex = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
+        UpdateThemeCardSelection(_themeCards, (AppTheme)_settings.ThemeIndex);
         _chkRememberBounds.IsChecked = _settings.RememberWindowBounds;
         _chkMinimizeTray.IsChecked = _settings.MinimizeToTrayWhenBellActive;
         _chkShowRecentHome.IsChecked = _settings.ShowRecentFilesOnHome;
@@ -227,34 +252,273 @@ public class SettingsView : UserControl, IDisposable
         RefreshLogoPreview();
         RefreshPortableStatus();
         RefreshMediaToolsStatus();
+        SetProfileDirty(false);
         _syncing = false;
     }
 
-    private Button MakeNavButton(SettingsSection sec, string label)
+    private Border MakeNavItem(SettingsSection sec, AppIconKey iconKey, string text)
     {
-        var btn = UiHelpers.MakeButton(label, "ghost", () => SelectSection(sec));
-        btn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        btn.HorizontalContentAlignment = HorizontalAlignment.Left;
-        btn.Padding = new Thickness(10, 8);
-        btn.FontSize = 12.5;
-        _navButtons[sec] = btn;
-        return btn;
+        var indicator = new Border
+        {
+            Width = 3,
+            Height = 18,
+            CornerRadius = new CornerRadius(2),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false
+        };
+        indicator[!Border.BackgroundProperty] = indicator.GetResourceObservable("AccentBrush").ToBinding();
+
+        var icon = AppIcons.Create(iconKey, 15);
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var row = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(6, 8, 10, 8),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Background = Brushes.Transparent,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { indicator, icon, label }
+            }
+        };
+        row.PointerEntered += (_, _) =>
+        {
+            if (_activeSection != sec)
+                row.Background = UiHelpers.GetBrush(row, "HoverItemBgBrush", "#101D4ED8");
+        };
+        row.PointerExited += (_, _) =>
+        {
+            if (_activeSection != sec)
+                row.Background = Brushes.Transparent;
+        };
+        row.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(row).Properties.IsLeftButtonPressed)
+                SelectSection(sec);
+        };
+
+        _navItems[sec] = (row, indicator, icon, label);
+        return row;
+    }
+
+    // ─── Shared Visual Theme Picker (used by SettingsView & FirstRunSetupDialog) ───
+
+    internal static Control BuildThemePicker(
+        AppTheme selected,
+        Action<AppTheme> onSelect,
+        out Dictionary<AppTheme, (Border Card, Border CheckBadge)> cardMap,
+        bool compact = false)
+    {
+        var map = new Dictionary<AppTheme, (Border Card, Border CheckBadge)>();
+        var root = new StackPanel { Spacing = compact ? 10 : 14 };
+
+        foreach (var category in new[] { ThemeCategory.Light, ThemeCategory.Dark, ThemeCategory.TexturedGradient })
+        {
+            var items = ThemeManager.AllThemes.Where(t => t.Category == category).ToList();
+            if (items.Count == 0) continue;
+
+            var section = new StackPanel { Spacing = 6 };
+            section.Children.Add(new TextBlock
+            {
+                Text = ThemeManager.GetCategoryTitle(category),
+                FontSize = 11.5,
+                FontWeight = FontWeight.SemiBold,
+                Classes = { "muted" }
+            });
+
+            int cols = category == ThemeCategory.TexturedGradient ? 3 : 2;
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions(string.Join(",", Enumerable.Repeat("*", cols))),
+                RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", (items.Count + cols - 1) / cols)))
+            };
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                var desc = items[i];
+                var (card, badge) = MakeThemePreviewCard(desc, compact, () =>
+                {
+                    UpdateThemeCardSelection(map, desc.Theme);
+                    onSelect(desc.Theme);
+                });
+
+                int r = i / cols;
+                int c = i % cols;
+                card.Margin = new Thickness(c == 0 ? 0 : 4, r == 0 ? 0 : 4, c == cols - 1 ? 0 : 4, 0);
+                Grid.SetRow(card, r);
+                Grid.SetColumn(card, c);
+                grid.Children.Add(card);
+                map[desc.Theme] = (card, badge);
+            }
+
+            section.Children.Add(grid);
+            root.Children.Add(section);
+        }
+
+        UpdateThemeCardSelection(map, selected);
+        cardMap = map;
+        return root;
+    }
+
+    internal static void UpdateThemeCardSelection(Dictionary<AppTheme, (Border Card, Border CheckBadge)> map, AppTheme selected)
+    {
+        foreach (var kv in map)
+        {
+            bool isSel = kv.Key == selected;
+            var (card, badge) = kv.Value;
+            badge.IsVisible = isSel;
+            if (isSel)
+            {
+                card.BorderThickness = new Thickness(2);
+                card[!Border.BorderBrushProperty] = card.GetResourceObservable("AccentBrush").ToBinding();
+                card[!Border.BackgroundProperty] = card.GetResourceObservable("SelectedItemBgBrush").ToBinding();
+            }
+            else
+            {
+                card.BorderThickness = new Thickness(1);
+                card[!Border.BorderBrushProperty] = card.GetResourceObservable("CardBorderBrush").ToBinding();
+                card[!Border.BackgroundProperty] = card.GetResourceObservable("CardBgBrush").ToBinding();
+            }
+        }
+    }
+
+    private static (Border Card, Border CheckBadge) MakeThemePreviewCard(ThemeDescriptor desc, bool compact, Action onClick)
+    {
+        IBrush bgBrush;
+        if (!string.IsNullOrWhiteSpace(desc.PreviewBgEndHex))
+        {
+            bgBrush = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+                GradientStops =
+                {
+                    new GradientStop(Color.Parse(desc.PreviewBgHex), 0),
+                    new GradientStop(Color.Parse(desc.PreviewBgEndHex), 1)
+                }
+            };
+        }
+        else
+        {
+            bgBrush = new SolidColorBrush(Color.Parse(desc.PreviewBgHex));
+        }
+
+        var miniCard = new Border
+        {
+            Width = compact ? 52 : 68,
+            Height = compact ? 22 : 28,
+            CornerRadius = new CornerRadius(5),
+            Background = new SolidColorBrush(Color.Parse(desc.PreviewSurfaceHex)),
+            BorderBrush = new SolidColorBrush(desc.IsDark ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(40, 15, 23, 42)),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(8, 0, 0, 6),
+            Child = new Border
+            {
+                Width = compact ? 18 : 24,
+                Height = 6,
+                CornerRadius = new CornerRadius(3),
+                Background = new SolidColorBrush(Color.Parse(desc.PreviewAccentHex)),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            }
+        };
+
+        var checkIcon = AppIcons.Create(AppIconKey.Check, 11, Brushes.White, 2.4);
+        var checkBadge = new Border
+        {
+            Width = 18,
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Margin = new Thickness(0, 6, 6, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsVisible = false,
+            Child = checkIcon
+        };
+        checkBadge[!Border.BackgroundProperty] = checkBadge.GetResourceObservable("AccentBrush").ToBinding();
+
+        var swatch = new Border
+        {
+            Height = compact ? 42 : 52,
+            CornerRadius = new CornerRadius(6),
+            Background = bgBrush,
+            BorderBrush = new SolidColorBrush(desc.IsDark ? Color.FromArgb(65, 255, 255, 255) : Color.FromArgb(48, 15, 23, 42)),
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Child = new Grid { Children = { miniCard, checkBadge } }
+        };
+
+        var content = new StackPanel
+        {
+            Spacing = 4,
+            Children =
+            {
+                swatch,
+                new TextBlock
+                {
+                    Text = desc.DisplayName,
+                    FontSize = compact ? 12 : 12.5,
+                    FontWeight = FontWeight.SemiBold,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                }
+            }
+        };
+        if (!compact)
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = desc.Subtitle,
+                FontSize = 11,
+                Classes = { "muted" },
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        }
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(compact ? 7 : 9),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = content
+        };
+        ToolTip.SetTip(card, $"{desc.DisplayName} — {desc.Subtitle}");
+        card.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(card).Properties.IsLeftButtonPressed)
+                onClick();
+        };
+        return (card, checkBadge);
     }
 
     // ─── Section 1: General & Appearance ───
 
     private Control BuildGeneralSection()
     {
-        for (int i = 0; i <= ThemeManager.MaxThemeIndex; i++)
-            _themeCombo.Items.Add(ThemeManager.GetDisplayName((AppTheme)i));
-
-        _themeCombo.SelectionChanged += (_, _) =>
-        {
-            if (_syncing || _themeCombo.SelectedIndex < 0) return;
-            _settings.ThemeIndex = _themeCombo.SelectedIndex;
-            ThemeManager.ApplyTheme((AppTheme)_settings.ThemeIndex);
-            PersistAndNotifySettings();
-        };
+        var themePicker = BuildThemePicker(
+            (AppTheme)ThemeManager.NormalizeThemeIndex(_settings.ThemeIndex),
+            theme =>
+            {
+                if (_syncing) return;
+                _settings.ThemeIndex = (int)theme;
+                ThemeManager.ApplyTheme(theme);
+                PersistAndNotifySettings();
+            },
+            out _themeCards,
+            compact: false);
 
         _startupCombo.SelectionChanged += (_, _) =>
         {
@@ -310,32 +574,60 @@ public class SettingsView : UserControl, IDisposable
             Margin = new Thickness(0, 0, 8, 8),
             Children =
             {
-                UiHelpers.CreateCard(new StackPanel
+                new Border
                 {
-                    Spacing = 10,
-                    Children =
+                    Classes = { "card" },
+                    Padding = new Thickness(16),
+                    Child = new StackPanel
                     {
-                        UiHelpers.SectionTitle("GÖRÜNÜM VE BAŞLANGIÇ"),
-                        UiHelpers.MakeWrapRow(16, 8,
-                            MakeLabeled("Uygulama Teması:", _themeCombo),
-                            MakeLabeled("Açılış Sayfası / Modülü:", _startupCombo)),
-                        _chkShowRecentHome
+                        Spacing = 10,
+                        Children =
+                        {
+                            UiHelpers.SectionTitle("Uygulama Teması"),
+                            new TextBlock
+                            {
+                                Text = "2 Aydınlık, 2 Gece ve 5 Dokulu Gradient tema arasından seçin. Değişiklik anında uygulanır.",
+                                Classes = { "muted" },
+                                TextWrapping = TextWrapping.Wrap
+                            },
+                            themePicker
+                        }
                     }
-                }, 14),
-                UiHelpers.CreateCard(new StackPanel
+                },
+                new Border
                 {
-                    Spacing = 10,
-                    Children =
+                    Classes = { "card" },
+                    Padding = new Thickness(16),
+                    Child = new StackPanel
                     {
-                        UiHelpers.SectionTitle("PENCERE, SİSTEM TEPSİSİ VE GÜVENLİK"),
-                        _chkRememberBounds,
-                        _chkMinimizeTray,
-                        _chkAutostartGeneral,
-                        new Separator { Margin = new Thickness(0, 2) },
-                        MakeLabeled("Otomatik Çökme Kurtarma Aralığı (Tasarımlar):", _autoSaveCombo),
-                        _chkConfirmClose
+                        Spacing = 10,
+                        Children =
+                        {
+                            UiHelpers.SectionTitle("Başlangıç ve Görünüm"),
+                            UiHelpers.MakeLabeled("Açılış Sayfası:", _startupCombo),
+                            _chkShowRecentHome
+                        }
                     }
-                }, 14)
+                },
+                new Border
+                {
+                    Classes = { "card" },
+                    Padding = new Thickness(16),
+                    Child = new StackPanel
+                    {
+                        Spacing = 10,
+                        Children =
+                        {
+                            UiHelpers.SectionTitle("Pencere, Sistem Tepsisi ve Güvenlik"),
+                            _chkRememberBounds,
+                            _chkMinimizeTray,
+                            _chkAutostartGeneral,
+                            new Separator { Margin = new Thickness(0, 2) },
+                            UiHelpers.MakeLabeled("Otomatik Çökme Kurtarma Aralığı (Tasarımlar):", _autoSaveCombo),
+                            _chkConfirmClose
+                        }
+                    }
+                }
             }
         };
     }
@@ -345,26 +637,26 @@ public class SettingsView : UserControl, IDisposable
     private Control BuildModulesSection()
     {
         var presetRow = UiHelpers.MakeWrapRow(6, 4,
-            UiHelpers.MakeButton("Tümünü Aç (11)", "primary", () => ApplyModulePreset("All")),
-            UiHelpers.MakeButton("Sadece Okul İdaresi", null, () => ApplyModulePreset("Admin")),
-            UiHelpers.MakeButton("Konferans & Tören", null, () => ApplyModulePreset("Auditorium")),
-            UiHelpers.MakeButton("Hafif Paket", null, () => ApplyModulePreset("Essential")),
-            UiHelpers.MakeButton("🪄 Kurulum Sihirbazını Başlat", null, () => RerunSetupWizardRequested?.Invoke()),
+            UiHelpers.MakeButton("Tümünü Aç (11)", "primary compact", () => ApplyModulePreset("All")),
+            UiHelpers.MakeButton("Okul İdaresi", "compact", () => ApplyModulePreset("Admin")),
+            UiHelpers.MakeButton("Konferans & Tören", "compact", () => ApplyModulePreset("Auditorium")),
+            UiHelpers.MakeButton("Hafif Paket", "compact", () => ApplyModulePreset("Essential")),
+            UiHelpers.MakeIconButton(AppIconKey.Wizard, "Kurulum Sihirbazı", "compact", () => RerunSetupWizardRequested?.Invoke(), null, 13),
             _moduleCountLabel);
 
-        var modStack = new StackPanel { Spacing = 8 };
+        var modStack = new StackPanel { Spacing = 10 };
         foreach (var groupKey in new[] { "Auditorium", "Admin" })
         {
             var groupTitle = groupKey == "Auditorium"
-                ? "TASARIM, SUNUM VE KONFERANS SALONU"
-                : "OKUL YÖNETİMİ VE PLANLAMA";
+                ? "Konferans Salonu ve Medya"
+                : "Okul Yönetimi ve Planlama";
             modStack.Children.Add(new TextBlock
             {
                 Text = groupTitle,
-                FontSize = 11.5,
-                FontWeight = FontWeight.Bold,
+                FontSize = 12,
+                FontWeight = FontWeight.SemiBold,
                 Classes = { "muted" },
-                Margin = new Thickness(4, 6, 0, 2)
+                Margin = new Thickness(2, 4, 0, 0)
             });
 
             var groupMods = AppModuleCatalog.All.Where(m => m.Group == groupKey).ToList();
@@ -382,55 +674,59 @@ public class SettingsView : UserControl, IDisposable
                 {
                     if (_syncing) return;
                     AppModuleCatalog.SetEnabled(_settings, mod.Id, chk.IsChecked == true);
-                    RefreshStartupCombo();
+                    RefreshStartupCombo(persistFallback: true);
                     UpdateModuleCountLabel();
                     PersistAndNotifySettings();
                 };
                 _moduleChecks[mod.Id] = chk;
 
-                var badge = new Border
+                var accent = ThemeManager.GetAdaptiveModuleColor(mod.ColorHex);
+                var iconTile = new Border
                 {
-                    Background = new SolidColorBrush(Color.Parse(mod.ColorHex)),
-                    CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(6, 2),
+                    Width = 30,
+                    Height = 30,
+                    CornerRadius = new CornerRadius(7),
+                    Background = new SolidColorBrush(Color.FromArgb(ThemeManager.IsCurrentThemeDark ? (byte)42 : (byte)28, accent.R, accent.G, accent.B)),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock { Text = mod.Badge, Foreground = Brushes.White, FontSize = 10, FontWeight = FontWeight.Bold }
+                    Child = AppIcons.Create(AppIcons.ForModule(mod.Id), 16, new SolidColorBrush(accent))
                 };
 
-                var inner = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+                var inner = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*") };
                 Grid.SetColumn(chk, 0);
+                Grid.SetColumn(iconTile, 1);
+                iconTile.Margin = new Thickness(6, 0, 10, 0);
                 var txt = new StackPanel
                 {
                     Spacing = 2,
-                    Margin = new Thickness(6, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
                     Children =
                     {
                         new TextBlock { Text = mod.Title, FontWeight = FontWeight.SemiBold, FontSize = 12.5 },
                         new TextBlock { Text = mod.ShortDescription, Classes = { "muted" }, FontSize = 11, TextWrapping = TextWrapping.Wrap }
                     }
                 };
-                Grid.SetColumn(txt, 1);
-                Grid.SetColumn(badge, 2);
+                Grid.SetColumn(txt, 2);
                 inner.Children.Add(chk);
+                inner.Children.Add(iconTile);
                 inner.Children.Add(txt);
-                inner.Children.Add(badge);
 
+                int r = i / 2;
+                int c = i % 2;
                 var card = new Border
                 {
-                    Classes = { "card" },
-                    Margin = new Thickness(4),
-                    Padding = new Thickness(10, 8),
-                    Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+                    Classes = { "cardInteractive" },
+                    Margin = new Thickness(c == 0 ? 0 : 4, r == 0 ? 0 : 4, c == 1 ? 0 : 4, 0),
+                    Padding = new Thickness(12, 10),
                     Child = inner
                 };
                 card.PointerPressed += (_, e) =>
                 {
-                    if (e.Source is not CheckBox)
+                    if (!UiHelpers.IsInsideVisual<CheckBox>(e.Source, card) && e.GetCurrentPoint(card).Properties.IsLeftButtonPressed)
                         chk.IsChecked = !(chk.IsChecked == true);
                 };
 
-                Grid.SetRow(card, i / 2);
-                Grid.SetColumn(card, i % 2);
+                Grid.SetRow(card, r);
+                Grid.SetColumn(card, c);
                 grid.Children.Add(card);
             }
             modStack.Children.Add(grid);
@@ -438,26 +734,30 @@ public class SettingsView : UserControl, IDisposable
 
         return new StackPanel
         {
-            Spacing = 8,
+            Spacing = 10,
             Margin = new Thickness(0, 0, 8, 8),
             Children =
             {
-                UiHelpers.CreateCard(new StackPanel
+                new Border
                 {
-                    Spacing = 8,
-                    Children =
+                    Classes = { "card" },
+                    Padding = new Thickness(16),
+                    Child = new StackPanel
                     {
-                        UiHelpers.SectionTitle("AKTİF MODÜLLERİ YÖNET"),
-                        new TextBlock
+                        Spacing = 8,
+                        Children =
                         {
-                            Text = "Devre dışı bıraktığınız modüller Ana Menü kartlarından, '+ Yeni Sekme ▾' ve üst menülerden gizlenir. Açık kalan sekmeler kesintiye uğramaz.",
-                            Classes = { "muted" },
-                            FontSize = 12,
-                            TextWrapping = TextWrapping.Wrap
-                        },
-                        presetRow
+                            UiHelpers.SectionTitle("Aktif Modüller"),
+                            new TextBlock
+                            {
+                                Text = "Kullanmadığınız modülleri gizleyerek Ana Menü ve sekme listesini sadeleştirebilirsiniz. Açık sekmeler etkilenmez.",
+                                Classes = { "muted" },
+                                TextWrapping = TextWrapping.Wrap
+                            },
+                            presetRow
+                        }
                     }
-                }, 14),
+                },
                 modStack
             }
         };
@@ -465,78 +765,115 @@ public class SettingsView : UserControl, IDisposable
 
     // ─── Section 3: School Profile & Logo ───
 
+    private void WireProfileDirtyHandlers()
+    {
+        foreach (var tb in new[]
+                 {
+                     _schoolName, _province, _district, _institutionHeader,
+                     _principalName, _principalTitle, _vicePrincipalName,
+                     _academicYear, _phone, _email, _address, _website, _motto
+                 })
+        {
+            tb.TextChanged += (_, _) =>
+            {
+                if (!_syncing) SetProfileDirty(true);
+            };
+        }
+    }
+
+    private void SetProfileDirty(bool dirty)
+    {
+        _profileDirty = dirty;
+        if (dirty)
+        {
+            _profileSaveStatus.Text = "Kaydedilmemiş değişiklikler var";
+            _profileSaveStatus[!TextBlock.ForegroundProperty] = _profileSaveStatus.GetResourceObservable("WarningBrush").ToBinding();
+        }
+        else if (string.IsNullOrEmpty(_profileSaveStatus.Text) || _profileSaveStatus.Text.StartsWith("Kaydedilmemiş", StringComparison.Ordinal))
+        {
+            _profileSaveStatus.Text = string.Empty;
+        }
+    }
+
     private Control BuildSchoolProfileSection()
     {
-        var form = new StackPanel { Spacing = 8 };
+        var form = new StackPanel { Spacing = 10 };
         form.Children.Add(UiHelpers.CreateResponsiveBar(
-            UiHelpers.SectionTitle("KURUM VE YÖNETİM BİLGİLERİ"),
-            UiHelpers.MakeWrapRow(8, 0, _profileSaveStatus, UiHelpers.MakeButton("💾 Profili Kaydet", "primary", SaveProfile))));
-        form.Children.Add(MakeLabeled("Okul / Kurum Adı:", _schoolName));
+            UiHelpers.SectionTitle("Kurum ve Yönetim Bilgileri"),
+            UiHelpers.MakeWrapRow(8, 0,
+                _profileSaveStatus,
+                UiHelpers.MakeIconButton(AppIconKey.Save, "Profili Kaydet", "primary", SaveProfile, null, 14))));
+        form.Children.Add(UiHelpers.MakeLabeled("Okul / Kurum Adı", _schoolName));
 
         var locRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
-        var pBox = MakeLabeled("İl:", _province);
-        var dBox = MakeLabeled("İlçe:", _district);
+        var pBox = UiHelpers.MakeLabeled("İl", _province);
+        var dBox = UiHelpers.MakeLabeled("İlçe", _district);
         Grid.SetColumn(pBox, 0); Grid.SetColumn(dBox, 2);
         locRow.Children.Add(pBox); locRow.Children.Add(dBox);
         form.Children.Add(locRow);
 
-        form.Children.Add(MakeLabeled("Resmi Yazışma Başlığı (Dilekçe & Resmi Çıktılar):", _institutionHeader));
+        form.Children.Add(UiHelpers.MakeLabeled("Resmi Yazışma Başlığı (Dilekçe & Resmi Çıktılar)", _institutionHeader));
 
         var adminRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*") };
-        var a1 = MakeLabeled("Okul Müdürü:", _principalName);
-        var a2 = MakeLabeled("Unvan:", _principalTitle);
-        var a3 = MakeLabeled("Müdür Yardımcısı:", _vicePrincipalName);
+        var a1 = UiHelpers.MakeLabeled("Okul Müdürü", _principalName);
+        var a2 = UiHelpers.MakeLabeled("Unvan", _principalTitle);
+        var a3 = UiHelpers.MakeLabeled("Müdür Yardımcısı", _vicePrincipalName);
         Grid.SetColumn(a1, 0); Grid.SetColumn(a2, 2); Grid.SetColumn(a3, 4);
         adminRow.Children.AddRange(new Control[] { a1, a2, a3 });
         form.Children.Add(adminRow);
 
         var contactRow1 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*") };
-        var c1 = MakeLabeled("Eğitim-Öğretim Yılı:", _academicYear);
-        var c2 = MakeLabeled("Telefon:", _phone);
-        var c3 = MakeLabeled("E-Posta:", _email);
+        var c1 = UiHelpers.MakeLabeled("Eğitim-Öğretim Yılı", _academicYear);
+        var c2 = UiHelpers.MakeLabeled("Telefon", _phone);
+        var c3 = UiHelpers.MakeLabeled("E-Posta", _email);
         Grid.SetColumn(c1, 0); Grid.SetColumn(c2, 2); Grid.SetColumn(c3, 4);
         contactRow1.Children.AddRange(new Control[] { c1, c2, c3 });
         form.Children.Add(contactRow1);
 
         var contactRow2 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
-        var w1 = MakeLabeled("Web Sitesi:", _website);
-        var w2 = MakeLabeled("Adres:", _address);
+        var w1 = UiHelpers.MakeLabeled("Web Sitesi", _website);
+        var w2 = UiHelpers.MakeLabeled("Adres", _address);
         Grid.SetColumn(w1, 0); Grid.SetColumn(w2, 2);
         contactRow2.Children.Add(w1); contactRow2.Children.Add(w2);
         form.Children.Add(contactRow2);
 
-        form.Children.Add(MakeLabeled("Tören / Karşılama Sloganı:", _motto));
+        form.Children.Add(UiHelpers.MakeLabeled("Tören / Karşılama Sloganı", _motto));
 
         var logoBox = new Border
         {
-            Width = 128,
-            Height = 128,
+            Width = 124,
+            Height = 124,
             CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             Child = new Grid { Children = { _logoEmptyLabel, _logoPreview } }
         };
-        logoBox.Bind(Border.BorderBrushProperty, this.GetResourceObservable("CardBorderBrush"));
+        logoBox[!Border.BackgroundProperty] = logoBox.GetResourceObservable("SurfaceAltBrush").ToBinding();
+        logoBox[!Border.BorderBrushProperty] = logoBox.GetResourceObservable("CardBorderBrush").ToBinding();
 
-        var logoCard = UiHelpers.CreateCard(UiHelpers.CreateResponsiveBar(
-            new StackPanel
-            {
-                Spacing = 6,
-                Children =
+        var logoCard = new Border
+        {
+            Classes = { "card" },
+            Padding = new Thickness(16),
+            Child = UiHelpers.CreateResponsiveBar(
+                new StackPanel
                 {
-                    UiHelpers.SectionTitle("OKUL LOGOSU / AMBLEMİ"),
-                    new TextBlock
+                    Spacing = 8,
+                    Children =
                     {
-                        Text = "Logo otomatik olarak 512px PNG formatına optimize edilir ve tüm resmi çıktılar ile tören bekleme ekranında kullanılır.",
-                        Classes = { "muted" },
-                        FontSize = 11.5,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    UiHelpers.MakeWrapRow(8, 4,
-                        UiHelpers.MakeButton("Logo Seç...", "primary", () => _ = PickLogoAsync()),
-                        UiHelpers.MakeButton("Logoyu Kaldır", "danger", RemoveLogo))
-                }
-            },
-            logoBox), 14);
+                        UiHelpers.SectionTitle("Okul Logosu / Amblemi"),
+                        new TextBlock
+                        {
+                            Text = "Logo otomatik 512px PNG formatına optimize edilir ve Ana Menü, resmi çıktılar ile tören bekleme ekranında kullanılır.",
+                            Classes = { "muted" },
+                            TextWrapping = TextWrapping.Wrap
+                        },
+                        UiHelpers.MakeWrapRow(8, 4,
+                            UiHelpers.MakeIconButton(AppIconKey.Image, "Logo Seç...", "primary", () => _ = PickLogoAsync(), null, 14),
+                            UiHelpers.MakeIconButton(AppIconKey.Trash, "Kaldır", "ghost", RemoveLogo, null, 14))
+                    }
+                },
+                logoBox)
+        };
 
         return new StackPanel
         {
@@ -544,7 +881,7 @@ public class SettingsView : UserControl, IDisposable
             Margin = new Thickness(0, 0, 8, 8),
             Children =
             {
-                UiHelpers.CreateCard(form, 14),
+                new Border { Classes = { "card" }, Padding = new Thickness(16), Child = form },
                 logoCard
             }
         };
@@ -554,85 +891,104 @@ public class SettingsView : UserControl, IDisposable
 
     private Control BuildStorageToolsSection()
     {
-        var exportCard = UiHelpers.CreateCard(new StackPanel
+        var exportCard = new Border
         {
-            Spacing = 8,
-            Children =
+            Classes = { "card" },
+            Padding = new Thickness(16),
+            Child = new StackPanel
             {
-                UiHelpers.SectionTitle("VARSAYILAN DIŞA AKTARMA KLASÖRÜ"),
-                _exportDirText,
-                UiHelpers.MakeWrapRow(8, 4,
-                    UiHelpers.MakeButton("📁 Klasör Seç...", "primary", () => _ = PickExportDirectoryAsync()),
-                    UiHelpers.MakeButton("Temizle (Varsayılan)", null, () =>
-                    {
-                        _settings.LastExportDirectory = string.Empty;
-                        RefreshExportDirLabel();
-                        PersistAndNotifySettings();
-                    }),
-                    UiHelpers.MakeButton("Klasörü Aç", null, () =>
-                    {
-                        var dir = string.IsNullOrWhiteSpace(_settings.LastExportDirectory)
-                            ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
-                            : _settings.LastExportDirectory;
-                        OpenFolder(dir);
-                    }))
+                Spacing = 8,
+                Children =
+                {
+                    UiHelpers.SectionTitle("Varsayılan Dışa Aktarma Klasörü"),
+                    _exportDirText,
+                    UiHelpers.MakeWrapRow(8, 4,
+                        UiHelpers.MakeIconButton(AppIconKey.FolderOpen, "Klasör Seç...", "primary", () => _ = PickExportDirectoryAsync(), null, 14),
+                        UiHelpers.MakeButton("Temizle (Varsayılan)", null, () =>
+                        {
+                            _settings.LastExportDirectory = string.Empty;
+                            RefreshExportDirLabel();
+                            PersistAndNotifySettings();
+                        }),
+                        UiHelpers.MakeButton("Klasörü Aç", null, () =>
+                        {
+                            var dir = string.IsNullOrWhiteSpace(_settings.LastExportDirectory)
+                                ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+                                : _settings.LastExportDirectory;
+                            OpenFolder(dir);
+                        }))
+                }
             }
-        }, 14);
+        };
 
         _modeBadge.Child = _modeBadgeText;
-        var portableBackupCard = UiHelpers.CreateCard(new StackPanel
+        var portableBackupCard = new Border
         {
-            Spacing = 8,
-            Children =
+            Classes = { "card" },
+            Padding = new Thickness(16),
+            Child = new StackPanel
             {
-                UiHelpers.SectionTitle("TAŞINABİLİR MOD VE USB YEDEKLEME"),
-                _modeBadge,
-                _dataDirText,
-                UiHelpers.MakeWrapRow(8, 4,
-                    _btnEnablePortable,
-                    UiHelpers.MakeButton("Veri Klasörünü Aç", null, () => OpenFolder(AppStoragePaths.GetDataDirectory()))),
-                new Separator { Margin = new Thickness(0, 2) },
-                UiHelpers.MakeWrapRow(8, 4,
-                    UiHelpers.MakeButton("Tüm Okul Ayarlarını Yedekle (.zip)", "primary", () => _ = ExportBackupAsync()),
-                    UiHelpers.MakeButton("Yedekten Geri Yükle (.zip)", null, () => _ = ImportBackupAsync()))
-            }
-        }, 14);
-
-        var toolsCard = UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                UiHelpers.SectionTitle("MEDYA & VİDEO MOTORU DURUMU"),
-                _toolsStatusText,
-                UiHelpers.MakeWrapRow(8, 4,
-                    UiHelpers.MakeButton("Durumu Yenile", null, RefreshMediaToolsStatus),
-                    UiHelpers.MakeButton("yt-dlp & JS Kur/Güncelle", "primary", () => _toolInstaller.InstallOrUpdateYtDlpAndDeno()),
-                    UiHelpers.MakeButton("FFmpeg Kur", null, () => _toolInstaller.InstallFfmpeg()),
-                    UiHelpers.MakeButton("Araçlar Klasörü", null, () => OpenFolder(MediaDownloadEngine.ToolsDirectory())))
-            }
-        }, 14);
-
-        var maintenanceCard = UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                UiHelpers.SectionTitle("TANILAMA VE BAKIM ARAÇLARI"),
-                new TextBlock
+                Spacing = 8,
+                Children =
                 {
-                    Text = "Hata kayıtlarını inceleyebilir, eski geçici kurtarma dosyalarını temizleyebilir veya uygulama ayarlarını sıfırlayabilirsiniz.",
-                    Classes = { "muted" },
-                    FontSize = 11.5,
-                    TextWrapping = TextWrapping.Wrap
-                },
-                UiHelpers.MakeWrapRow(8, 4,
-                    UiHelpers.MakeButton("📋 Hata Kaydını Görüntüle (crash.log)", null, () => _ = ViewCrashLogAsync()),
-                    UiHelpers.MakeButton("Hata Kaydını Temizle", null, ClearCrashLog),
-                    UiHelpers.MakeButton("Otomatik Kurtarma Önbelleğini Temizle", null, () => _ = ClearAutosaveCacheAsync()),
-                    UiHelpers.MakeButton("⚠ Ayarları Varsayılana Sıfırla", "danger", () => _ = ResetAllSettingsAsync()))
+                    UiHelpers.SectionTitle("Taşınabilir Mod ve Yedekleme"),
+                    _modeBadge,
+                    _dataDirText,
+                    UiHelpers.MakeWrapRow(8, 4,
+                        _btnEnablePortable,
+                        UiHelpers.MakeButton("Veri Klasörünü Aç", null, () => OpenFolder(AppStoragePaths.GetDataDirectory()))),
+                    new Separator { Margin = new Thickness(0, 2) },
+                    UiHelpers.MakeWrapRow(8, 4,
+                        UiHelpers.MakeIconButton(AppIconKey.Export, "Ayarları Yedekle (.zip)", "primary", () => _ = ExportBackupAsync(), null, 14),
+                        UiHelpers.MakeIconButton(AppIconKey.Upload, "Yedekten Geri Yükle (.zip)", null, () => _ = ImportBackupAsync(), null, 14))
+                }
             }
-        }, 14);
+        };
+
+        var toolsCard = new Border
+        {
+            Classes = { "card" },
+            Padding = new Thickness(16),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    UiHelpers.SectionTitle("Medya ve Video Motoru"),
+                    _toolsStatusText,
+                    UiHelpers.MakeWrapRow(8, 4,
+                        UiHelpers.MakeIconButton(AppIconKey.Refresh, "Durumu Yenile", null, RefreshMediaToolsStatus, null, 14),
+                        UiHelpers.MakeIconButton(AppIconKey.Download, "yt-dlp & JS Kur/Güncelle", "primary", () => _toolInstaller.InstallOrUpdateYtDlpAndDeno(), null, 14),
+                        UiHelpers.MakeButton("FFmpeg Kur", null, () => _toolInstaller.InstallFfmpeg()),
+                        UiHelpers.MakeButton("Araçlar Klasörü", null, () => OpenFolder(MediaDownloadEngine.ToolsDirectory())))
+                }
+            }
+        };
+
+        var maintenanceCard = new Border
+        {
+            Classes = { "card" },
+            Padding = new Thickness(16),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    UiHelpers.SectionTitle("Tanılama ve Bakım"),
+                    new TextBlock
+                    {
+                        Text = "Hata kayıtlarını inceleyebilir, eski kurtarma dosyalarını temizleyebilir veya uygulama ayarlarını sıfırlayabilirsiniz.",
+                        Classes = { "muted" },
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    UiHelpers.MakeWrapRow(8, 4,
+                        UiHelpers.MakeIconButton(AppIconKey.FileText, "Hata Kaydını Görüntüle", null, () => _ = ViewCrashLogAsync(), "crash.log dosyasını incele", 14),
+                        UiHelpers.MakeButton("Hata Kaydını Temizle", null, ClearCrashLog),
+                        UiHelpers.MakeButton("Kurtarma Önbelleğini Temizle", null, () => _ = ClearAutosaveCacheAsync()),
+                        UiHelpers.MakeIconButton(AppIconKey.Warning, "Ayarları Sıfırla", "danger", () => _ = ResetAllSettingsAsync(), null, 14))
+                }
+            }
+        };
 
         return new StackPanel
         {
@@ -656,45 +1012,55 @@ public class SettingsView : UserControl, IDisposable
         var mode = AppUpdateService.DetectInstallMode();
         _updateSummaryText.Text = $"Mevcut sürüm: v{AppUpdateService.CurrentVersion}";
         _updateAssetInfoText.Text = $"Kurulum türü: {AppUpdateService.GetInstallModeDisplayName(mode)}";
-        _updateNotesText.Text = "GitHub'daki yeni sürümleri denetlemek için 'Güncellemeleri Şimdi Denetle' butonuna tıklayın.";
+        _updateNotesText.Text = "GitHub'daki yeni sürümleri denetlemek için 'Güncellemeleri Denetle' butonuna tıklayın.";
 
         var actionRow = UiHelpers.MakeWrapRow(8, 4,
             _btnCheckUpdates,
             _btnApplyUpdate,
-            UiHelpers.MakeButton("GitHub Releases Sayfasını Aç", null, () => UiHelpers.OpenUrl(_latestCheck?.HtmlUrl ?? AppUpdateService.ReleasesPageUrl)));
+            UiHelpers.MakeIconButton(AppIconKey.ExternalLink, "GitHub Sürümleri", null, () => UiHelpers.OpenUrl(_latestCheck?.HtmlUrl ?? AppUpdateService.ReleasesPageUrl), null, 14));
 
-        var updateCard = UiHelpers.CreateCard(new StackPanel
+        var updateCard = new Border
         {
-            Spacing = 10,
-            Children =
+            Classes = { "card" },
+            Padding = new Thickness(16),
+            Child = new StackPanel
             {
-                UiHelpers.SectionTitle("UYGULAMA GÜNCELLEME YÖNETİCİSİ"),
-                _updateSummaryText,
-                _updateAssetInfoText,
-                _chkUpdatesOnStartup,
-                actionRow,
-                _updateProgressBar,
-                _updateProgressLabel
-            }
-        }, 14);
-
-        var notesCard = UiHelpers.CreateCard(new StackPanel
-        {
-            Spacing = 6,
-            Children =
-            {
-                UiHelpers.SectionTitle("SÜRÜM NOTLARI VE HAKKINDA"),
-                new ScrollViewer { MaxHeight = 220, Content = _updateNotesText },
-                new Separator { Margin = new Thickness(0, 4) },
-                new TextBlock
+                Spacing = 10,
+                Children =
                 {
-                    Text = $"Okul Stüdyo v{AppUpdateService.CurrentVersion} (.NET 8 • Avalonia UI 11 • SkiaSharp • PdfPig)  •  Açık kaynaklı okul tören ve yönetim stüdyosu.",
-                    Classes = { "muted" },
-                    FontSize = 11.5,
-                    TextWrapping = TextWrapping.Wrap
+                    UiHelpers.SectionTitle("Güncelleme Yöneticisi"),
+                    _updateSummaryText,
+                    _updateAssetInfoText,
+                    _chkUpdatesOnStartup,
+                    actionRow,
+                    _updateProgressBar,
+                    _updateProgressLabel
                 }
             }
-        }, 14);
+        };
+
+        var notesCard = new Border
+        {
+            Classes = { "card" },
+            Padding = new Thickness(16),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    UiHelpers.SectionTitle("Sürüm Notları ve Hakkında"),
+                    new ScrollViewer { MaxHeight = 220, Content = _updateNotesText },
+                    new Separator { Margin = new Thickness(0, 4) },
+                    new TextBlock
+                    {
+                        Text = $"Okul Stüdyo v{AppUpdateService.CurrentVersion} (.NET 8 • Avalonia UI 11 • SkiaSharp • PdfPig)  •  Açık kaynaklı okul tören ve yönetim stüdyosu.",
+                        Classes = { "muted" },
+                        FontSize = 11.5,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                }
+            }
+        };
 
         return new StackPanel
         {
@@ -732,24 +1098,24 @@ public class SettingsView : UserControl, IDisposable
     {
         if (!res.Success)
         {
-            _updateSummaryText.Text = "⚠ " + res.ErrorMessage;
-            _updateSummaryText.Foreground = new SolidColorBrush(Color.Parse("#D97706"));
+            _updateSummaryText.Text = res.ErrorMessage;
+            _updateSummaryText[!TextBlock.ForegroundProperty] = _updateSummaryText.GetResourceObservable("WarningBrush").ToBinding();
             _btnApplyUpdate.IsVisible = false;
             return;
         }
 
         if (!res.HasUpdate)
         {
-            _updateSummaryText.Text = $"✓ Güncelsiniz! En son sürüm (v{res.CurrentVersion}) kullanılıyor.";
-            _updateSummaryText.Foreground = new SolidColorBrush(Color.Parse("#16A34A"));
+            _updateSummaryText.Text = $"Güncelsiniz — En son sürüm (v{res.CurrentVersion}) kullanılıyor.";
+            _updateSummaryText[!TextBlock.ForegroundProperty] = _updateSummaryText.GetResourceObservable("SuccessBrush").ToBinding();
             _updateAssetInfoText.Text = $"Kurulum türü: {AppUpdateService.GetInstallModeDisplayName(res.InstallMode)}";
             _updateNotesText.Text = string.IsNullOrWhiteSpace(res.ReleaseNotes) ? "Ek sürüm notu girilmemiş." : res.ReleaseNotes;
             _btnApplyUpdate.IsVisible = false;
             return;
         }
 
-        _updateSummaryText.Text = $"✨ Yeni sürüm mevcut: v{res.LatestVersion} (sizdeki: v{res.CurrentVersion})";
-        _updateSummaryText.Foreground = new SolidColorBrush(Color.Parse("#2563EB"));
+        _updateSummaryText.Text = $"Yeni sürüm mevcut: v{res.LatestVersion} (sizdeki: v{res.CurrentVersion})";
+        _updateSummaryText[!TextBlock.ForegroundProperty] = _updateSummaryText.GetResourceObservable("AccentTextBrush").ToBinding();
         _updateNotesText.Text = string.IsNullOrWhiteSpace(res.ReleaseNotes) ? $"Sürüm: {res.ReleaseName}" : res.ReleaseNotes;
 
         if (res.InstallMode == UpdateInstallMode.DevelopmentSourceBuild)
@@ -766,9 +1132,22 @@ public class SettingsView : UserControl, IDisposable
             string kindTag = isLite ? "Hafif Güncelleme Paketi (tools & libvlc korunur)" : "Tam Kurulum Paketi";
             _updateAssetInfoText.Text = $"Hazır paket: {asset.Name} ({mb:0.1} MB) — {kindTag}";
 
-            _btnApplyUpdate.Content = res.InstallMode == UpdateInstallMode.LinuxSystemDeb
-                ? "⬇ .deb Paketini İndir"
-                : "⬇ İndir, Güncelle ve Yeniden Başlat";
+            _btnApplyUpdate.Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    AppIcons.Create(AppIconKey.Download, 14),
+                    new TextBlock
+                    {
+                        Text = res.InstallMode == UpdateInstallMode.LinuxSystemDeb
+                            ? ".deb Paketini İndir"
+                            : "İndir, Güncelle ve Yeniden Başlat",
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                }
+            };
             _btnApplyUpdate.IsVisible = true;
         }
         else
@@ -854,7 +1233,7 @@ public class SettingsView : UserControl, IDisposable
         AppModuleCatalog.ApplyPreset(_settings, presetKey);
         _syncing = true;
         RefreshModuleCheckboxes();
-        RefreshStartupCombo();
+        RefreshStartupCombo(persistFallback: true);
         _syncing = false;
         PersistAndNotifySettings();
     }
@@ -872,19 +1251,29 @@ public class SettingsView : UserControl, IDisposable
         _moduleCountLabel.Text = $"{cnt} / {AppModuleCatalog.All.Count} modül etkin";
     }
 
-    private void RefreshStartupCombo()
+    private void RefreshStartupCombo(bool persistFallback = false)
     {
         _startupCombo.Items.Clear();
-        _startupCombo.Items.Add(new ComboBoxItem { Content = "🏠 Ana Menü", Tag = "Home" });
+        _startupCombo.Items.Add(new ComboBoxItem { Content = "Ana Menü", Tag = "Home" });
         int selIdx = 0;
         int idx = 1;
+        bool matched = string.Equals(_settings.StartupPage, "Home", StringComparison.OrdinalIgnoreCase);
+
         foreach (var mod in AppModuleCatalog.All)
         {
             if (!AppModuleCatalog.IsEnabled(_settings, mod.Id)) continue;
             _startupCombo.Items.Add(new ComboBoxItem { Content = mod.Title, Tag = mod.Key });
             if (string.Equals(mod.Key, _settings.StartupPage, StringComparison.OrdinalIgnoreCase))
+            {
                 selIdx = idx;
+                matched = true;
+            }
             idx++;
+        }
+
+        if (!matched && persistFallback)
+        {
+            _settings.StartupPage = "Home";
         }
         _startupCombo.SelectedIndex = selIdx;
     }
@@ -903,12 +1292,12 @@ public class SettingsView : UserControl, IDisposable
         var ff = MediaDownloadEngine.LocateFfmpeg();
         var js = MediaDownloadEngine.LocateJsRuntime(out var jsName);
         LibVlcHost.EnsureInitialized();
-        var vlcStatus = LibVlcHost.IsAvailable ? "✓ Hazır" : $"✕ Yok ({LibVlcHost.UnavailableReason})";
+        var vlcStatus = LibVlcHost.IsAvailable ? "Hazır" : $"Kurulu değil ({LibVlcHost.UnavailableReason})";
 
         _toolsStatusText.Text =
-            $"• yt-dlp: {(string.IsNullOrEmpty(yt) ? "✕ Kurulu değil" : "✓ Hazır (" + Path.GetFileName(yt) + ")")}\n" +
-            $"• FFmpeg: {(string.IsNullOrEmpty(ff) ? "✕ Kurulu değil" : "✓ Hazır")}\n" +
-            $"• JS Motoru (Deno/Node): {(string.IsNullOrEmpty(js) ? "✕ Kurulu değil" : $"✓ Hazır ({jsName})")}\n" +
+            $"• yt-dlp: {(string.IsNullOrEmpty(yt) ? "Kurulu değil" : "Hazır (" + Path.GetFileName(yt) + ")")}\n" +
+            $"• FFmpeg: {(string.IsNullOrEmpty(ff) ? "Kurulu değil" : "Hazır")}\n" +
+            $"• JS Motoru (Deno/Node): {(string.IsNullOrEmpty(js) ? "Kurulu değil" : $"Hazır ({jsName})")}\n" +
             $"• LibVLC Video/Ses: {vlcStatus}";
     }
 
@@ -961,7 +1350,8 @@ public class SettingsView : UserControl, IDisposable
     {
         bool portable = AppStoragePaths.IsPortableMode;
         _modeBadgeText.Text = portable ? "USB Taşınabilir Mod Etkin" : "Standart Mod (Sistem Klasörü)";
-        _modeBadge.Background = new SolidColorBrush(Color.Parse(portable ? "#059669" : "#2563EB"));
+        _modeBadge[!Border.BackgroundProperty] = _modeBadge.GetResourceObservable(portable ? "SuccessSoftBrush" : "AccentSoftBrush").ToBinding();
+        _modeBadgeText[!TextBlock.ForegroundProperty] = _modeBadgeText.GetResourceObservable(portable ? "SuccessBrush" : "AccentTextBrush").ToBinding();
         _dataDirText.Text = "Veri Dizini: " + AppStoragePaths.GetDataDirectory();
         _btnEnablePortable.IsEnabled = !portable;
     }
@@ -1003,6 +1393,7 @@ public class SettingsView : UserControl, IDisposable
                 var png = ImageProcessor.EncodePng(target);
                 _logoBase64 = Convert.ToBase64String(png);
                 RefreshLogoPreview();
+                SetProfileDirty(true);
             }
             finally
             {
@@ -1020,6 +1411,7 @@ public class SettingsView : UserControl, IDisposable
     {
         _logoBase64 = string.Empty;
         RefreshLogoPreview();
+        SetProfileDirty(true);
     }
 
     private void SaveProfile()
@@ -1043,8 +1435,9 @@ public class SettingsView : UserControl, IDisposable
         };
 
         SchoolProfileStore.Save(_profile);
-        _profileSaveStatus.Text = $"✓ Kaydedildi ({DateTime.Now:HH:mm:ss})";
-        _profileSaveStatus.Foreground = new SolidColorBrush(Color.Parse("#16A34A"));
+        _profileDirty = false;
+        _profileSaveStatus.Text = $"Kaydedildi ({DateTime.Now:HH:mm:ss})";
+        _profileSaveStatus[!TextBlock.ForegroundProperty] = _profileSaveStatus.GetResourceObservable("SuccessBrush").ToBinding();
         ProfileSaved?.Invoke(_profile);
     }
 
@@ -1111,7 +1504,7 @@ public class SettingsView : UserControl, IDisposable
         var logPath = Path.Combine(AppStoragePaths.GetDataDirectory(), "crash.log");
         if (!File.Exists(logPath))
         {
-            await UiHelpers.ShowInfoAsync(owner, "Hata Kaydı Yok", "Harika! Şu ana kadar kaydedilmiş herhangi bir kritik hata (crash.log) bulunmuyor.");
+            await UiHelpers.ShowInfoAsync(owner, "Hata Kaydı Yok", "Şu ana kadar kaydedilmiş herhangi bir kritik hata (crash.log) bulunmuyor.");
             return;
         }
         try
@@ -1171,7 +1564,7 @@ public class SettingsView : UserControl, IDisposable
 
         var reset = AppSettingsStore.ResetToDefaults(keepFirstRunCompleted: true);
         SyncSettings(reset);
-        ThemeManager.ApplyTheme((AppTheme)reset.ThemeIndex);
+        ThemeManager.ApplyTheme((AppTheme)ThemeManager.NormalizeThemeIndex(reset.ThemeIndex));
         SettingsChanged?.Invoke(reset.Clone());
         await UiHelpers.ShowInfoAsync(owner, "Sıfırlandı", "Uygulama ayarları varsayılana döndürüldü.");
     }
@@ -1207,16 +1600,6 @@ public class SettingsView : UserControl, IDisposable
         if (cb.Items.Count > 0)
             cb.SelectedIndex = Math.Clamp(defaultIndex, 0, cb.Items.Count - 1);
     }
-
-    private static StackPanel MakeLabeled(string label, Control input) => new()
-    {
-        Spacing = 4,
-        Children =
-        {
-            new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeight.SemiBold },
-            input
-        }
-    };
 
     private static void OpenFolder(string path)
     {

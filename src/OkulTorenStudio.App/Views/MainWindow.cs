@@ -23,24 +23,40 @@ public class MainWindow : Window, IDisposable
 {
     private readonly AudioEngine _audio = new();
     private readonly BellScheduleEngine _bell = new();
-    private readonly TabControl _tabs = new();
     private readonly List<WorkspaceTabEntry> _entries = new();
     private readonly List<DetachedTabWindow> _hiddenForTray = new();
+    private readonly Border _chromeBar;
+    private readonly Border _tabClusterHost;
+    private readonly Border _homeTabBorder;
+    private readonly VectorIcon _homeTabIcon;
+    private readonly TextBlock _homeTabLabel;
+    private readonly ScrollViewer _tabStripScroll;
+    private readonly StackPanel _tabStripPanel = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly Button _tabScrollLeftBtn;
+    private readonly Button _tabScrollRightBtn;
+    private readonly Button _btnNewTab;
+    private readonly Button _btnMainMenu;
+    private readonly Button _btnSettings;
+    private readonly ContentControl _activeContentHost = new();
     private readonly Border _dockDropBanner;
     private readonly HomeView _homeView = new();
-    private readonly Menu _menuBar = new();
+    private readonly ContextMenu _mainMenu = new();
     private readonly ContextMenu _newTabMenu = new();
     private readonly TexturedGradientBackdrop _themeBackdrop = new() { IsVisible = false };
     private readonly HarmonicDotLoader _statusLoader = new()
     {
-        Width = 20,
-        Height = 20,
+        Width = 18,
+        Height = 18,
         PaletteMode = LoaderPaletteMode.ActiveTheme,
         IsActive = false,
         IsVisible = false,
         VerticalAlignment = VerticalAlignment.Center
     };
-    private readonly TextBlock _statusText = new() { Text = "Hazır — Otomatik yedekleme etkin (.NET 8)", FontSize = 12, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _statusText = new() { Text = "Hazır", FontSize = 11.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly Border _statusBellDot;
+    private readonly VectorIcon _statusBellIcon;
+    private readonly TextBlock _statusBellText = new() { Text = "Zil Kapalı", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _statusSchoolText = new() { Text = "Okul Profili", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly Button _statusUpdateBtn;
     private readonly DispatcherTimer _autoSaveTimer;
     private readonly DispatcherTimer _uiStatusTimer;
@@ -50,6 +66,7 @@ public class MainWindow : Window, IDisposable
     private AppSettings _settings = new();
     private SchoolProfile _schoolProfile = new();
     private UpdateCheckResult? _latestUpdateCheck;
+    private WorkspaceTabEntry? _activeEntry;
     private SlideEditorView? _lastActiveDesign;
     private WorkspaceTabEntry? _draggingEntry;
     private Point _dragStartLocal;
@@ -66,7 +83,7 @@ public class MainWindow : Window, IDisposable
 
     public MainWindow()
     {
-        Title = $"Okul Stüdyo v{AppUpdateService.CurrentVersion} (.NET 8)";
+        Title = $"Okul Stüdyo v{AppUpdateService.CurrentVersion}";
         Width = Program.WindowWidth ?? 1520;
         Height = Program.WindowHeight ?? 910;
         MinWidth = 960;
@@ -85,7 +102,12 @@ public class MainWindow : Window, IDisposable
         _schoolProfile = SchoolProfileStore.Load();
         UiHelpers.DefaultExportDirectory = _settings.LastExportDirectory;
 
-        int savedThemeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
+        int savedThemeIdx = ThemeManager.NormalizeThemeIndex(_settings.ThemeIndex);
+        if (savedThemeIdx != _settings.ThemeIndex)
+        {
+            _settings.ThemeIndex = savedThemeIdx;
+            AppSettingsStore.Save(_settings);
+        }
         ThemeManager.ApplyTheme((AppTheme)savedThemeIdx);
         SyncThemeBackdrop(ThemeManager.CurrentTheme);
         _themeChangedHandler = SyncThemeBackdrop;
@@ -109,7 +131,7 @@ public class MainWindow : Window, IDisposable
                 }
                 else
                 {
-                    _statusText.Text = $"{ev.Title} ({kindLabel}, {ev.ScheduledTime}) saati geldi ancak zil ses dosyası seçilmemiş.";
+                    _statusText.Text = $"{ev.Title} ({kindLabel}, {ev.ScheduledTime}) — zil ses dosyası seçilmemiş.";
                 }
             });
             _audio.StatusChanged += (msg, _) => Dispatcher.UIThread.Post(() => _statusText.Text = msg);
@@ -117,63 +139,262 @@ public class MainWindow : Window, IDisposable
 
         var root = new DockPanel();
 
-        // 1. TOP MENU BAR (dynamically filtered by enabled modules)
-        RebuildMenuBar();
-        _menuBar[!BackgroundProperty] = _menuBar.GetResourceObservable("RailBgBrush").ToBinding();
-        DockPanel.SetDock(_menuBar, Dock.Top);
-        root.Children.Add(_menuBar);
+        // 1. SINGLE-ROW BROWSER-STYLE TAB CHROME (40px)
+        _homeTabIcon = AppIcons.Create(AppIconKey.Home, 14);
+        _homeTabLabel = new TextBlock
+        {
+            Text = "Ana Menü",
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _homeTabBorder = new Border
+        {
+            Classes = { "shellTab", "shellTabActive" },
+            Margin = new Thickness(8, 6, 4, 0),
+            Padding = new Thickness(11, 0, 12, 0),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _homeTabIcon, _homeTabLabel }
+            }
+        };
+        ToolTip.SetTip(_homeTabBorder, "Ana Menü (Ctrl+1)");
+        _homeTabBorder.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(_homeTabBorder).Properties.IsLeftButtonPressed)
+                SelectHomeTab();
+        };
 
-        // 2. SUB-HEADER: "+ Yeni Sekme ▾" & "⚙ Ayarlar"
-        var headerBar = new DockPanel { LastChildFill = false, Margin = new Thickness(10, 4, 10, 2) };
+        _tabStripScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Content = _tabStripPanel
+        };
+        _tabStripScroll.PointerWheelChanged += (_, e) =>
+        {
+            if (_tabStripScroll.Extent.Width > _tabStripScroll.Viewport.Width + 1)
+            {
+                double delta = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? e.Delta.X : e.Delta.Y;
+                double next = Math.Clamp(_tabStripScroll.Offset.X - delta * 42, 0, Math.Max(0, _tabStripScroll.Extent.Width - _tabStripScroll.Viewport.Width));
+                _tabStripScroll.Offset = new Vector(next, 0);
+                UpdateTabScrollButtons();
+                e.Handled = true;
+            }
+        };
+        _tabStripScroll.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == ScrollViewer.ExtentProperty || e.Property == ScrollViewer.ViewportProperty || e.Property == ScrollViewer.OffsetProperty)
+                UpdateTabScrollButtons();
+        };
 
-        var btnNewTab = UiHelpers.MakeButton("+ Yeni Sekme ▾", "primary");
+        _tabScrollLeftBtn = UiHelpers.MakeIconOnlyButton(AppIconKey.ChevronLeft, "Sekmeleri sola kaydır", () =>
+        {
+            _tabStripScroll.Offset = new Vector(Math.Max(0, _tabStripScroll.Offset.X - 180), 0);
+            UpdateTabScrollButtons();
+        }, "ghost", 13, 26);
+        _tabScrollLeftBtn.IsVisible = false;
+        _tabScrollLeftBtn.VerticalAlignment = VerticalAlignment.Center;
+        _tabScrollLeftBtn.Margin = new Thickness(0, 4, 2, 0);
+
+        _tabScrollRightBtn = UiHelpers.MakeIconOnlyButton(AppIconKey.ChevronRight, "Sekmeleri sağa kaydır", () =>
+        {
+            double max = Math.Max(0, _tabStripScroll.Extent.Width - _tabStripScroll.Viewport.Width);
+            _tabStripScroll.Offset = new Vector(Math.Min(max, _tabStripScroll.Offset.X + 180), 0);
+            UpdateTabScrollButtons();
+        }, "ghost", 13, 26);
+        _tabScrollRightBtn.IsVisible = false;
+        _tabScrollRightBtn.VerticalAlignment = VerticalAlignment.Center;
+        _tabScrollRightBtn.Margin = new Thickness(2, 4, 2, 0);
+
         RebuildNewTabMenu();
-        btnNewTab.Click += (_, _) => _newTabMenu.Open(btnNewTab);
-        DockPanel.SetDock(btnNewTab, Dock.Left);
+        _btnNewTab = UiHelpers.MakeIconOnlyButton(AppIconKey.Plus, "Yeni Sekme (Ctrl+T)", null, "ghost", 15, 28);
+        _btnNewTab.Margin = new Thickness(2, 4, 4, 0);
+        _btnNewTab.VerticalAlignment = VerticalAlignment.Center;
+        _btnNewTab.Click += (_, _) => _newTabMenu.Open(_btnNewTab);
 
-        var btnSettingsHeader = UiHelpers.MakeButton("⚙ Ayarlar", "ghost", () => OpenSettingsTab(SettingsSection.General));
-        btnSettingsHeader.Margin = new Thickness(6, 0, 0, 0);
-        DockPanel.SetDock(btnSettingsHeader, Dock.Left);
+        // Keep "+" right next to the tabs when few tabs exist, and clamp ScrollViewer cleanly when overflowing
+        _tabClusterHost = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            ClipToBounds = true
+        };
+        _tabStripScroll.ClipToBounds = true;
+        var tabCluster = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Children = { _tabScrollLeftBtn, _tabStripScroll, _tabScrollRightBtn, _btnNewTab }
+        };
+        _tabClusterHost.Child = tabCluster;
+        _tabClusterHost.SizeChanged += (_, _) => UpdateTabScrollButtons();
 
-        headerBar.Children.Add(btnNewTab);
-        headerBar.Children.Add(btnSettingsHeader);
-        DockPanel.SetDock(headerBar, Dock.Top);
-        root.Children.Add(headerBar);
+        RebuildMenuBar();
+        _btnMainMenu = UiHelpers.MakeIconOnlyButton(AppIconKey.Menu, "Menü — Dosya, Sunum ve Tüm Modüller", null, "ghost", 16, 30);
+        _btnMainMenu.VerticalAlignment = VerticalAlignment.Center;
+        _btnMainMenu.Click += (_, _) =>
+        {
+            RebuildMenuBar();
+            _mainMenu.Open(_btnMainMenu);
+        };
 
-        // 3. STATUS BAR (includes optional unobtrusive update notification pill)
-        _statusUpdateBtn = UiHelpers.MakeButton("🔔 Güncelleme Var", "primary", () => OpenSettingsTab(SettingsSection.Updates));
-        _statusUpdateBtn.Padding = new Thickness(9, 2);
+        _btnSettings = UiHelpers.MakeIconOnlyButton(AppIconKey.Settings, "Ayarlar (Ctrl+,)", () => OpenSettingsTab(SettingsSection.General), "ghost", 16, 30);
+        _btnSettings.VerticalAlignment = VerticalAlignment.Center;
+
+        var rightDivider = new Border
+        {
+            Width = 1,
+            Height = 16,
+            Margin = new Thickness(4, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        rightDivider[!Border.BackgroundProperty] = rightDivider.GetResourceObservable("DividerBrush").ToBinding();
+
+        var rightTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            Margin = new Thickness(6, 4, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { rightDivider, _btnMainMenu, _btnSettings }
+        };
+
+        var chromeGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        Grid.SetColumn(_homeTabBorder, 0);
+        Grid.SetColumn(_tabClusterHost, 1);
+        Grid.SetColumn(rightTools, 2);
+        chromeGrid.Children.Add(_homeTabBorder);
+        chromeGrid.Children.Add(_tabClusterHost);
+        chromeGrid.Children.Add(rightTools);
+
+        _chromeBar = new Border
+        {
+            Height = 40,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = chromeGrid
+        };
+        _chromeBar[!Border.BackgroundProperty] = _chromeBar.GetResourceObservable("ChromeBgBrush").ToBinding();
+        _chromeBar[!Border.BorderBrushProperty] = _chromeBar.GetResourceObservable("DividerBrush").ToBinding();
+        DockPanel.SetDock(_chromeBar, Dock.Top);
+        root.Children.Add(_chromeBar);
+
+        // 2. ENRICHED 28px BOTTOM STATUS BAR (Loader/Message | Live Bell Pill | School | Update)
+        _statusBellDot = new Border
+        {
+            Width = 7,
+            Height = 7,
+            CornerRadius = new CornerRadius(4),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _statusBellDot[!Border.BackgroundProperty] = _statusBellDot.GetResourceObservable("MutedTextBrush").ToBinding();
+        _statusBellIcon = AppIcons.Create(AppIconKey.BellOff, 13);
+
+        var statusBellBtn = new Button
+        {
+            Classes = { "ghost", "compact" },
+            Padding = new Thickness(8, 2),
+            MinHeight = 22,
+            Height = 22,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _statusBellDot, _statusBellIcon, _statusBellText }
+            }
+        };
+        ToolTip.SetTip(statusBellBtn, "Ders ve Zil Planı'nı aç");
+        statusBellBtn.Click += (_, _) => OpenNewBellScheduleTab();
+
+        var schoolIcon = AppIcons.Create(AppIconKey.School, 13);
+        var statusSchoolBtn = new Button
+        {
+            Classes = { "ghost", "compact" },
+            Padding = new Thickness(8, 2),
+            MinHeight = 22,
+            Height = 22,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { schoolIcon, _statusSchoolText }
+            }
+        };
+        ToolTip.SetTip(statusSchoolBtn, "Okul Profili ve Logo ayarlarını aç");
+        statusSchoolBtn.Click += (_, _) => OpenSettingsTab(SettingsSection.SchoolProfile);
+
+        var statusSep = new Border
+        {
+            Width = 1,
+            Height = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(2, 0)
+        };
+        statusSep[!Border.BackgroundProperty] = statusSep.GetResourceObservable("DividerBrush").ToBinding();
+
+        _statusUpdateBtn = UiHelpers.MakeIconButton(AppIconKey.Update, "Güncelleme", "secondary compact",
+            () => OpenSettingsTab(SettingsSection.Updates), "Yeni sürüm detaylarını görüntüle", 12);
+        _statusUpdateBtn.Padding = new Thickness(8, 2);
+        _statusUpdateBtn.MinHeight = 22;
+        _statusUpdateBtn.Height = 22;
         _statusUpdateBtn.FontSize = 11;
         _statusUpdateBtn.IsVisible = false;
 
+        var statusRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { statusBellBtn, statusSep, statusSchoolBtn, _statusUpdateBtn }
+        };
+
         var statusBarInner = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(_statusUpdateBtn, Dock.Right);
-        statusBarInner.Children.Add(_statusUpdateBtn);
+        DockPanel.SetDock(statusRight, Dock.Right);
+        statusBarInner.Children.Add(statusRight);
         statusBarInner.Children.Add(new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0),
             Children = { _statusLoader, _statusText }
         });
 
         var statusBar = new Border
         {
-            Padding = new Thickness(14, 5),
+            Height = 28,
+            Padding = new Thickness(12, 0, 8, 0),
+            BorderThickness = new Thickness(0, 1, 0, 0),
             Child = statusBarInner
         };
-        statusBar[!BackgroundProperty] = statusBar.GetResourceObservable("RailBgBrush").ToBinding();
+        statusBar[!Border.BackgroundProperty] = statusBar.GetResourceObservable("ChromeBgBrush").ToBinding();
+        statusBar[!Border.BorderBrushProperty] = statusBar.GetResourceObservable("DividerBrush").ToBinding();
         DockPanel.SetDock(statusBar, Dock.Bottom);
         root.Children.Add(statusBar);
 
-        // 4. DOCK DROP HIGHLIGHT BANNER + PERMANENT TAB 0: ANA MENÜ
+        // 3. DOCK DROP HIGHLIGHT BANNER + ACTIVE CONTENT HOST
+        var dockIcon = AppIcons.Create(AppIconKey.DockIn, 14);
+        dockIcon[!VectorIcon.IconBrushProperty] = dockIcon.GetResourceObservable("AccentTextBrush").ToBinding();
         var dockLabel = new TextBlock
         {
-            Text = "↙ Sekmeyi ana pencereye eklemek için buraya bırakın",
-            FontSize = 12.5,
+            Text = "Sekmeyi ana pencereye eklemek için buraya bırakın",
+            FontSize = 12,
             FontWeight = FontWeight.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center
         };
-        dockLabel[!TextBlock.ForegroundProperty] = dockLabel.GetResourceObservable("AccentBrush").ToBinding();
+        dockLabel[!TextBlock.ForegroundProperty] = dockLabel.GetResourceObservable("AccentTextBrush").ToBinding();
         _dockDropBanner = new Border
         {
             Margin = new Thickness(10, 4, 10, 0),
@@ -181,15 +402,22 @@ public class MainWindow : Window, IDisposable
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1.5),
             IsVisible = false,
-            Child = dockLabel
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { dockIcon, dockLabel }
+            }
         };
         _dockDropBanner[!Border.BackgroundProperty] = _dockDropBanner.GetResourceObservable("AccentSoftBrush").ToBinding();
         _dockDropBanner[!Border.BorderBrushProperty] = _dockDropBanner.GetResourceObservable("AccentBrush").ToBinding();
         DockPanel.SetDock(_dockDropBanner, Dock.Top);
         root.Children.Add(_dockDropBanner);
 
-        _tabs.Items.Add(new TabItem { Header = "Ana Menü", Content = _homeView });
-        root.Children.Add(_tabs);
+        _activeContentHost.Content = _homeView;
+        UpdateTabSelectionVisuals();
+        root.Children.Add(_activeContentHost);
 
         var hostGrid = new Grid();
         hostGrid.Children.Add(_themeBackdrop);
@@ -205,6 +433,8 @@ public class MainWindow : Window, IDisposable
             AppSettingsStore.Save(_settings);
         };
         _homeView.OpenSettingsRequested += () => OpenSettingsTab(SettingsSection.General);
+        _homeView.OpenSchoolProfileRequested += () => OpenSettingsTab(SettingsSection.SchoolProfile);
+        _homeView.OpenModulesSettingsRequested += () => OpenSettingsTab(SettingsSection.Modules);
         _homeView.OpenUpdatesRequested += () => OpenSettingsTab(SettingsSection.Updates);
         _homeView.DismissUpdateRequested += ver =>
         {
@@ -215,6 +445,7 @@ public class MainWindow : Window, IDisposable
         _homeView.OpenExternalFileRequested += () => _ = OpenExternalFileDialogAsync();
         _homeView.OpenProjectRequested += () => _ = OpenProjectDialogAsync();
         _homeView.OpenRecentFileRequested += p => _ = OpenFileByPathAsync(p);
+        _homeView.RemoveRecentFileRequested += RemoveRecentFile;
         _homeView.ClearRecentFilesRequested += ClearRecentFiles;
         _homeView.NewCeremonyConsoleRequested += () => OpenCeremonyConsoleTab();
         _homeView.NewPresentationRequested += () => OpenNewDesignTab(PagePreset.Presentation_16_9);
@@ -228,21 +459,8 @@ public class MainWindow : Window, IDisposable
         _homeView.NewDutyRosterRequested += () => OpenNewDutyRosterTab();
         _homeView.NewQrCodeRequested += () => OpenNewQrCodeTab();
 
-        // Keyboard shortcuts
-        KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.S && e.KeyModifiers.HasFlag(KeyModifiers.Control))
-            {
-                bool saveAs = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-                if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, saveAs);
-                e.Handled = true;
-            }
-            else if (e.Key == Key.F5)
-            {
-                if (ActiveDesignView() is { } ed) LaunchPresentation(ed, ed.CurrentSlideIndex);
-                e.Handled = true;
-            }
-        };
+        // Keyboard shortcuts (Pro power-user ergonomics)
+        KeyDown += OnShellKeyDown;
 
         // Auto-Save Crash Recovery Timer (configurable via Settings)
         int autoSaveSecs = _settings.AutoSaveIntervalSeconds;
@@ -347,54 +565,235 @@ public class MainWindow : Window, IDisposable
         _themeBackdrop.IsVisible = preset != TexturedGradientPreset.None;
     }
 
+    private void OnShellKeyDown(object? sender, KeyEventArgs e)
+    {
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        if (ctrl && e.Key is Key.T or Key.N)
+        {
+            _newTabMenu.Open(_btnNewTab);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.W && _activeEntry is not null)
+        {
+            _ = CloseEntryAsync(_activeEntry);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.O)
+        {
+            _ = OpenExternalFileDialogAsync();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.OemComma)
+        {
+            OpenSettingsTab(SettingsSection.General);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.Tab)
+        {
+            CycleTabs(forward: !shift);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key >= Key.D1 && e.Key <= Key.D9)
+        {
+            int idx = e.Key - Key.D1;
+            if (idx == 0)
+            {
+                SelectHomeTab();
+            }
+            else
+            {
+                var docked = GetDockedEntriesInVisualOrder();
+                if (idx - 1 < docked.Count)
+                    SelectEntry(docked[idx - 1]);
+            }
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.S)
+        {
+            if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, shift);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.F5)
+        {
+            if (ActiveDesignView() is { } ed) LaunchPresentation(ed, ed.CurrentSlideIndex);
+            e.Handled = true;
+        }
+    }
+
+    private void CycleTabs(bool forward)
+    {
+        var docked = GetDockedEntriesInVisualOrder();
+        int total = docked.Count + 1;
+        if (total <= 1) return;
+
+        int cur = _activeEntry is null ? 0 : docked.IndexOf(_activeEntry) + 1;
+        if (cur < 0) cur = 0;
+        int next = forward ? (cur + 1) % total : (cur - 1 + total) % total;
+
+        if (next == 0) SelectHomeTab();
+        else SelectEntry(docked[next - 1]);
+    }
+
+    private List<WorkspaceTabEntry> GetDockedEntriesInVisualOrder()
+    {
+        var list = new List<WorkspaceTabEntry>();
+        foreach (var child in _tabStripPanel.Children)
+        {
+            if (child is Border b && b.Tag is WorkspaceTabEntry entry && !entry.IsDetached)
+                list.Add(entry);
+        }
+        return list;
+    }
+
+    private bool _updatingTabScroll;
+
+    private void UpdateTabScrollButtons()
+    {
+        if (_updatingTabScroll) return;
+        _updatingTabScroll = true;
+        try
+        {
+            double hostW = _tabClusterHost.Bounds.Width;
+            if (hostW <= 0) return;
+
+            double desiredW = _tabStripPanel.DesiredSize.Width;
+            double plusReserve = 42;
+            bool overflowing = desiredW > hostW - plusReserve + 1;
+
+            _tabScrollLeftBtn.IsVisible = overflowing;
+            _tabScrollRightBtn.IsVisible = overflowing;
+
+            double reserve = overflowing ? 104 : plusReserve;
+            double newMaxW = Math.Max(60, hostW - reserve);
+            if (Math.Abs(_tabStripScroll.MaxWidth - newMaxW) > 0.5)
+                _tabStripScroll.MaxWidth = newMaxW;
+
+            if (overflowing)
+            {
+                double maxOff = Math.Max(0, _tabStripScroll.Extent.Width - _tabStripScroll.Viewport.Width);
+                _tabScrollLeftBtn.IsEnabled = _tabStripScroll.Offset.X > 1;
+                _tabScrollRightBtn.IsEnabled = _tabStripScroll.Offset.X < maxOff - 1;
+            }
+        }
+        finally
+        {
+            _updatingTabScroll = false;
+        }
+    }
+
+    private void UpdateTabSelectionVisuals()
+    {
+        bool homeActive = _activeEntry is null;
+        SetShellTabActive(_homeTabBorder, homeActive);
+        _homeTabIcon.IconBrush = UiHelpers.GetBrush(_homeTabIcon, homeActive ? "AccentTextBrush" : "MutedTextBrush", homeActive ? "#1D4ED8" : "#52627A");
+        _homeTabLabel.Foreground = UiHelpers.GetBrush(_homeTabLabel, homeActive ? "PrimaryTextBrush" : "MutedTextBrush", homeActive ? "#0F172A" : "#52627A");
+
+        foreach (var child in _tabStripPanel.Children)
+        {
+            if (child is not Border tabBorder || tabBorder.Tag is not WorkspaceTabEntry entry) continue;
+            bool isActive = ReferenceEquals(entry, _activeEntry);
+            SetShellTabActive(tabBorder, isActive);
+            if (entry.DockedTitleBlock is { } tb)
+            {
+                tb.Foreground = UiHelpers.GetBrush(tb, isActive ? "PrimaryTextBrush" : "MutedTextBrush", isActive ? "#0F172A" : "#52627A");
+                tb.FontWeight = isActive ? FontWeight.SemiBold : FontWeight.Medium;
+            }
+            if (tabBorder.Child is StackPanel row && row.Children.Count > 0 && row.Children[0] is VectorIcon vi)
+            {
+                vi.IconBrush = UiHelpers.GetBrush(vi, isActive ? "AccentTextBrush" : "MutedTextBrush", isActive ? "#1D4ED8" : "#52627A");
+            }
+        }
+    }
+
+    private static void SetShellTabActive(Border tabBorder, bool active)
+    {
+        if (active)
+        {
+            if (!tabBorder.Classes.Contains("shellTabActive"))
+                tabBorder.Classes.Add("shellTabActive");
+        }
+        else
+        {
+            tabBorder.Classes.Remove("shellTabActive");
+        }
+    }
+
+    private void SelectHomeTab()
+    {
+        _activeEntry = null;
+        _activeContentHost.Content = _homeView;
+        UpdateTabSelectionVisuals();
+    }
+
+    private void SelectEntry(WorkspaceTabEntry entry)
+    {
+        if (entry.IsDetached && entry.DetachedWindow is { } win)
+        {
+            if (!win.IsVisible) win.Show();
+            if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
+            win.Activate();
+            return;
+        }
+
+        _activeEntry = entry;
+        _activeContentHost.Content = entry.Content;
+        if (entry.Content is SlideEditorView ed)
+            _lastActiveDesign = ed;
+        UpdateTabSelectionVisuals();
+        entry.DockedTabElement?.BringIntoView();
+        Dispatcher.UIThread.Post(UpdateTabScrollButtons, DispatcherPriority.Render);
+    }
+
     private void RebuildMenuBar()
     {
-        var fileItems = new List<Control>();
-        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.CeremonyConsole))
-            fileItems.Add(UiHelpers.MakeMenuItem("Tören ve Sahne Masası", () => OpenCeremonyConsoleTab()));
-        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.Presentation))
-            fileItems.Add(UiHelpers.MakeMenuItem("Yeni Sunum / Tasarım", () => OpenNewDesignTab(PagePreset.Presentation_16_9)));
-        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.PosterA4))
-            fileItems.Add(UiHelpers.MakeMenuItem("Yeni A4 Afiş / Belge", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş")));
-        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.PhotoEditor))
-            fileItems.Add(UiHelpers.MakeMenuItem("Fotoğraf Editörü", () => OpenNewPhotoEditorTab()));
-        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.MediaDownloader))
-            fileItems.Add(UiHelpers.MakeMenuItem("Video ve Ses İndirici", () => OpenNewMediaDownloaderTab()));
-        if (fileItems.Count > 0)
-            fileItems.Add(new Separator());
-
-        fileItems.Add(UiHelpers.MakeMenuItem("Dosya Aç (PPTX / Görsel / .toren / .torenpak)...", () => _ = OpenExternalFileDialogAsync()));
-        fileItems.Add(UiHelpers.MakeMenuItem("Projeyi Kaydet (Ctrl+S)", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, false); }));
-        fileItems.Add(UiHelpers.MakeMenuItem("Projeyi Farklı Kaydet (Ctrl+Shift+S)...", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, true); }));
-        fileItems.Add(new Separator());
-        fileItems.Add(UiHelpers.MakeMenuItem("Tamamen Çıkış", () => { _forceQuit = true; Close(); }));
-
-        var fileMenu = new MenuItem { Header = "_Dosya", ItemsSource = fileItems };
-
-        var presItems = new List<Control>();
-        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.CeremonyConsole))
-            presItems.Add(UiHelpers.MakeMenuItem("Tören ve Sahne Masasını Aç", () => OpenCeremonyConsoleTab()));
-        presItems.Add(UiHelpers.MakeMenuItem("Sunumu Başlat (F5)", () => { if (ActiveDesignView() is { } ed) LaunchPresentation(ed, ed.CurrentSlideIndex); }));
-        var presMenu = new MenuItem { Header = "_Sunum", ItemsSource = presItems };
-
-        var settingsItems = new List<Control>
+        var items = new List<Control>
         {
-            UiHelpers.MakeMenuItem("⚙ Ayarlar Merkezi", () => OpenSettingsTab(SettingsSection.General)),
-            UiHelpers.MakeMenuItem("🧩 Modülleri Yönet", () => OpenSettingsTab(SettingsSection.Modules)),
-            UiHelpers.MakeMenuItem("🏫 Okul Profili ve Logo", () => OpenSettingsTab(SettingsSection.SchoolProfile)),
-            UiHelpers.MakeMenuItem("💾 Depolama, USB Yedek & Araçlar", () => OpenSettingsTab(SettingsSection.StorageTools)),
-            UiHelpers.MakeMenuItem("🔄 Güncellemeleri Denetle", () => OpenSettingsTab(SettingsSection.Updates)),
+            UiHelpers.MakeMenuItem("Dosya Aç...", () => _ = OpenExternalFileDialogAsync(), AppIconKey.FolderOpen, "Ctrl+O"),
+            UiHelpers.MakeMenuItem("Kaydet", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, false); }, AppIconKey.Save, "Ctrl+S"),
+            UiHelpers.MakeMenuItem("Farklı Kaydet...", () => { if (ActiveDesignView() is { } ed) _ = SaveDesignAsync(ed, true); }, AppIconKey.Save, "Ctrl+Shift+S"),
             new Separator(),
-            UiHelpers.MakeMenuItem("🪄 İlk Kurulum Sihirbazı...", () => _ = RerunSetupWizardAsync())
+            UiHelpers.MakeMenuItem("Sunumu Başlat", () => { if (ActiveDesignView() is { } ed) LaunchPresentation(ed, ed.CurrentSlideIndex); }, AppIconKey.Play, "F5"),
+            new Separator()
         };
-        if (AppModuleCatalog.IsEnabled(_settings, AppModuleId.BellSchedule))
-        {
-            settingsItems.Add(new Separator());
-            settingsItems.Add(UiHelpers.MakeMenuItem("Ders ve Zil Planı", () => OpenNewBellScheduleTab()));
-        }
-        var settingsMenu = new MenuItem { Header = "_Ayarlar", ItemsSource = settingsItems };
 
-        _menuBar.ItemsSource = new[] { fileMenu, presMenu, settingsMenu };
+        var auditoriumMods = AppModuleCatalog.All.Where(m => m.Group == "Auditorium" && AppModuleCatalog.IsEnabled(_settings, m.Id)).ToList();
+        if (auditoriumMods.Count > 0)
+        {
+            var sub = new List<Control>();
+            foreach (var m in auditoriumMods)
+                sub.Add(UiHelpers.MakeMenuItem(m.Title, () => OpenModuleById(m.Id), AppIcons.ForModule(m.Id)));
+            items.Add(new MenuItem { Header = "Konferans & Medya", Icon = AppIcons.Create(AppIconKey.Stage, 14), ItemsSource = sub });
+        }
+
+        var adminMods = AppModuleCatalog.All.Where(m => m.Group == "Admin" && AppModuleCatalog.IsEnabled(_settings, m.Id)).ToList();
+        if (adminMods.Count > 0)
+        {
+            var sub = new List<Control>();
+            foreach (var m in adminMods)
+                sub.Add(UiHelpers.MakeMenuItem(m.Title, () => OpenModuleById(m.Id), AppIcons.ForModule(m.Id)));
+            items.Add(new MenuItem { Header = "Okul İdaresi", Icon = AppIcons.Create(AppIconKey.School, 14), ItemsSource = sub });
+        }
+
+        items.Add(new Separator());
+        items.Add(UiHelpers.MakeMenuItem("Ayarlar", () => OpenSettingsTab(SettingsSection.General), AppIconKey.Settings, "Ctrl+,"));
+        items.Add(UiHelpers.MakeMenuItem("Okul Profili ve Logo", () => OpenSettingsTab(SettingsSection.SchoolProfile), AppIconKey.School));
+        items.Add(UiHelpers.MakeMenuItem("Modülleri Yönet", () => OpenSettingsTab(SettingsSection.Modules), AppIconKey.Shapes));
+        items.Add(UiHelpers.MakeMenuItem("Depolama ve Yedekleme", () => OpenSettingsTab(SettingsSection.StorageTools), AppIconKey.HardDrive));
+        items.Add(UiHelpers.MakeMenuItem("Güncellemeleri Denetle", () => OpenSettingsTab(SettingsSection.Updates), AppIconKey.Update));
+        items.Add(UiHelpers.MakeMenuItem("İlk Kurulum Sihirbazı...", () => _ = RerunSetupWizardAsync(), AppIconKey.Wizard));
+        items.Add(new Separator());
+        items.Add(UiHelpers.MakeMenuItem("Tamamen Çıkış", () => { _forceQuit = true; Close(); }, AppIconKey.Close));
+
+        _mainMenu.ItemsSource = items;
     }
 
     private void RebuildNewTabMenu()
@@ -404,23 +803,23 @@ public class MainWindow : Window, IDisposable
         void AddIfEnabled(AppModuleId id, string label, Action open)
         {
             if (AppModuleCatalog.IsEnabled(_settings, id))
-                items.Add(UiHelpers.MakeMenuItem(label, open));
+                items.Add(UiHelpers.MakeMenuItem(label, open, AppIcons.ForModule(id)));
         }
 
-        AddIfEnabled(AppModuleId.CeremonyConsole, "Tören ve Sahne Masası (Operatör Konsolu)", () => OpenCeremonyConsoleTab());
-        AddIfEnabled(AppModuleId.Presentation, "Sunum / Tasarım Sekmesi", () => OpenNewDesignTab(PagePreset.Presentation_16_9));
-        AddIfEnabled(AppModuleId.PosterA4, "A4 Afiş / Belge Sekmesi", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş"));
-        AddIfEnabled(AppModuleId.PhotoEditor, "Fotoğraf Editörü Sekmesi", () => OpenNewPhotoEditorTab());
-        AddIfEnabled(AppModuleId.MediaDownloader, "Video ve Ses İndirici Sekmesi", () => OpenNewMediaDownloaderTab());
+        AddIfEnabled(AppModuleId.CeremonyConsole, "Tören ve Sahne Masası", () => OpenCeremonyConsoleTab());
+        AddIfEnabled(AppModuleId.Presentation, "Yeni Sunum / Tasarım", () => OpenNewDesignTab(PagePreset.Presentation_16_9));
+        AddIfEnabled(AppModuleId.PosterA4, "A4 Afiş / Belge", () => OpenNewDesignTab(PagePreset.Poster_A4_Portrait, "A4 Afiş"));
+        AddIfEnabled(AppModuleId.PhotoEditor, "Fotoğraf Editörü", () => OpenNewPhotoEditorTab());
+        AddIfEnabled(AppModuleId.MediaDownloader, "Video / Ses İndirici", () => OpenNewMediaDownloaderTab());
 
         int firstGroupCount = items.Count;
         int secondGroupStart = items.Count;
-        AddIfEnabled(AppModuleId.BellSchedule, "Ders ve Zil Planı Sekmesi", () => OpenNewBellScheduleTab());
-        AddIfEnabled(AppModuleId.Timetable, "Sınıf Ders Programı Sekmesi", () => OpenNewTimetableTab());
-        AddIfEnabled(AppModuleId.Petition, "Dilekçe Taslağı Sekmesi", () => OpenNewPetitionTab());
-        AddIfEnabled(AppModuleId.ExamSeating, "Kelebek Sınav Planı Sekmesi", () => OpenNewExamSeatingTab());
-        AddIfEnabled(AppModuleId.DutyRoster, "Nöbet Çizelgesi Sekmesi", () => OpenNewDutyRosterTab());
-        AddIfEnabled(AppModuleId.QrCode, "QR Kod Oluşturucu Sekmesi", () => OpenNewQrCodeTab());
+        AddIfEnabled(AppModuleId.BellSchedule, "Ders ve Zil Planı", () => OpenNewBellScheduleTab());
+        AddIfEnabled(AppModuleId.Timetable, "Sınıf Ders Programı", () => OpenNewTimetableTab());
+        AddIfEnabled(AppModuleId.Petition, "Dilekçe Taslağı", () => OpenNewPetitionTab());
+        AddIfEnabled(AppModuleId.ExamSeating, "Kelebek Sınav Planı", () => OpenNewExamSeatingTab());
+        AddIfEnabled(AppModuleId.DutyRoster, "Nöbet Çizelgesi", () => OpenNewDutyRosterTab());
+        AddIfEnabled(AppModuleId.QrCode, "QR Kod Oluşturucu", () => OpenNewQrCodeTab());
 
         if (firstGroupCount > 0 && items.Count > secondGroupStart)
             items.Insert(firstGroupCount, new Separator());
@@ -428,8 +827,8 @@ public class MainWindow : Window, IDisposable
         if (items.Count > 0)
             items.Add(new Separator());
 
-        items.Add(UiHelpers.MakeMenuItem("⚙ Ayarlar Merkezi", () => OpenSettingsTab(SettingsSection.General)));
-        items.Add(UiHelpers.MakeMenuItem("🔄 Güncelleme Kontrolü", () => OpenSettingsTab(SettingsSection.Updates)));
+        items.Add(UiHelpers.MakeMenuItem("Dosya Aç...", () => _ = OpenExternalFileDialogAsync(), AppIconKey.FolderOpen, "Ctrl+O"));
+        items.Add(UiHelpers.MakeMenuItem("Ayarlar", () => OpenSettingsTab(SettingsSection.General), AppIconKey.Settings, "Ctrl+,"));
 
         _newTabMenu.ItemsSource = items;
     }
@@ -437,13 +836,14 @@ public class MainWindow : Window, IDisposable
     private void ApplyAppSettings(AppSettings updated, bool saveToDisk = true)
     {
         _settings = updated.Clone();
+        _settings.ThemeIndex = ThemeManager.NormalizeThemeIndex(_settings.ThemeIndex);
         if (saveToDisk)
             AppSettingsStore.Save(_settings);
 
         UiHelpers.DefaultExportDirectory = _settings.LastExportDirectory;
 
-        int themeIdx = Math.Clamp(_settings.ThemeIndex, 0, ThemeManager.MaxThemeIndex);
-        ThemeManager.ApplyTheme((AppTheme)themeIdx);
+        ThemeManager.ApplyTheme((AppTheme)_settings.ThemeIndex);
+        UpdateTabSelectionVisuals();
 
         _homeView.SetRoleFilter(_settings.RoleFilter, raiseEvent: false);
         _homeView.ApplySettings(_settings);
@@ -491,7 +891,16 @@ public class MainWindow : Window, IDisposable
                 if (!string.Equals(_settings.SkippedUpdateVersion, res.LatestVersion, StringComparison.OrdinalIgnoreCase))
                 {
                     _homeView.ShowUpdateBanner(res.LatestVersion);
-                    _statusUpdateBtn.Content = $"🔔 v{res.LatestVersion} Mevcut";
+                    _statusUpdateBtn.Content = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 4,
+                        Children =
+                        {
+                            AppIcons.Create(AppIconKey.Update, 12),
+                            new TextBlock { Text = $"v{res.LatestVersion}", FontSize = 11, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
+                        }
+                    };
                     _statusUpdateBtn.IsVisible = true;
                 }
             });
@@ -540,45 +949,50 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private TabItem CreateDockedTabItem(WorkspaceTabEntry entry)
+    private Border CreateDockedTabElement(WorkspaceTabEntry entry)
     {
+        var icon = AppIcons.Create(entry.IconKey, 14);
         var titleBlock = new TextBlock
         {
             Text = entry.DisplayTitle,
+            FontSize = 12,
+            MaxWidth = 126,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         };
+        ToolTip.SetTip(titleBlock, entry.DisplayTitle);
 
         var headerRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 2,
+            Spacing = 5,
             VerticalAlignment = VerticalAlignment.Center
         };
+        headerRow.Children.Add(icon);
         headerRow.Children.Add(titleBlock);
 
         if (entry.CanDetach)
         {
             var popOutBtn = new Button
             {
-                Content = "↗",
+                Content = AppIcons.Create(AppIconKey.PopOut, 11),
                 Classes = { "tabIconBtn" },
-                Margin = new Thickness(6, 0, 0, 0),
+                Margin = new Thickness(2, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            ToolTip.SetTip(popOutBtn, "Yeni pencerede aç");
+            ToolTip.SetTip(popOutBtn, "Ayrı pencerede aç");
             popOutBtn.Click += (_, _) => DetachEntry(entry, null);
             headerRow.Children.Add(popOutBtn);
         }
 
         var closeBtn = new Button
         {
-            Content = "×",
+            Content = AppIcons.Create(AppIconKey.Close, 11),
             Classes = { "tabIconBtn" },
-            Margin = new Thickness(entry.CanDetach ? 2 : 6, 0, 0, 0),
-            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(entry.CanDetach ? 0 : 2, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        ToolTip.SetTip(closeBtn, "Sekmeyi kapat");
+        ToolTip.SetTip(closeBtn, "Sekmeyi kapat (Ctrl+W)");
         closeBtn.Click += async (_, _) =>
         {
             try { await CloseEntryAsync(entry); }
@@ -586,51 +1000,56 @@ public class MainWindow : Window, IDisposable
         };
         headerRow.Children.Add(closeBtn);
 
-        var headerHost = new Border
+        var tabBorder = new Border
         {
-            Background = Brushes.Transparent,
+            Classes = { "shellTab" },
+            MinWidth = 104,
+            MaxWidth = 224,
+            Tag = entry,
             Child = headerRow
         };
 
         var menuItems = new List<Control>();
         if (entry.CanDetach)
-            menuItems.Add(UiHelpers.MakeMenuItem("↗ Yeni Pencerede Aç", () => DetachEntry(entry, null)));
-        menuItems.Add(UiHelpers.MakeMenuItem("× Sekmeyi Kapat", () => _ = CloseEntryAsync(entry)));
-        headerHost.ContextMenu = new ContextMenu { ItemsSource = menuItems };
+            menuItems.Add(UiHelpers.MakeMenuItem("Yeni Pencerede Aç", () => DetachEntry(entry, null), AppIconKey.PopOut));
+        menuItems.Add(UiHelpers.MakeMenuItem("Sekmeyi Kapat", () => _ = CloseEntryAsync(entry), AppIconKey.Close, "Ctrl+W"));
+        menuItems.Add(UiHelpers.MakeMenuItem("Diğer Sekmeleri Kapat", () => _ = CloseOtherEntriesAsync(entry), AppIconKey.Trash));
+        tabBorder.ContextMenu = new ContextMenu { ItemsSource = menuItems };
 
-        headerHost.PointerPressed += (s, e) => OnTabHeaderPointerPressed(entry, headerHost, e);
-        headerHost.PointerMoved += (s, e) => OnTabHeaderPointerMoved(entry, headerHost, e);
-        headerHost.PointerReleased += (s, e) => OnTabHeaderPointerReleased(entry, headerHost, e);
-        headerHost.PointerCaptureLost += (s, e) => CancelTabDrag();
+        tabBorder.PointerPressed += (_, e) => OnTabHeaderPointerPressed(entry, tabBorder, e);
+        tabBorder.PointerMoved += (_, e) => OnTabHeaderPointerMoved(entry, tabBorder, e);
+        tabBorder.PointerReleased += (_, e) => OnTabHeaderPointerReleased(entry, tabBorder, e);
+        tabBorder.PointerCaptureLost += (_, _) => CancelTabDrag();
 
-        var tab = new TabItem { Header = headerHost, Content = entry.Content, Tag = titleBlock };
-        entry.DockedTabItem = tab;
+        entry.DockedTabElement = tabBorder;
         entry.DockedTitleBlock = titleBlock;
-        return tab;
+        return tabBorder;
     }
 
-    private static bool IsInsideButton(object? source, Visual stopAt)
+    private async Task CloseOtherEntriesAsync(WorkspaceTabEntry keep)
     {
-        var cur = source as Visual;
-        while (cur is not null && !ReferenceEquals(cur, stopAt))
-        {
-            if (cur is Button)
-                return true;
-            cur = cur.GetVisualParent();
-        }
-        return false;
+        var others = GetDockedEntriesInVisualOrder().Where(e => !ReferenceEquals(e, keep)).ToList();
+        foreach (var other in others)
+            await CloseEntryAsync(other);
+        SelectEntry(keep);
     }
 
     private void OnTabHeaderPointerPressed(WorkspaceTabEntry entry, Border headerHost, PointerPressedEventArgs e)
     {
-        if (entry.DockedTabItem is null)
+        if (entry.DockedTabElement is null)
             return;
 
         var point = e.GetCurrentPoint(headerHost);
-        if (!point.Properties.IsLeftButtonPressed || IsInsideButton(e.Source, headerHost))
+        if (point.Properties.IsMiddleButtonPressed)
+        {
+            e.Handled = true;
+            _ = CloseEntryAsync(entry);
+            return;
+        }
+        if (!point.Properties.IsLeftButtonPressed || UiHelpers.IsInsideVisual<Button>(e.Source, headerHost))
             return;
 
-        _tabs.SelectedItem = entry.DockedTabItem;
+        SelectEntry(entry);
         _draggingEntry = entry;
         _dragStartLocal = e.GetPosition(this);
         _dragMoved = false;
@@ -640,7 +1059,7 @@ public class MainWindow : Window, IDisposable
 
     private void OnTabHeaderPointerMoved(WorkspaceTabEntry entry, Border headerHost, PointerEventArgs e)
     {
-        if (!ReferenceEquals(_draggingEntry, entry) || entry.DockedTabItem is null)
+        if (!ReferenceEquals(_draggingEntry, entry) || entry.DockedTabElement is null)
             return;
 
         var posInWindow = e.GetPosition(this);
@@ -664,7 +1083,7 @@ public class MainWindow : Window, IDisposable
             _isTearOffActive = true;
             if (_dragPreviewWindow is null)
             {
-                _dragPreviewWindow = new TabDragPreviewWindow(entry.DisplayTitle);
+                _dragPreviewWindow = new TabDragPreviewWindow(entry.DisplayTitle, entry.IconKey);
                 _dragPreviewWindow.Show();
             }
             else
@@ -682,30 +1101,36 @@ public class MainWindow : Window, IDisposable
             CloseDragPreview();
         }
 
-        var tabItems = _tabs.Items.OfType<TabItem>().ToList();
-        int currentIndex = tabItems.IndexOf(entry.DockedTabItem);
+        var tabElements = new List<Border>(_tabStripPanel.Children.Count + 1) { _homeTabBorder };
+        foreach (var child in _tabStripPanel.Children)
+        {
+            if (child is Border b)
+                tabElements.Add(b);
+        }
+
+        int currentIndex = tabElements.IndexOf(entry.DockedTabElement);
         if (currentIndex < 1)
             return;
 
-        var spans = new List<TabSpan>(tabItems.Count);
-        foreach (var ti in tabItems)
+        var spans = new List<TabSpan>(tabElements.Count);
+        foreach (var el in tabElements)
         {
-            var pt = ti.TranslatePoint(new Point(0, 0), _tabs) ?? new Point(0, 0);
-            spans.Add(new TabSpan(pt.X, Math.Max(1, ti.Bounds.Width)));
+            var pt = el.TranslatePoint(new Point(0, 0), _chromeBar) ?? new Point(0, 0);
+            spans.Add(new TabSpan(pt.X, Math.Max(1, el.Bounds.Width)));
         }
 
         int targetIndex = TabDragGeometry.ComputeReorderTargetIndex(
-            e.GetPosition(_tabs).X,
+            e.GetPosition(_chromeBar).X,
             spans,
             currentIndex,
             pinnedPrefixCount: 1);
 
         if (targetIndex != currentIndex)
         {
-            var tab = entry.DockedTabItem;
-            _tabs.Items.RemoveAt(currentIndex);
-            _tabs.Items.Insert(targetIndex, tab);
-            _tabs.SelectedItem = tab;
+            var el = entry.DockedTabElement;
+            _tabStripPanel.Children.RemoveAt(currentIndex - 1);
+            _tabStripPanel.Children.Insert(targetIndex - 1, el);
+            SelectEntry(entry);
         }
         e.Handled = true;
     }
@@ -743,13 +1168,14 @@ public class MainWindow : Window, IDisposable
         CloseDragPreview();
     }
 
-    private WorkspaceTabEntry AddClosableTab(string title, Control content, bool canDetach = true)
+    private WorkspaceTabEntry AddClosableTab(string title, Control content, bool canDetach = true, AppIconKey iconKey = AppIconKey.FileText)
     {
-        var entry = new WorkspaceTabEntry(content, title, canDetach);
+        var entry = new WorkspaceTabEntry(content, title, canDetach, iconKey);
         _entries.Add(entry);
-        var tab = CreateDockedTabItem(entry);
-        _tabs.Items.Add(tab);
-        _tabs.SelectedItem = tab;
+        var tab = CreateDockedTabElement(entry);
+        _tabStripPanel.Children.Add(tab);
+        SelectEntry(entry);
+        Dispatcher.UIThread.Post(UpdateTabScrollButtons, DispatcherPriority.Background);
         return entry;
     }
 
@@ -769,20 +1195,32 @@ public class MainWindow : Window, IDisposable
                 _lastActiveDesign = null;
         }
 
-        if (entry.DockedTabItem is { } tab)
+        bool wasActive = ReferenceEquals(_activeEntry, entry);
+        int prevStripIdx = entry.DockedTabElement is { } el ? _tabStripPanel.Children.IndexOf(el) : -1;
+
+        if (entry.DockedTabElement is { } tab)
         {
-            tab.Content = null;
-            _tabs.Items.Remove(tab);
-            entry.DockedTabItem = null;
+            _tabStripPanel.Children.Remove(tab);
+            entry.DockedTabElement = null;
             entry.DockedTitleBlock = null;
         }
 
         _entries.Remove(entry);
 
+        if (wasActive)
+        {
+            var remaining = GetDockedEntriesInVisualOrder();
+            if (remaining.Count == 0)
+                SelectHomeTab();
+            else
+                SelectEntry(remaining[Math.Clamp(prevStripIdx - 1, 0, remaining.Count - 1)]);
+        }
+
         if (entry.Content is IDisposable disp)
         {
             disp.Dispose();
         }
+        Dispatcher.UIThread.Post(UpdateTabScrollButtons, DispatcherPriority.Background);
     }
 
     internal void DetachEntry(WorkspaceTabEntry entry, PixelPoint? dropScreenPoint)
@@ -790,12 +1228,23 @@ public class MainWindow : Window, IDisposable
         if (!entry.CanDetach || entry.IsDetached)
             return;
 
-        if (entry.DockedTabItem is { } oldTab)
+        bool wasActive = ReferenceEquals(_activeEntry, entry);
+        int prevStripIdx = entry.DockedTabElement is { } el ? _tabStripPanel.Children.IndexOf(el) : -1;
+
+        if (entry.DockedTabElement is { } oldTab)
         {
-            oldTab.Content = null;
-            _tabs.Items.Remove(oldTab);
-            entry.DockedTabItem = null;
+            _tabStripPanel.Children.Remove(oldTab);
+            entry.DockedTabElement = null;
             entry.DockedTitleBlock = null;
+        }
+
+        if (wasActive)
+        {
+            var remaining = GetDockedEntriesInVisualOrder();
+            if (remaining.Count == 0)
+                SelectHomeTab();
+            else
+                SelectEntry(remaining[Math.Clamp(prevStripIdx - 1, 0, remaining.Count - 1)]);
         }
 
         var win = new DetachedTabWindow(entry, this);
@@ -840,6 +1289,7 @@ public class MainWindow : Window, IDisposable
         win.Activate();
         UiHelpers.ClampToWorkingArea(win, 760, 480, 24);
         _statusText.Text = $"“{entry.BaseTitle}” ayrı pencerede açıldı.";
+        Dispatcher.UIThread.Post(UpdateTabScrollButtons, DispatcherPriority.Background);
     }
 
     internal void RedockEntry(WorkspaceTabEntry entry, int? insertIndex = null)
@@ -852,15 +1302,19 @@ public class MainWindow : Window, IDisposable
         _hiddenForTray.Remove(win);
         win.DetachContentForRedock();
 
-        var tab = CreateDockedTabItem(entry);
-        int targetIdx = Math.Clamp(insertIndex ?? _tabs.Items.Count, 1, _tabs.Items.Count);
-        _tabs.Items.Insert(targetIdx, tab);
-        _tabs.SelectedItem = tab;
+        var tab = CreateDockedTabElement(entry);
+        int stripCount = _tabStripPanel.Children.Count;
+        int targetStripIdx = insertIndex is { } idx
+            ? Math.Clamp(idx - 1, 0, stripCount)
+            : stripCount;
+        _tabStripPanel.Children.Insert(targetStripIdx, tab);
+        SelectEntry(entry);
 
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         _statusText.Text = $"“{entry.BaseTitle}” ana pencereye geri alındı.";
+        Dispatcher.UIThread.Post(UpdateTabScrollButtons, DispatcherPriority.Background);
     }
 
     internal void UnregisterClosedDetachedEntry(WorkspaceTabEntry entry)
@@ -896,15 +1350,15 @@ public class MainWindow : Window, IDisposable
 
     private bool IsScreenPointInDockZone(PixelPoint screenPoint)
     {
-        if (!IsVisible || WindowState == WindowState.Minimized || _tabs.Bounds.Width <= 0)
+        if (!IsVisible || WindowState == WindowState.Minimized || _chromeBar.Bounds.Width <= 0)
             return false;
 
         double scale = RenderScaling > 0 ? RenderScaling : 1.0;
-        var tabOrigin = _tabs.PointToScreen(new Point(0, 0));
+        var tabOrigin = _chromeBar.PointToScreen(new Point(0, 0));
         int left = tabOrigin.X;
-        int top = tabOrigin.Y - (int)Math.Round(36 * scale);
-        int width = (int)Math.Round(_tabs.Bounds.Width * scale);
-        int height = (int)Math.Round(110 * scale);
+        int top = tabOrigin.Y - (int)Math.Round(24 * scale);
+        int width = (int)Math.Round(_chromeBar.Bounds.Width * scale);
+        int height = (int)Math.Round(96 * scale);
         return TabDragGeometry.IsInDockZone(screenPoint.X, screenPoint.Y, left, top, width, height);
     }
 
@@ -923,25 +1377,31 @@ public class MainWindow : Window, IDisposable
             return;
 
         double scale = RenderScaling > 0 ? RenderScaling : 1.0;
-        var tabOrigin = _tabs.PointToScreen(new Point(0, 0));
+        var tabOrigin = _chromeBar.PointToScreen(new Point(0, 0));
         double localX = (screenPoint.X - tabOrigin.X) / scale;
 
-        var tabItems = _tabs.Items.OfType<TabItem>().ToList();
-        int insertIndex = tabItems.Count;
-        if (tabItems.Count > 1)
+        var tabElements = new List<Border>(_tabStripPanel.Children.Count + 1) { _homeTabBorder };
+        foreach (var child in _tabStripPanel.Children)
         {
-            var last = tabItems[^1];
-            var lastPt = last.TranslatePoint(new Point(0, 0), _tabs) ?? new Point(0, 0);
+            if (child is Border b)
+                tabElements.Add(b);
+        }
+
+        int insertIndex = tabElements.Count;
+        if (tabElements.Count > 1)
+        {
+            var last = tabElements[^1];
+            var lastPt = last.TranslatePoint(new Point(0, 0), _chromeBar) ?? new Point(0, 0);
             double lastRight = lastPt.X + last.Bounds.Width;
             if (localX <= lastRight)
             {
-                var spans = new List<TabSpan>(tabItems.Count);
-                foreach (var ti in tabItems)
+                var spans = new List<TabSpan>(tabElements.Count);
+                foreach (var el in tabElements)
                 {
-                    var pt = ti.TranslatePoint(new Point(0, 0), _tabs) ?? new Point(0, 0);
-                    spans.Add(new TabSpan(pt.X, Math.Max(1, ti.Bounds.Width)));
+                    var pt = el.TranslatePoint(new Point(0, 0), _chromeBar) ?? new Point(0, 0);
+                    spans.Add(new TabSpan(pt.X, Math.Max(1, el.Bounds.Width)));
                 }
-                insertIndex = TabDragGeometry.ComputeReorderTargetIndex(localX, spans, tabItems.Count, pinnedPrefixCount: 1);
+                insertIndex = TabDragGeometry.ComputeReorderTargetIndex(localX, spans, tabElements.Count, pinnedPrefixCount: 1);
             }
         }
 
@@ -963,22 +1423,22 @@ public class MainWindow : Window, IDisposable
             return;
         }
 
-        if (entry.DockedTabItem is { } tab)
+        if (entry.DockedTabElement is not null)
         {
-            _tabs.SelectedItem = tab;
+            SelectEntry(entry);
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
         }
     }
 
-    private void OpenOwnedTab<T>(string title, Func<T> create, Action<T, WorkspaceTabEntry>? setup = null, bool canDetach = true) where T : Control, IDisposable
+    private void OpenOwnedTab<T>(string title, Func<T> create, Action<T, WorkspaceTabEntry>? setup = null, bool canDetach = true, AppIconKey iconKey = AppIconKey.FileText) where T : Control, IDisposable
     {
         T? content = create();
         WorkspaceTabEntry? addedEntry = null;
         try
         {
-            addedEntry = AddClosableTab(title, content, canDetach);
+            addedEntry = AddClosableTab(title, content, canDetach, iconKey);
             setup?.Invoke(content, addedEntry);
             content = null;
         }
@@ -988,12 +1448,12 @@ public class MainWindow : Window, IDisposable
             {
                 if (addedEntry is not null)
                 {
-                    if (addedEntry.DockedTabItem is { } t)
+                    if (addedEntry.DockedTabElement is { } t)
                     {
-                        t.Content = null;
-                        _tabs.Items.Remove(t);
+                        _tabStripPanel.Children.Remove(t);
                     }
                     _entries.Remove(addedEntry);
+                    SelectHomeTab();
                 }
                 content.Dispose();
             }
@@ -1014,13 +1474,15 @@ public class MainWindow : Window, IDisposable
 
         OpenOwnedTab("Tören & Sahne Masası",
             () => new CeremonyConsoleView(() => ActiveDesignView()?.ExportSlides() ?? new List<SlideData>()),
-            (v, _) => configure?.Invoke(v));
+            (v, _) => configure?.Invoke(v),
+            iconKey: AppIconKey.Stage);
     }
 
     public void OpenNewDesignTab(PagePreset preset = PagePreset.Presentation_16_9, string? title = null, Action<SlideEditorView>? configure = null)
     {
         _designCounter++;
         var tabTitle = string.IsNullOrWhiteSpace(title) ? $"Tasarım {_designCounter}" : title;
+        var iconKey = preset == PagePreset.Poster_A4_Portrait ? AppIconKey.PosterA4 : AppIconKey.Presentation;
         OpenOwnedTab(tabTitle, () => new SlideEditorView(preset) { BaseTabTitle = tabTitle }, (ed, entry) =>
         {
             _lastActiveDesign = ed;
@@ -1042,7 +1504,7 @@ public class MainWindow : Window, IDisposable
             configure?.Invoke(ed);
             entry.BaseTitle = ed.BaseTabTitle;
             entry.RefreshHeaderTitle();
-        });
+        }, iconKey: iconKey);
     }
 
     public void OpenNewPhotoEditorTab()
@@ -1064,7 +1526,7 @@ public class MainWindow : Window, IDisposable
                     OpenNewDesignTab(configure: ed => ed.InsertEditedPhoto(png, name));
                 }
             };
-        });
+        }, iconKey: AppIconKey.Photo);
     }
 
     public void OpenNewMediaDownloaderTab()
@@ -1083,7 +1545,7 @@ public class MainWindow : Window, IDisposable
                 OpenNewBellScheduleTab(bellView => bellView.AssignAudioFromExternal(path, slotKind));
                 _statusText.Text = $"“{Path.GetFileName(path)}” Ders ve Zil Planı sekmesine aktarıldı.";
             };
-        });
+        }, iconKey: AppIconKey.VideoDownload);
     }
 
     public void OpenNewBellScheduleTab(Action<BellScheduleView>? configure = null)
@@ -1097,7 +1559,7 @@ public class MainWindow : Window, IDisposable
                 return;
             }
         }
-        OpenOwnedTab("Ders ve Zil Planı", () => new BellScheduleView(_audio, _bell), (v, _) => configure?.Invoke(v));
+        OpenOwnedTab("Ders ve Zil Planı", () => new BellScheduleView(_audio, _bell), (v, _) => configure?.Invoke(v), iconKey: AppIconKey.BellSchedule);
     }
 
     public void OpenSettingsTab(SettingsSection initialSection = SettingsSection.General)
@@ -1114,7 +1576,7 @@ public class MainWindow : Window, IDisposable
             }
         }
 
-        OpenOwnedTab("⚙ Ayarlar", () => new SettingsView(_settings, initialSection), (v, _entry) =>
+        OpenOwnedTab("Ayarlar", () => new SettingsView(_settings, initialSection), (v, _entry) =>
         {
             if (_latestUpdateCheck is not null)
                 v.SetUpdateCheckResult(_latestUpdateCheck);
@@ -1139,7 +1601,7 @@ public class MainWindow : Window, IDisposable
                 _closingConfirmed = true;
                 Close();
             };
-        }, canDetach: false);
+        }, canDetach: false, iconKey: AppIconKey.Settings);
     }
 
     private void OnBackupRestored()
@@ -1167,28 +1629,28 @@ public class MainWindow : Window, IDisposable
     {
         _ttCounter++;
         var title = _ttCounter == 1 ? "Sınıf Ders Programı" : $"Sınıf Ders Programı {_ttCounter}";
-        OpenOwnedTab(title, () => new TimetableView(), (v, _) => configure?.Invoke(v));
+        OpenOwnedTab(title, () => new TimetableView(), (v, _) => configure?.Invoke(v), iconKey: AppIconKey.Timetable);
     }
 
     public void OpenNewPetitionTab()
     {
         _petCounter++;
         var title = _petCounter == 1 ? "Dilekçe Taslağı" : $"Dilekçe Taslağı {_petCounter}";
-        OpenOwnedTab(title, () => new PetitionView());
+        OpenOwnedTab(title, () => new PetitionView(), iconKey: AppIconKey.Petition);
     }
 
     public void OpenNewExamSeatingTab(Action<ExamSeatingView>? configure = null)
     {
         _examCounter++;
         var title = _examCounter == 1 ? "Kelebek Sınav Planı" : $"Kelebek Sınav Planı {_examCounter}";
-        OpenOwnedTab(title, () => new ExamSeatingView(), (v, _) => configure?.Invoke(v));
+        OpenOwnedTab(title, () => new ExamSeatingView(), (v, _) => configure?.Invoke(v), iconKey: AppIconKey.ExamSeating);
     }
 
     public void OpenNewDutyRosterTab(Action<DutyRosterView>? configure = null)
     {
         _dutyCounter++;
         var title = _dutyCounter == 1 ? "Nöbet Çizelgesi" : $"Nöbet Çizelgesi {_dutyCounter}";
-        OpenOwnedTab(title, () => new DutyRosterView(), (v, _) => configure?.Invoke(v));
+        OpenOwnedTab(title, () => new DutyRosterView(), (v, _) => configure?.Invoke(v), iconKey: AppIconKey.DutyRoster);
     }
 
     public void OpenNewQrCodeTab()
@@ -1210,12 +1672,12 @@ public class MainWindow : Window, IDisposable
                     OpenNewDesignTab(configure: ed => ed.InsertEditedPhoto(png, name));
                 }
             };
-        });
+        }, iconKey: AppIconKey.QrCode);
     }
 
     private SlideEditorView? ActiveDesignView()
     {
-        if (_tabs.SelectedItem is TabItem cur && cur.Content is SlideEditorView ed) return ed;
+        if (_activeEntry?.Content is SlideEditorView ed) return ed;
         if (_lastActiveDesign is not null && _entries.Any(e => ReferenceEquals(e.Content, _lastActiveDesign)))
             return _lastActiveDesign;
         return _entries.Select(e => e.Content as SlideEditorView).FirstOrDefault(e => e is not null);
@@ -1480,6 +1942,36 @@ public class MainWindow : Window, IDisposable
         var next = _bell.GetNextBell(now);
         _homeView.UpdateStatusStrip(_schoolProfile, AppStoragePaths.IsPortableMode, _bell.Plan.Active, next);
 
+        _statusSchoolText.Text = _schoolProfile.IsConfigured && !string.IsNullOrWhiteSpace(_schoolProfile.SchoolName)
+            ? _schoolProfile.SchoolName
+            : "Okul Profili Ayarla";
+
+        if (!_bell.Plan.Active)
+        {
+            _statusBellDot[!Border.BackgroundProperty] = _statusBellDot.GetResourceObservable("MutedTextBrush").ToBinding();
+            _statusBellIcon.IconKey = AppIconKey.BellOff;
+            _statusBellText.Text = "Zil Kapalı";
+            _statusBellText[!TextBlock.ForegroundProperty] = _statusBellText.GetResourceObservable("MutedTextBrush").ToBinding();
+        }
+        else if (next is not null)
+        {
+            int hours = (int)Math.Floor(next.Remaining.TotalHours);
+            var rem = hours > 0
+                ? $"{hours:D2}:{next.Remaining.Minutes:D2}:{next.Remaining.Seconds:D2}"
+                : $"{next.Remaining.Minutes:D2}:{next.Remaining.Seconds:D2}";
+            _statusBellDot[!Border.BackgroundProperty] = _statusBellDot.GetResourceObservable("SuccessBrush").ToBinding();
+            _statusBellIcon.IconKey = AppIconKey.Bell;
+            _statusBellText.Text = $"{next.Title} ({next.TriggerAt:HH:mm}) • {rem}";
+            _statusBellText[!TextBlock.ForegroundProperty] = _statusBellText.GetResourceObservable("PrimaryTextBrush").ToBinding();
+        }
+        else
+        {
+            _statusBellDot[!Border.BackgroundProperty] = _statusBellDot.GetResourceObservable("SuccessBrush").ToBinding();
+            _statusBellIcon.IconKey = AppIconKey.Bell;
+            _statusBellText.Text = "Zil Etkin";
+            _statusBellText[!TextBlock.ForegroundProperty] = _statusBellText.GetResourceObservable("PrimaryTextBrush").ToBinding();
+        }
+
         _trayTickCounter++;
         if (_trayIcon is not null && _trayRegistered && (!IsVisible || _trayTickCounter % 15 == 1))
         {
@@ -1702,6 +2194,13 @@ public class MainWindow : Window, IDisposable
         _homeView.SetRecentFiles(_recentFiles);
     }
 
+    private void RemoveRecentFile(string path)
+    {
+        _recentFiles.RemoveAll(p => string.Equals(p, path, StringComparison.Ordinal));
+        try { AppStoragePaths.WriteJsonAtomic(RecentFilesPath, _recentFiles); } catch { }
+        _homeView.SetRecentFiles(_recentFiles);
+    }
+
     private void ClearRecentFiles()
     {
         _recentFiles.Clear();
@@ -1737,24 +2236,49 @@ public class MainWindow : Window, IDisposable
         }
 
         ThemeManager.ApplyTheme(AppTheme.DarkStudio);
+        UpdateTabSelectionVisuals();
         await WaitAndSaveAsync("00_ana_menu.png", 600);
 
+        ThemeManager.ApplyTheme(AppTheme.IndigoHour);
+        UpdateTabSelectionVisuals();
+        await WaitAndSaveAsync("10_ana_menu_indigo.png", 450);
+
+        ThemeManager.ApplyTheme(AppTheme.CleanLight);
+        UpdateTabSelectionVisuals();
+        await WaitAndSaveAsync("11_ana_menu_aydinlik.png", 450);
+
+        ThemeManager.ApplyTheme(AppTheme.DarkStudio);
+        UpdateTabSelectionVisuals();
         OpenCeremonyConsoleTab();
         await WaitAndSaveAsync("01_toren_sahne.png", 550);
 
         ThemeManager.ApplyTheme(AppTheme.AuroraField);
+        UpdateTabSelectionVisuals();
         OpenNewDesignTab(PagePreset.Presentation_16_9, "29 Ekim Cumhuriyet Bayramı", ed =>
             ed.SetSlides(SlideTemplateLibrary.BuildTemplate("29_ekim", PagePreset.Presentation_16_9, _schoolProfile), markModified: false));
         await WaitAndSaveAsync("02_sunum_editoru.png", 550);
 
+        ThemeManager.ApplyTheme(AppTheme.CleanLight);
+        UpdateTabSelectionVisuals();
+        if (_activeEntry?.Content is SlideEditorView slideEd)
+            slideEd.OpenDrawerTab(1);
+        await WaitAndSaveAsync("13_sunum_editoru_panel.png", 500);
+
         ThemeManager.ApplyTheme(AppTheme.DarkStudio);
+        UpdateTabSelectionVisuals();
         OpenNewTimetableTab(v => v.SelectTab(2));
         await WaitAndSaveAsync("03_ders_programi.png", 650);
 
+        ThemeManager.ApplyTheme(AppTheme.CleanLight);
+        UpdateTabSelectionVisuals();
+        await WaitAndSaveAsync("12_ders_programi_aydinlik.png", 450);
+
+        ThemeManager.ApplyTheme(AppTheme.DarkStudio);
+        UpdateTabSelectionVisuals();
         OpenNewExamSeatingTab(v => v.SelectTab(2));
         await WaitAndSaveAsync("04_kelebek_sinav.png", 550);
 
-        OpenNewDutyRosterTab(v => v.SelectTab(1));
+        OpenNewDutyRosterTab(v => v.SelectTab(2));
         await WaitAndSaveAsync("05_nobet_cizelgesi.png", 550);
 
         OpenNewPetitionTab();
@@ -1763,8 +2287,26 @@ public class MainWindow : Window, IDisposable
         OpenNewBellScheduleTab();
         await WaitAndSaveAsync("07_zil_plani.png", 500);
 
+        OpenNewPhotoEditorTab();
+        await WaitAndSaveAsync("14_foto_editoru.png", 450);
+
+        OpenNewMediaDownloaderTab();
+        await WaitAndSaveAsync("15_medya_indirici.png", 450);
+
+        ThemeManager.ApplyTheme(AppTheme.CleanLight);
+        UpdateTabSelectionVisuals();
+        OpenNewQrCodeTab();
+        await WaitAndSaveAsync("16_qr_kod.png", 500);
+
+        ThemeManager.ApplyTheme(AppTheme.DarkStudio);
+        UpdateTabSelectionVisuals();
         OpenSettingsTab(SettingsSection.Modules);
         await WaitAndSaveAsync("08_ayarlar.png", 450);
+
+        ThemeManager.ApplyTheme(AppTheme.CleanLight);
+        UpdateTabSelectionVisuals();
+        OpenSettingsTab(SettingsSection.General);
+        await WaitAndSaveAsync("09_ayarlar_temalar.png", 450);
 
         _forceQuit = true;
         _closingConfirmed = true;

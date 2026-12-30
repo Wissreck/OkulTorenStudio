@@ -4,27 +4,56 @@
              RequestedThemeVariant="Light">
 
   <Application.Resources>
-    <SolidColorBrush x:Key="WindowBgBrush" Color="#F1F5F9" />
-    <SolidColorBrush x:Key="SurfaceAltBrush" Color="#E9EFF6" />
+    <!-- Shell & core surfaces (CleanLight defaults, updated live by ThemeManager.ApplyTheme) -->
+    <SolidColorBrush x:Key="WindowBgBrush" Color="#F3F6FA" />
+    <SolidColorBrush x:Key="ChromeBgBrush" Color="#E9EEF5" />
+    <SolidColorBrush x:Key="TabActiveBgBrush" Color="#F3F6FA" />
+    <SolidColorBrush x:Key="TabInactiveHoverBrush" Color="#100F172A" />
+    <SolidColorBrush x:Key="SurfaceAltBrush" Color="#EEF2F7" />
     <SolidColorBrush x:Key="CardBgBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="CardBorderBrush" Color="#DCE4EE" />
-    <SolidColorBrush x:Key="AccentBrush" Color="#2563EB" />
-    <SolidColorBrush x:Key="AccentHoverBrush" Color="#1D4ED8" />
-    <SolidColorBrush x:Key="AccentPressedBrush" Color="#1E40AF" />
-    <SolidColorBrush x:Key="AccentSoftBrush" Color="#1A2563EB" />
-    <SolidColorBrush x:Key="MutedTextBrush" Color="#64748B" />
-    <SolidColorBrush x:Key="PrimaryTextBrush" Color="#0F172A" />
-    <SolidColorBrush x:Key="RailBgBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="SurfaceElevatedBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="CardBorderBrush" Color="#D8E1EC" />
+    <SolidColorBrush x:Key="DividerBrush" Color="#E2E8F0" />
+    <SolidColorBrush x:Key="OverlayScrimBrush" Color="#87080C16" />
+    <SolidColorBrush x:Key="RailBgBrush" Color="#F8FAFC" />
     <SolidColorBrush x:Key="InputBgBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="SelectedItemBgBrush" Color="#1E2563EB" />
-    <SolidColorBrush x:Key="SelectedItemBorderBrush" Color="#7D2563EB" />
-    <SolidColorBrush x:Key="HoverItemBgBrush" Color="#102563EB" />
-    <SolidColorBrush x:Key="SuccessBrush" Color="#16A34A" />
-    <SolidColorBrush x:Key="SuccessSoftBrush" Color="#1816A34A" />
-    <SolidColorBrush x:Key="WarningBrush" Color="#D97706" />
-    <SolidColorBrush x:Key="WarningSoftBrush" Color="#18D97706" />
-    <SolidColorBrush x:Key="DangerBrush" Color="#DC2626" />
-    <SolidColorBrush x:Key="DangerSoftBrush" Color="#18DC2626" />
+
+    <!-- Text & accent -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#1D4ED8" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="#1D4ED8" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#1942B8" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#143797" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#181D4ED8" />
+    <SolidColorBrush x:Key="TextOnAccentBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="MutedTextBrush" Color="#52627A" />
+    <SolidColorBrush x:Key="PrimaryTextBrush" Color="#0F172A" />
+    <SolidColorBrush x:Key="SelectedItemBgBrush" Color="#1E1D4ED8" />
+    <SolidColorBrush x:Key="SelectedItemBorderBrush" Color="#781D4ED8" />
+    <SolidColorBrush x:Key="HoverItemBgBrush" Color="#101D4ED8" />
+
+    <!-- Status -->
+    <SolidColorBrush x:Key="SuccessBrush" Color="#15803D" />
+    <SolidColorBrush x:Key="SuccessHoverBrush" Color="#126E34" />
+    <SolidColorBrush x:Key="SuccessSoftBrush" Color="#1815803D" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#B45309" />
+    <SolidColorBrush x:Key="WarningHoverBrush" Color="#9B4708" />
+    <SolidColorBrush x:Key="WarningSoftBrush" Color="#18B45309" />
+    <SolidColorBrush x:Key="DangerBrush" Color="#B91C1C" />
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="#9F1818" />
+    <SolidColorBrush x:Key="DangerSoftBrush" Color="#18B91C1C" />
+
+    <!-- Tables & matrices -->
+    <SolidColorBrush x:Key="TableHeaderBgBrush" Color="#1E3254" />
+    <SolidColorBrush x:Key="TableHeaderFgBrush" Color="#F8FAFC" />
+    <SolidColorBrush x:Key="CellBgBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="CellAltBgBrush" Color="#F4F7FB" />
+    <SolidColorBrush x:Key="CellBorderBrush" Color="#DCE4EE" />
+    <SolidColorBrush x:Key="CellOpenBgBrush" Color="#ECFDF5" />
+    <SolidColorBrush x:Key="CellOpenFgBrush" Color="#065F46" />
+    <SolidColorBrush x:Key="CellClosedBgBrush" Color="#FEF2F2" />
+    <SolidColorBrush x:Key="CellClosedFgBrush" Color="#991B1B" />
+    <SolidColorBrush x:Key="CellHighlightBgBrush" Color="#1E1D4ED8" />
+    <SolidColorBrush x:Key="CellHighlightBorderBrush" Color="#1D4ED8" />
   </Application.Resources>
 
   <Application.Styles>
@@ -36,28 +65,33 @@
       <Setter Property="FontFamily" Value="Inter, Segoe UI, Noto Sans, Ubuntu, sans-serif" />
     </Style>
 
-    <Style Selector="Border.card">
-      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="12" />
-      <Setter Property="Padding" Value="14" />
-      <Setter Property="BoxShadow" Value="0 2 10 0 #120F172A" />
+    <!-- Typography scale -->
+    <Style Selector="TextBlock.h1">
+      <Setter Property="FontSize" Value="20" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
     </Style>
 
-    <Style Selector="Border.toolbar">
-      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="10" />
-      <Setter Property="Padding" Value="10,8" />
-      <Setter Property="BoxShadow" Value="0 1 6 0 #0C0F172A" />
+    <Style Selector="TextBlock.h2">
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
     </Style>
 
     <Style Selector="TextBlock.sectionTitle">
-      <Setter Property="FontSize" Value="15" />
-      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.caption">
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.badge">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
     <Style Selector="TextBlock.muted">
@@ -65,67 +99,201 @@
       <Setter Property="FontSize" Value="12" />
     </Style>
 
+    <!-- Surfaces & cards -->
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="14" />
+      <Setter Property="BoxShadow" Value="0 1 4 0 #0D000000" />
+    </Style>
+
+    <Style Selector="Border.cardInteractive">
+      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="14" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="BoxShadow" Value="0 1 3 0 #0A000000" />
+    </Style>
+    <Style Selector="Border.cardInteractive:pointerover">
+      <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    </Style>
+
+    <Style Selector="Border.toolbar">
+      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="BoxShadow" Value="0 1 3 0 #0A000000" />
+    </Style>
+
+    <!-- Button hierarchy -->
     <Style Selector="Button">
-      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="CornerRadius" Value="7" />
       <Setter Property="Padding" Value="11,6" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="12.5" />
       <Setter Property="FontWeight" Value="Medium" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
       <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
     <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+    <Style Selector="Button:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
     </Style>
 
     <Style Selector="Button.primary">
       <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
-      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
-      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
+    </Style>
+
+    <Style Selector="Button.secondary">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SelectedItemBorderBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.secondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SelectedItemBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
     </Style>
 
     <Style Selector="Button.success">
       <Setter Property="Background" Value="{DynamicResource SuccessBrush}" />
-      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Button.success:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#15803D" />
-      <Setter Property="Foreground" Value="#FFFFFF" />
-      <Setter Property="BorderBrush" Value="#15803D" />
+      <Setter Property="Background" Value="{DynamicResource SuccessHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SuccessHoverBrush}" />
     </Style>
 
     <Style Selector="Button.danger">
       <Setter Property="Background" Value="{DynamicResource DangerBrush}" />
-      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource DangerBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#B91C1C" />
-      <Setter Property="Foreground" Value="#FFFFFF" />
-      <Setter Property="BorderBrush" Value="#B91C1C" />
+      <Setter Property="Background" Value="{DynamicResource DangerHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DangerHoverBrush}" />
     </Style>
 
     <Style Selector="Button.ghost">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="8,6" />
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="MinHeight" Value="28" />
     </Style>
     <Style Selector="Button.ghost:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource HoverItemBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+    <Style Selector="Button.ghost:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Opacity" Value="0.38" />
     </Style>
 
+    <Style Selector="Button.compact">
+      <Setter Property="Padding" Value="9,4" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <Style Selector="Button.icon">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Width" Value="30" />
+      <Setter Property="Height" Value="30" />
+      <Setter Property="MinWidth" Value="28" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style Selector="Button.chip">
+      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <!-- ToggleButton & segmented filter controls -->
+    <Style Selector="ToggleButton">
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="10,5" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource HoverItemBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+    </Style>
+
+    <Style Selector="ToggleButton.segment">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.segment:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource TabInactiveHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.segment:checked">
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="ToggleButton.segment:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+
+    <!-- Inputs -->
     <Style Selector="TextBox">
-      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="CornerRadius" Value="7" />
       <Setter Property="Padding" Value="10,7" />
       <Setter Property="Background" Value="{DynamicResource InputBgBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
@@ -137,7 +305,7 @@
     </Style>
 
     <Style Selector="ComboBox">
-      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="CornerRadius" Value="7" />
       <Setter Property="Padding" Value="10,6" />
       <Setter Property="Background" Value="{DynamicResource InputBgBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
@@ -145,7 +313,7 @@
     </Style>
 
     <Style Selector="NumericUpDown">
-      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="CornerRadius" Value="7" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="MinWidth" Value="104" />
       <Setter Property="MinHeight" Value="32" />
@@ -175,14 +343,15 @@
       <Setter Property="Padding" Value="0" />
     </Style>
 
+    <!-- Lists -->
     <Style Selector="ListBox">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
     </Style>
 
     <Style Selector="ListBoxItem">
-      <Setter Property="CornerRadius" Value="8" />
-      <Setter Property="Margin" Value="2,2" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Margin" Value="2,1" />
       <Setter Property="Padding" Value="10,7" />
     </Style>
     <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
@@ -195,15 +364,63 @@
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
+    <!-- Browser-style shell tabs (MainWindow single-row strip) -->
+    <Style Selector="Border.shellTab">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1,1,1,0" />
+      <Setter Property="CornerRadius" Value="7,7,0,0" />
+      <Setter Property="Padding" Value="10,0,6,0" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+    </Style>
+    <Style Selector="Border.shellTab:pointerover">
+      <Setter Property="Background" Value="{DynamicResource TabInactiveHoverBrush}" />
+    </Style>
+    <Style Selector="Border.shellTab.shellTabActive">
+      <Setter Property="Background" Value="{DynamicResource TabActiveBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1,1,1,0" />
+    </Style>
+    <Style Selector="Border.shellTab.shellTabActive:pointerover">
+      <Setter Property="Background" Value="{DynamicResource TabActiveBgBrush}" />
+    </Style>
+
+    <Style Selector="Button.tabIconBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Width" Value="20" />
+      <Setter Property="Height" Value="20" />
+      <Setter Property="MinWidth" Value="20" />
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.tabIconBtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource TabInactiveHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+    <Style Selector="Button.tabIconBtn:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Opacity" Value="0.35" />
+    </Style>
+
+    <!-- In-module secondary tabs (visually distinct from browser shell tabs) -->
     <Style Selector="TabControl">
       <Setter Property="Padding" Value="0,6,0,0" />
     </Style>
     <Style Selector="TabItem">
-      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontSize" Value="12.5" />
       <Setter Property="FontWeight" Value="Medium" />
-      <Setter Property="Padding" Value="12,6" />
-      <Setter Property="Margin" Value="0,0,4,0" />
-      <Setter Property="CornerRadius" Value="8,8,0,0" />
+      <Setter Property="Padding" Value="11,6" />
+      <Setter Property="Margin" Value="0,0,2,0" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="CornerRadius" Value="6,6,0,0" />
       <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
     </Style>
     <Style Selector="TabItem:pointerover">
@@ -212,21 +429,31 @@
     </Style>
     <Style Selector="TabItem:selected">
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
     </Style>
-    <Style Selector="Button.tabIconBtn">
+
+    <!-- Themed Expander -->
+    <Style Selector="Expander">
+      <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,6" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+
+    <!-- Subtle GridSplitter handle -->
+    <Style Selector="GridSplitter">
       <Setter Property="Background" Value="Transparent" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="4,1" />
-      <Setter Property="MinWidth" Value="20" />
-      <Setter Property="MinHeight" Value="20" />
-      <Setter Property="CornerRadius" Value="5" />
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
+      <Setter Property="ResizeDirection" Value="Columns" />
     </Style>
-    <Style Selector="Button.tabIconBtn:pointerover">
-      <Setter Property="Background" Value="{DynamicResource HoverItemBgBrush}" />
-      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    <Style Selector="GridSplitter:pointerover">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+    </Style>
+    <Style Selector="GridSplitter:pressed">
+      <Setter Property="Background" Value="{DynamicResource SelectedItemBorderBrush}" />
     </Style>
   </Application.Styles>
 </Application>
