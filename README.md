@@ -130,7 +130,7 @@ dotnet run --project src/OkulTorenStudio.App/OkulTorenStudio.App.csproj -c Relea
 
 ```bash
 # Windows x64 Self-Contained Portable
-dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -o dist/win-x64
+dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false -o dist/win-x64
 
 # Linux / Pardus x64 Self-Contained
 dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj -c Release -r linux-x64 --self-contained true -p:PublishReadyToRun=true -o dist/linux-x64

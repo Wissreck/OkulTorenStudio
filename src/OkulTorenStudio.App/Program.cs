@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using OkulTorenStudio.Core.Config;
 
@@ -63,6 +64,12 @@ public static class Program
         {
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
+        catch (Exception ex)
+        {
+            var logPath = WriteCrashLog("StartupException", ex);
+            ShowFatalStartupError(ex, logPath);
+            Environment.ExitCode = 1;
+        }
         finally
         {
             InstanceGuard?.Dispose();
@@ -70,7 +77,7 @@ public static class Program
         }
     }
 
-    private static void WriteCrashLog(string kind, Exception ex)
+    private static string? WriteCrashLog(string kind, Exception ex)
     {
         try
         {
@@ -79,11 +86,44 @@ public static class Program
             var logPath = Path.Combine(dir, "crash.log");
             var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {kind}: {ex}\n\n";
             File.AppendAllText(logPath, line);
+            return logPath;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void ShowFatalStartupError(Exception ex, string? logPath)
+    {
+        var details = ex is FileLoadException flex && flex.HResult == unchecked((int)0x800711C7)
+            ? "Windows Uygulama Denetimi ilkesi (Smart App Control / WDAC) bir uygulama dosyasını engelledi (0x800711C7).\n\n"
+            : string.Empty;
+
+        var message =
+            $"{details}Uygulama başlatılırken beklenmeyen bir hata oluştu:\n{ex.Message}" +
+            (string.IsNullOrEmpty(logPath) ? string.Empty : $"\n\nAyrıntılı kayıt:\n{logPath}");
+
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                const uint MB_OK = 0x00000000;
+                const uint MB_ICONERROR = 0x00000010;
+                _ = MessageBoxW(IntPtr.Zero, message, "Okul Stüdyo — Başlatma Hatası", MB_OK | MB_ICONERROR);
+            }
+            else
+            {
+                Console.Error.WriteLine(message);
+            }
         }
         catch
         {
         }
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
 
     public static AppBuilder BuildAvaloniaApp()
         => AppBuilder.Configure<App>()

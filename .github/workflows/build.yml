@@ -186,10 +186,15 @@ jobs:
 
       - name: Publish Self-Contained Windows x64 Portable + Media Tools
         shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
+          # Keep PublishReadyToRun=false so third-party NuGet assemblies (e.g. Avalonia.Controls.dll)
+          # are not rewritten into unsigned R2R images that trigger Windows Smart App Control (0x800711C7).
           dotnet publish src/OkulTorenStudio.App/OkulTorenStudio.App.csproj `
             -c Release -r win-x64 --self-contained true `
-            -p:PublishReadyToRun=true `
+            -p:PublishReadyToRun=false `
             -o dist\OkulTorenStudio-Windows-x64
           Copy-Item README.md dist\OkulTorenStudio-Windows-x64\
 
@@ -200,6 +205,37 @@ jobs:
 
           if (-not (Test-Path "dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe")) {
             throw "OkulTorenStudio.exe missing from publish output!"
+          }
+
+          # Optional Authenticode signing when repository secrets are configured
+          $pfxB64 = $env:WINDOWS_SIGN_PFX_BASE64
+          $pfxPwd = $env:WINDOWS_SIGN_PFX_PASSWORD
+          if (-not [string]::IsNullOrWhiteSpace($pfxB64) -and -not [string]::IsNullOrWhiteSpace($pfxPwd)) {
+            $pfxPath = Join-Path $env:TEMP "okul_codesign.pfx"
+            try {
+              [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxB64))
+              $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like "*\x64\signtool.exe" } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+              if (-not $signtool) {
+                throw "signtool.exe not found on runner while signing secrets are configured."
+              }
+              $filesToSign = @(
+                "dist\OkulTorenStudio-Windows-x64\OkulTorenStudio.exe"
+              ) + (Get-ChildItem "dist\OkulTorenStudio-Windows-x64" -Filter "OkulTorenStudio*.dll" | ForEach-Object { $_.FullName })
+              foreach ($target in $filesToSign) {
+                & $signtool.FullName sign /f $pfxPath /p $pfxPwd /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $target
+                if ($LASTEXITCODE -ne 0) {
+                  throw "signtool failed for $target (exit $LASTEXITCODE)"
+                }
+              }
+              Write-Host "Authenticode signing completed for $($filesToSign.Count) file(s)."
+            } finally {
+              Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue
+            }
+          } else {
+            Write-Host "::warning::WINDOWS_SIGN_PFX_BASE64 / WINDOWS_SIGN_PFX_PASSWORD secrets not set; Windows binaries will be unsigned."
           }
 
           # Lightweight app-only update ZIP (excludes libvlc, tools, .portable)
